@@ -810,3 +810,27 @@ def test_drift_warns_when_the_correction_moves_values_far():
     (warn,) = [w for w in prep.warnings if w["code"] == "drift_correction_large"]
     assert (warn["n_features_large"], warn["n_features_qc_nonpositive"]) == (1, 1)
     assert "2 倍" in warn["message"] and "0 以下" in warn["message"]
+
+
+
+def test_normalization_from_divides_by_the_given_factors():
+    """PM レビューの 9: `normalization_from` を渡すと、その段の試料ごとの係数で割る（列を減らした行列でも計算し直さない）。
+    渡した段に無い試料があれば計算し直す。"""
+    rng = np.random.default_rng(3)
+    rows = [(f"a{i}", "sample", "G1", None, None, None) for i in range(3)]
+    rows += [(f"b{i}", "sample", "G2", None, None, None) for i in range(3)]
+    values = np.abs(rng.normal(1000.0, 300.0, (6, 6))) + 10.0
+    study = _study(values, rows)
+    cfg = {"filters": OFF_FILTERS, "normalize": {"method": "pqn"}}
+    base = P.preprocess(study, cfg)
+    given = P.normalize_step_of(base)
+    fewer = _study(values[:, :4], rows, feature_ids=study.feature_ids[:4])
+    again = P.preprocess(fewer, cfg, normalization_from=given)
+    step = _step(again, "normalize")
+    assert step["factors_from"] == "given" and step["factors"] == given["factors"]
+    np.testing.assert_allclose(again.log2, base.log2[:, :4])
+    assert _step(P.preprocess(fewer, cfg), "normalize")["factors"] != given["factors"]   # 計算し直すと変わる
+
+    other = _study(values[:5, :4], rows[:5], feature_ids=study.feature_ids[:4])
+    missing = {**given, "factor_samples": given["factor_samples"][1:], "factors": given["factors"][1:]}
+    assert "factors_from" not in _step(P.preprocess(other, cfg, normalization_from=missing), "normalize")

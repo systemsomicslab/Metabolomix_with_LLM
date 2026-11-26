@@ -277,7 +277,7 @@ TSV の契約は `docs/output_format/dataset.md` の 11.4。
 34. ├─ metabolomix/analysis/feature_search.py  result_summaries()
 35. ├─ [統計あり] metabolomix/tools/dataset_analysis_tools.py  _group_sums()
 36. │  ├─ metabolomix/analysis/feature_search.py  retest_merged()
-37. │  │  └─ metabolomix/analysis/signal_groups.py  sum_study()
+37. │  │  └─ metabolomix/analysis/signal_groups.py  summed_prepared()
 38. │  └─ metabolomix/analysis/signal_groups.py  sum_rows()
 39. ├─ metabolomix/analysis/signal_groups.py  block()
 40. ├─ metabolomix/analysis/result_state.py  dataset_fingerprint()
@@ -292,7 +292,7 @@ TSV の契約は `docs/output_format/dataset.md` の 11.4。
 - `merge_split=true`: どちらの検索も最初に `merge_plan` を呼ぶ（`alignment_qc` の割れの組だけ。較正の幅と RT で重なるだけの
   スポットは足さない）。目標照合は `match_target(merged_from=merge_map(...))` が組を 1 つの候補（残す ID）として数え、
   その組だけを戻り値の `merge_split` に写す。同じ信号の組（`signal_groups.groups_of`。見せる組で、異性体も入る）は行の `signal_group` 列と
-  戻り値の `signal_groups` に、統計があれば `_group_sums` が組の和で比較をやり直した値（`retest_merged(study_transform=...)`）を添える。検定の
+  戻り値の `signal_groups` に、統計があれば `_group_sums` が組の和で比較をやり直した値（`retest_merged(sum_groups=...)`。正規化の係数は元の比較の行列のもの＝`summed_prepared`）を添える。検定の
   やり直し（`retest_merged`）は、結果の spec で `stats/data.py` `from_dataset()` → `merge_feature_columns()` →
   `spec_v2.run_spec_v2()` → `as_two_group()` を通す。
 - `estimate_rt_offset` は RT のずれを測るだけで判定には当てない（当てるのは `rt_offset_min` を渡したときの `match_target`）。

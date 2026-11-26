@@ -30,7 +30,7 @@ import math
 import numpy as np
 
 __all__ = ["SCHEMA", "RT_OVERLAP_MIN", "MAX_SHOWN_GROUPS", "MEMBER_COLUMNS", "SUM_COLUMNS", "groups_of",
-           "touching", "member_rows", "sum_study", "sum_rows", "tsv", "block"]
+           "touching", "member_rows", "sum_study", "summed_prepared", "sum_rows", "tsv", "block"]
 
 SCHEMA = "signal-groups.v1"
 #: 同じ信号に見える RT の差の上限（分）。`co_eluting` でつないだ部分の RT の幅もこれを越えない。
@@ -269,6 +269,19 @@ def sum_study(study, groups: list[dict]):
     heads = [[part[0] for part in group["same_signal"]] for group in groups]
     heads = [h for h in heads if len(h) >= 2]
     return merge_feature_columns(merged, heads, how="sum") if heads else merged
+
+
+def summed_prepared(study, groups: list[dict], config: dict, *, base=None):
+    """組の和の StudyData と、それを**元の行列の正規化の係数で**前処理したもの `(summed, prepared)`。
+
+    和の行列で正規化の係数を計算し直すと、組の和（`log2fc_sum`）と支配的なスポット（`log2fc_dominant`）で正規化が
+    違ってしまう（PM レビューの 9）。`base` は元の比較の前処理済みの行列（無ければ `study` から作る）。"""
+    from metabolomix.analysis.stats.preprocess import normalize_step_of, preprocess
+
+    if base is None:
+        base = preprocess(study, config)
+    summed = sum_study(study, groups)
+    return summed, preprocess(summed, config, normalization_from=normalize_step_of(base))
 
 
 def sum_rows(groups: list[dict], comparisons, *, key: str) -> list[dict]:

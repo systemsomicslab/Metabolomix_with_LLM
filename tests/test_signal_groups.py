@@ -251,3 +251,28 @@ def test_feature_search_adds_group_sums_when_a_comparison_exists(tmp_path):
     sums = out["signal_groups"]["sums"].splitlines()
     assert sums[0].split("\t")[:2] == ["signal_group", "result_id"]
     assert len(sums) == 2 and sums[1].split("\t")[3] == "i1"
+
+
+
+def test_group_sums_use_the_normalization_of_the_comparison(tmp_path):
+    """PM レビューの 9: 組の和は元の比較の正規化の係数で前処理する（和の行列で PQN を計算し直さない）。
+
+    同じ値の 2 スポットの組（同じ信号）の和は支配的なスポットそのものなので、同じ正規化なら log2fc_sum と log2fc_dominant が
+    一致する。和の行列で計算し直すと、列が 1 本減って PQN の係数が変わり、食い違う。"""
+    rng = np.random.default_rng(7)
+    samples = 8
+    features = {"a": {"mz": 300.0, "rt": 5.00}, "b": {"mz": 300.0, "rt": 5.02}}
+    a = list(1000.0 * (1 + 0.05 * rng.standard_normal(samples)))
+    a = [abs(v) + 100.0 for v in a]
+    a = a[:samples // 2] + [3 * v for v in a[samples // 2:]]      # test で 3 倍（上位に載る）
+    values = {"a": a, "b": list(a)}
+    for i in range(6):
+        features[f"bg{i}"] = {"mz": 200.0 + 17 * i, "rt": 1.0 + i}
+        values[f"bg{i}"] = [abs(v) + 50.0 for v in 500.0 * (1 + 0.2 * rng.standard_normal(samples))]
+    ds = _ds(features, values, n_samples=samples)
+    ds.analysis_dir = str(tmp_path / "analysis")
+    session_state.session.dataset = ds
+    out = engine_compare("ctrl", "treat", preprocess={"group_levels": ["ctrl", "treat"], "normalize": "pqn"})
+    header, *rows = [line.split("\t") for line in out["signal_groups"]["sums"].splitlines()]
+    [row] = [dict(zip(header, r)) for r in rows]
+    assert float(row["log2fc_sum"]) == pytest.approx(float(row["log2fc_dominant"]), abs=1e-3)

@@ -1343,15 +1343,15 @@ def merged_dataset(ds, groups) -> tuple[object, dict[str, list[str]]]:
     return view, merged.merged_from
 
 
-def retest_merged(ds, result: dict, *, groups=(), study_transform=None) -> dict:
+def retest_merged(ds, result: dict, *, groups=(), sum_groups=None) -> dict:
     """比較の結果（`select_results` が `compare` の記録から展開したもの）を、割れをまとめた列で検定し直す。
 
     記録の spec（入力の除外・群の上書き・前処理・設計・対比・検定の設定）をそのまま使い、
     `from_dataset` で作った StudyData の割れた特徴の列を `merge_feature_columns` でまとめてから
     `run_spec_v2` に渡す（StudyData の source には spec の `input` が再適用されないので、ここで当てる）。
     BH の母集団はまとめた後の全特徴。個体・注入の対応は記録の `units` のまま（まとめても変わらない）。
-    ``study_transform``（StudyData → StudyData）を渡すと、まとめの代わりにそれを当てる（同じ信号の組の和。
-    `signal_groups.sum_study`）。
+    ``sum_groups``（同じ信号の組。`signal_groups.groups_of` の `groups`）を渡すと、まとめの代わりに組の和で比べ直す。
+    正規化の係数は元の比較の行列のもの（`signal_groups.summed_prepared`。和の行列で計算し直さない。PM レビューの 9）。
     戻り値は ``result`` の写しで、``results`` ``volcano`` ``statistics`` だけがやり直した値。元の記録が無い・
     まとめた行列で比較をやり直せないときは ``FEATURE_MERGE_UNAVAILABLE``（まとめる前の数字をまとめた後の
     顔で返さない）。
@@ -1372,9 +1372,15 @@ def retest_merged(ds, result: dict, *, groups=(), study_transform=None) -> dict:
         study = from_dataset(ds, exclude_samples=inputs["exclude_samples"],
                              exclude_features=inputs["exclude_features"],
                              group_overrides=inputs["group_overrides"])
-        study = (study_transform(study) if study_transform is not None
-                 else merge_feature_columns(study, [list(g) for g in groups]))
-        run = run_spec_v2(spec, study)
+        if sum_groups is not None:
+            from metabolomix.analysis import signal_groups
+            from metabolomix.analysis.stats_results import get_matrix
+
+            base = (get_matrix(ds, record["matrix_id"]) or {}).get("prepared") if record.get("matrix_id") else None
+            study, prepared = signal_groups.summed_prepared(study, sum_groups, spec["preprocess"], base=base)
+            run = run_spec_v2(spec, study, prepared=prepared)
+        else:
+            run = run_spec_v2(spec, merge_feature_columns(study, [list(g) for g in groups]))
         analysis = next((a for a in run.get("analyses") or []
                          if a["analysis_id"] == record["analysis_id"]), None)
     except DomainError as exc:

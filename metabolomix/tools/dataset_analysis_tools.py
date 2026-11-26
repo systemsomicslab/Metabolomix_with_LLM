@@ -342,8 +342,7 @@ def _group_sums(ds, results: list[dict], groups: dict, feature_ids: list[str], n
     for result in results:
         rid = feature_search._result_id(result)
         try:
-            redone = feature_search.retest_merged(
-                ds, result, study_transform=lambda study: signal_groups.sum_study(study, groups["groups"]))
+            redone = feature_search.retest_merged(ds, result, sum_groups=groups["groups"])
         except DomainError as exc:
             notes.append(f"{rid} の同じ信号の組の和を検定し直せなかった: {exc.message}")
             continue

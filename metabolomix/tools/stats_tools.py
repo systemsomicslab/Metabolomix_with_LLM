@@ -676,11 +676,13 @@ def _matrix_not_found(matrix_id) -> str:
         "dataset_preprocess を実行し直して、その matrix_id を渡してください。")
 
 
-def _signal_groups(ds, study, spec, engine, entry, shown_ids, cids, notes) -> tuple[dict | None, list]:
+def _signal_groups(ds, study, spec, engine, entry, prepared, shown_ids, cids,
+                   notes) -> tuple[dict | None, list]:
     """同じ信号の組（r2 の 4）: 戻り値の欄（`signal_groups.block`）と記録の表（全組の中身と、組の和の比較）。
 
     組の和は、組ごとに列を足した行列（同じ物質の部分は大きい方）で同じ spec の比較をやり直した値（BH の母集団は
-    足した後の全特徴）。組を作れない・やり直せないときは `notes` に書いて比較は返す。"""
+    足した後の全特徴）。正規化の係数は元の比較の行列（`prepared`）のもの（`signal_groups.summed_prepared`。PM レビューの 9）。
+    組を作れない・やり直せないときは `notes` に書いて比較は返す。"""
     from metabolomix.analysis import feature_search, signal_groups
 
     try:
@@ -692,7 +694,9 @@ def _signal_groups(ds, study, spec, engine, entry, shown_ids, cids, notes) -> tu
     sums = None
     if info["groups"]:
         try:
-            run = spec_v2.run_spec_v2(spec, signal_groups.sum_study(study, info["groups"]))
+            summed, summed_prep = signal_groups.summed_prepared(study, info["groups"], spec["preprocess"],
+                                                                base=prepared)
+            run = spec_v2.run_spec_v2(spec, summed, prepared=summed_prep)
             summed = next(a["result"] for a in run["analyses"] if a.get("kind") == "compare")
             sums = signal_groups.sum_rows(
                 info["groups"],
@@ -801,8 +805,10 @@ def dataset_compare(
         2 因子の主効果・交互作用の F は moderated_t のときだけ出る。どの検定にも 95% CI: mannwhitney の log2fc は Hodges–Lehmann
         の推定（対差の中央値）で CI は順位の区間（3 対 3 などで作れなければ null）。effect_size: "log2_mean_difference"（既定）/
         "arithmetic_mean_ratio"（CI と SE はデルタ法）。log2fc は test − reference（正なら test が高い）。
-        行はスポットのまま（割れたスポットもまとめない。q はまとめる前の全スポットの母集団の値。まとめた行列で比べるなら
-        `dataset_analysis_run` の `features.merge_split`）。top の行が入る**同じ信号の組**（較正の幅と RT 0.1 分で重なる
+        行はスポットのまま（割れたスポットもまとめない。q はまとめる前の全スポットの母集団の値で、割れの組の 2 スポットも
+        2 つと数える: まとめると前処理の篩と正規化が変わり別の比較になるので、この比較の母集団は行列の行のまま。2 つと数えるのは
+        検定の数を増やす側＝q を大きくする側で、偽の発見を増やさない。まとめた行列で比べるなら `dataset_analysis_run` の
+        `features.merge_split` か `dataset_feature_search(merge_split=true)`）。top の行が入る**同じ信号の組**（較正の幅と RT 0.1 分で重なる
         スポット・同じ組成式の異性体・割れの組）を `signal_groups` に添える: 組の中のスポット（信号の大きい順。先頭が支配的な
         スポット）と、組の和で比べ直した log2fc・q・判定（足した後の全特徴の BH）を支配的なスポットの値と並べる。全組は記録の表
         `signal_groups` / `signal_group_sums`。
@@ -938,7 +944,7 @@ def dataset_compare(
     cids = [c["id"] for c in spec["comparisons"]]
     # 上位の行が入る同じ信号の組（組の中のスポットと組の和）。全組は記録の表
     shown_ids = [r["feature_id"] for r in _top_rows(engine["rows"], cids, top_n)[0]]
-    groups, group_tables = _signal_groups(ds, study, spec, engine, entry, shown_ids, cids, notes)
+    groups, group_tables = _signal_groups(ds, study, spec, engine, entry, prepared, shown_ids, cids, notes)
     written = _write_compare_record(holder, ds, entry, record, spec, summary, matrix_source,
                                     extra_tables=[checked["table"], *group_tables])
     if preprocess_record is not None:

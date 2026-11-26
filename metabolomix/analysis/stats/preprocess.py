@@ -1215,10 +1215,53 @@ def _batch_candidate_warning(study: StudyData, samples) -> dict | None:
                        "（dataset_set_sample_metadata）。"}
 
 
-def preprocess(study: StudyData, config: dict) -> PreparedMatrix:
-    """spec §4 の 1〜6 を順に当てる。補完はしない。"""
+def preprocess(study: StudyData, config: dict, *, normalization_from: dict | None = None) -> PreparedMatrix:
+    """spec §4 の 1〜6 を順に当てる。補完はしない。
+
+    `normalization_from` は別の行列の正規化の段（`normalize_step_of`）。渡すと、正規化の係数を計算し直さず、その段の
+    試料ごとの係数（統合したデータセットは極性ごと）で割る（同じ信号の組の和を、元の比較と同じ正規化で比べ直すため。
+    PM レビューの 9）。その段が正規化していなければ（none）、ふつうに計算する（none なので同じ）。"""
     up = _upstream(study, config)
-    return _finish(study, up, up.cfg)
+    return _finish(study, up, up.cfg, normalization_from=normalization_from)
+
+
+def normalize_step_of(prepared: PreparedMatrix) -> dict | None:
+    """前処理済みの行列の正規化の段（無ければ None）。`preprocess(normalization_from=...)` に渡す。"""
+    return next((s for s in prepared.steps if s.get("step") == "normalize"), None)
+
+
+def _given_factors(values, samples, given: dict, blocks, kept_cols) -> tuple[np.ndarray, dict] | None:
+    """`given`（別の行列の正規化の段）の係数で割る。試料が足りなければ None（呼び出し側が計算し直す）。"""
+    ids = [s.sample_id for s in samples]
+    order = list(given.get("factor_samples") or [])
+
+    def factors_of(entry: dict) -> np.ndarray | None:
+        table = dict(zip(order, entry.get("factors") or []))
+        if any(i not in table for i in ids):
+            return None
+        return np.array([float(table[i]) for i in ids], dtype=float)
+
+    out = np.array(values, dtype=float, copy=True)
+    if "by_polarity" in given:
+        if blocks is None:
+            return None
+        position = {int(j): k for k, j in enumerate(kept_cols)}
+        for label, cols, _table in blocks:
+            kept_pos = [position[int(j)] for j in cols if int(j) in position]
+            entry = given["by_polarity"].get(label) or {}
+            if not kept_pos or entry.get("status") != "applied":
+                continue
+            factors = factors_of(entry)
+            if factors is None:
+                return None
+            out[:, kept_pos] = out[:, kept_pos] / factors[:, None]
+    else:
+        factors = factors_of(given)
+        if factors is None:
+            return None
+        out = out / factors[:, None]
+    step = {**given, "factors_from": "given"}
+    return out, step
 
 
 def normalization_variants(study: StudyData, config: dict, methods) -> dict:
@@ -1329,14 +1372,19 @@ def _upstream(study: StudyData, config: dict) -> _Upstream:
                      feature_ids=feature_ids, cols=cols)
 
 
-def _finish(study: StudyData, up: _Upstream, cfg: dict) -> PreparedMatrix:
+def _finish(study: StudyData, up: _Upstream, cfg: dict, *,
+            normalization_from: dict | None = None) -> PreparedMatrix:
     """正規化 → log2 → 反復のまとめ（`preprocess` の後半）。`up` は書き換えない。"""
     steps, notes = list(up.steps), list(up.notes)
     extras = dict(up.extras) if up.extras else None
     samples, values, raw, detected = up.samples, up.values, up.raw, up.detected
     feature_ids, cols, all_ids, drifted, blocks = up.feature_ids, up.cols, up.all_ids, up.drifted, up.blocks
     standards = frozenset(study.internal_standards)
-    if blocks is None:
+    given = (None if normalization_from is None or normalization_from.get("status") != "applied"
+             else _given_factors(values, samples, normalization_from, blocks, cols))
+    if given is not None:
+        values, step = given
+    elif blocks is None:
         factor_values, factor_record = _factor_columns(cfg["normalize"], feature_ids, all_ids, drifted,
                                                        standards)
         values, step = _normalize_step(values, samples, cfg["normalize"], study.quant,
