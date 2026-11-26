@@ -49,8 +49,80 @@ def _result(status="not_testable", reason=None, statistic=None, p=None, **extra)
     return {"status": status, "reason": reason, "statistic": statistic, "p": p, **extra}
 
 
+#: 区間の水準（v1 の検定の区間。統計エンジンの `stats.compare.CI_LEVEL` と同じ）。
+CI_LEVEL = 0.95
+#: Mann–Whitney の U の分布を正確に数える上限（n_ref × n_test。超えれば正規近似）。
+_MW_EXACT_MAX = 2500
+
+
+@functools.lru_cache(maxsize=512)
+def mann_whitney_ci_rank(m: int, n: int, tail: float) -> int:
+    """Hodges–Lehmann の区間で、差を並べた両端から外す数 k（`P(U ≤ k−1) ≤ tail` を満たす最大の k）。
+
+    U は Mann–Whitney の統計量（同順位なしの帰無分布）。`m × n` が `_MW_EXACT_MAX` 以下なら正確な分布
+    （ガウスの二項係数 [m+n, m]_q の係数を数える）、超えれば正規近似。0 なら区間を作れない（個体が少ない:
+    4 対 4 で k=1、3 対 3 では作れない）。
+    """
+    if m < 1 or n < 1:
+        return 0
+    size = m * n
+    if size > _MW_EXACT_MAX:
+        z = stats.norm.ppf(1 - tail)
+        return max(0, int(math.floor(size / 2 - z * math.sqrt(size * (m + n + 1) / 12))))
+    length = size + 1
+    counts = [0] * length
+    counts[0] = 1
+    for i in range(1, m + 1):
+        step = n + i
+        for k in range(length - 1, step - 1, -1):
+            counts[k] -= counts[k - step]
+        for k in range(i, length):
+            counts[k] += counts[k - i]
+    limit = tail * math.comb(m + n, m)
+    cumulative, k = 0, 0
+    for u in range(length):
+        cumulative += counts[u]
+        if cumulative > limit:
+            break
+        k = u + 1
+    return k
+
+
+def hodges_lehmann(a, b, *, level: float = CI_LEVEL) -> tuple[float, float | None, float | None, str | None]:
+    """test − reference の位置のずれの Hodges–Lehmann の推定（全組の差の中央値）と、Mann–Whitney の分布からの区間
+    （Moses の区間: 差を並べた k 番目と N−k+1 番目）。`(推定, 下, 上, 区間が無い理由)`。有限値だけを渡す。"""
+    a, b = np.asarray(a, dtype=float), np.asarray(b, dtype=float)
+    diffs = np.sort(np.subtract.outer(b, a).ravel())
+    estimate = float(np.median(diffs))
+    k = mann_whitney_ci_rank(int(a.size), int(b.size), (1 - level) / 2)
+    if k < 1:
+        return estimate, None, None, "too_few_units_for_rank_ci"
+    return estimate, float(diffs[k - 1]), float(diffs[diffs.size - k]), None
+
+
+def mean_difference_ci(a, b, kind: str, *, level: float = CI_LEVEL) -> tuple[float, float, float, float, float]:
+    """平均の差（test − reference）・区間・自由度・SE。welch は Welch–Satterthwaite、student はプールした SE。"""
+    a, b = np.asarray(a, dtype=float), np.asarray(b, dtype=float)
+    d = float(b.mean() - a.mean())
+    na, nb = a.size, b.size
+    va, vb = a.var(ddof=1), b.var(ddof=1)
+    if kind == "welch":
+        sa, sb = va / na, vb / nb
+        se = math.sqrt(sa + sb)
+        df = (sa + sb) ** 2 / (sa ** 2 / (na - 1) + sb ** 2 / (nb - 1))
+    else:
+        df = na + nb - 2
+        se = math.sqrt(((na - 1) * va + (nb - 1) * vb) / df * (1 / na + 1 / nb))
+    half = stats.t.ppf((1 + level) / 2, df) * se
+    return d, d - half, d + half, float(df), se
+
+
 def two_group(ref_raw, test_raw, *, kind: str, transform: str) -> dict:
-    """2 群の検定（student / welch / mannwhitney）。`n_ref`/`n_test` は使った値の数。"""
+    """2 群の検定（student / welch / mannwhitney）。`n_ref`/`n_test` は使った値の数。
+
+    検定できた行は効果と区間も持つ（r2 の 2）: `estimate`（変換した値の上の test − reference。t は平均の差、
+    mannwhitney は Hodges–Lehmann の推定）・`ci_low` / `ci_high`（95%。mannwhitney は Moses の区間で、個体が少なければ
+    null と `ci_unavailable_reason`）。"""
     a = transform_values(ref_raw, transform)
     b = transform_values(test_raw, transform)
     a, b = a[np.isfinite(a)], b[np.isfinite(b)]
@@ -69,7 +141,22 @@ def two_group(ref_raw, test_raw, *, kind: str, transform: str) -> dict:
             statistic, p = stats.ttest_ind(b, a, equal_var=(kind == "student"))
     if not math.isfinite(p):
         return _result(reason="test_statistic_not_finite", **counts)
-    return _result(status="tested", statistic=float(statistic), p=float(p), **counts)
+    if kind == "mannwhitney":
+        estimate, low, high, why = hodges_lehmann(a, b)
+    else:
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", RuntimeWarning)
+            estimate, low, high, _df, _se = mean_difference_ci(a, b, kind)
+        why = None
+    return _result(status="tested", statistic=float(statistic), p=float(p), estimate=_finite(estimate),
+                   ci_low=_finite(low), ci_high=_finite(high), ci_unavailable_reason=why, **counts)
+
+
+def _finite(x) -> float | None:
+    if x is None:
+        return None
+    x = float(x)
+    return x if math.isfinite(x) else None
 
 
 def ols_group(y_raw, group, covariates, *, transform: str) -> dict:
@@ -102,7 +189,10 @@ def ols_group(y_raw, group, covariates, *, transform: str) -> dict:
         return _result(reason="zero_variance", **counts)
     t = float(beta[1]) / se
     counts["beta_log2"] = float(beta[1])
-    return _result(status="tested", statistic=t, p=float(2 * stats.t.sf(abs(t), dof)), **counts)
+    half = float(stats.t.ppf((1 + CI_LEVEL) / 2, dof)) * se
+    return _result(status="tested", statistic=t, p=float(2 * stats.t.sf(abs(t), dof)),
+                   estimate=float(beta[1]), ci_low=float(beta[1]) - half, ci_high=float(beta[1]) + half,
+                   ci_unavailable_reason=None, **counts)
 
 
 def fold_change(ref_raw, test_raw, definition: str) -> float | None:

@@ -125,6 +125,24 @@
   },
   "result_id": "cmp_X",
   "rule_hash": "5648d7cf64f271b2b24f7e251a2dbeaa3e41eab7fd5ae4871342dda7a20ae3c0",
+  "ruled_out_change": {
+   "RA_vs_HC": {
+    "equivalence_fc": 1.2,
+    "fc_quantiles": {
+     "max": 1.997,
+     "median": 1.197,
+     "min": 1.194,
+     "p10": 1.195,
+     "p25": 1.195,
+     "p75": 1.597,
+     "p90": 1.837
+    },
+    "n_tested": 3,
+    "n_with_ci": 3,
+    "n_within_equivalence": 2,
+    "n_without_ci": 0
+   }
+  },
   "signal_groups": {
    "members": "",
    "n_groups": 0,

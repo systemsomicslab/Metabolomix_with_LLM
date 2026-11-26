@@ -305,6 +305,7 @@ mergeable な組）に、較正の幅と RT 0.1 分で重なるスポットを�
 | `fc_test_over_ref` / `log2fc_test_over_ref` | `fold_change` の定義の倍率と、その log2。**正なら test が高い** |
 | `statistic` / `p` / `q` | t（student・welch・ols）か U（mannwhitney）、両側 p、BH の q |
 | `beta_log2` | OLS の群の係数（変換後の尺度。log2 なら log2 の差） |
+| `effect` / `ci_low` / `ci_high` / `ci_unavailable_reason` | 検定の効果とその 95% CI（**変換後の尺度**。student・welch は平均の差、mannwhitney は Hodges–Lehmann の推定〔対差の中央値〕と順位の区間〔Moses〕、ols は群の係数＝`beta_log2`）。`fold_change` の倍率の区間ではない。区間が作れなければ null と理由（`too_few_units_for_rank_ci` など） |
 | `direction` | `test_higher` / `ref_higher`（OLS は `beta_log2`、ほかは FC の向き） |
 | `meets_thresholds` | 与えた閾値をすべて満たすか（閾値が無ければ null）。**再現の判定ではない** |
 | `merged_from` | 割れた 2 スポットをまとめた特徴だけ、まとめた特徴 ID（先頭が `feature_id` = 残した ID）。ほかは null（TSV では `;` 区切り） |
@@ -457,17 +458,19 @@ sample_table_hash}, primary, warnings, analyses, record}`（`record` は §2 の
 pca と plsda は行を持たない。長い一覧は切る。全量（行・CI・事前分布・交絡の表・PCA のスコア）は記録の表 `result`（JSON）で、
 compare の全行は解析 ID の表（`dataset_compare` の全行の表と同じ列。F 検定は `<解析 ID>.ftests`）、composition は
 `<解析 ID>.clr` / `<解析 ID>.absolute`。戻り値は行を TSV で返し（列は `contrast_id feature_id status reason log2fc ci_low ci_high
-p q verdict`、composition は先頭に `table` 列）、**50 行を超える解析は p の小さい順の先頭 50 行だけ**を載せる（`truncated: true`・
-`rows_order: "p_ascending"`・`notes`。断らない）。`rule_hash` は正規化した spec の hash、`matrix_id` は前処理の入力と設定の hash（同じなら同じ ID）。
+rules_out_up_fc rules_out_down_fc p q verdict`、composition は先頭に `table` 列）、**50 行を超える解析は p の小さい順の先頭 50 行だけ**を載せる（`truncated: true`・
+`rows_order: "p_ascending"`・`notes`。断らない）。compare の要約は `analysis_id`・`kind` の次に `ruled_out_change`（対比ごとの
+「この比較で否定できる変化の大きさ」の分布。`dataset.md` §11.2）。`rule_hash` は正規化した spec の hash、`matrix_id` は前処理の入力と設定の hash（同じなら同じ ID）。
 
 **`analysis-result.v2` の全量（記録の表 `result` の JSON）。** `{schema, spec（正規化後）, rule_hash, input_fingerprint, matrix_id,
 preprocess: {steps, warnings, subject_source}, primary, analyses: [{analysis_id, kind, result}]}`。`result` は kind ごとに次の
 スキーマ。
 
 - **`stats-compare.v1`**（compare）: `{matrix_id, test（実際に使った検定名）, effect_size_definition: {name, description},
-  ci_level, p_adjust_method, verdict_rule: {q_threshold, equivalence_fc, equivalence_log2}, bh_population: {name,
+  ci_level, p_adjust_method, verdict_rule: {q_threshold, equivalence_fc, equivalence_log2}, ruled_out_change, bh_population: {name,
   n_by_contrast, p_adjust_method, q_interpretation}, presence, prior, design, group_n, subject_source, confounding,
-  warnings, rows, omnibus, factorial}`。
+  warnings, rows, omnibus, factorial}`。`ruled_out_change` は対比ごとの `{n_tested, n_with_ci, n_without_ci, fc_quantiles,
+  equivalence_fc, n_within_equivalence}`（`dataset.md` §11.2）。
   - `q_interpretation`: `discovery_fdr`（`p_adjust=bh` で `matrix` / `annotated`）・`fwer`（`bonferroni` / `holm`）・
     `unadjusted`（`none`）・`reproduction_only`（`reported`。報告した特徴だけの補正で、探索の FDR ではない）。
   - `omnibus`: cell が 3 つ以上のときの全 cell の F 検定の行 `{feature_id, f, f_p, f_q, df1, df2}`（無ければ null）。`df2` は
@@ -485,15 +488,18 @@ preprocess: {steps, warnings, subject_source}, primary, analyses: [{analysis_id,
     `constant_in_group`（埋め値の疑いの cell の一覧。cell の個体の**読んだ値**＝注入ごとの値（ドリフト補正・正規化・反復の
     まとめの前）の有限の正値が 2 注入以上あり、すべて同じ（相対の丸めの誤差の内）なら挙げる。v1 と同じ規則。無ければ null。
     判定は変えず、件数を警告 `constant_in_group` に出す）・`confounded`（その対比が群とバッチの完全交絡か。評価できなければ
-    null）・`log2fc`（正なら test が高い）・`se`（log2fc の標準誤差。順位の検定・算術平均の比では null）・`ci_low` / `ci_high`・
-    `ci_unavailable_reason`・`statistic` / `df` / `p`・`mean_reference` / `mean_test`（個体ごとの前処理後の線形値の算術平均。
+    null）・`log2fc`（正なら test が高い。`mannwhitney` は Hodges–Lehmann の推定）・`se`（log2fc の標準誤差。算術平均の比は
+    デルタ法、順位の検定では null）・`ci_low` / `ci_high`（どの検定にも。順位の検定は Moses の区間、算術平均の比はデルタ法）・
+    `ci_unavailable_reason`・`rules_out_up_fc` / `rules_out_down_fc`（`2^ci_high` / `2^-ci_low`。CI が否定する増加・減少の
+    倍率。CI が無ければ null）・`statistic` / `df` / `p`・`mean_reference` / `mean_test`（個体ごとの前処理後の線形値の算術平均。
     単純な 2 群の対比だけ、交互作用は null）・`q`・`presence_p` / `presence_q`（検出の有無そのものの検定）・`verdict`・
     `verdict_reason`。
 - **判定（`verdict`）は 3 値**で、規則は機械的: `changed`＝検定でき、`q ≤ verdict.q`。`unchanged`＝`q` が閾値を超え、95% CI が
   同等の範囲（`|log2fc| < log2(equivalence_fc)`）に完全に収まる。それ以外はすべて `inconclusive`（差があるともないとも言えない。`verdict_reason`:
   `not_tested` / `quantity_not_judgeable` / `outside_bh_population` / `no_ci` / `neither`）。**「有意でない」は「変わって
   いない」ではない**: `q` が大きいだけでは `unchanged` にならない。n が小さい・ばらつきが大きいときの大半は `inconclusive`。
-  論文を再現したかの判定ではない。
+  どの大きさまでを否定できたかは行の `rules_out_*` と要約の `ruled_out_change`。同等の幅の既定 1.2 倍を残す理由は
+  `dataset.md` §11.2。論文を再現したかの判定ではない。
 - **`stats-pca.v1`**（pca）: `{matrix_id, scaling, log2: true, imputation, n_fit, unit_ids, qc_ids, scores: {units, qc},
   explained_variance_ratio, loadings, kept_features}`。軸は生体の個体だけで決め、QC は同じ軸へ**投影**する。欠測は PCA の
   ためだけに補い（`imputation`）、行列は変えない。

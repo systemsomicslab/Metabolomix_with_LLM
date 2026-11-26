@@ -1072,7 +1072,11 @@ def _run_analysis(analysis: dict, data: dict, normalized: dict, ds, reported: li
             "fc_test_over_ref": fc,
             "log2fc_test_over_ref": math.log2(fc) if fc else None,
             "statistic": outcome["statistic"], "p": outcome["p"], "q": None,
-            "beta_log2": outcome["beta_log2"], "constant_in_group": constant,
+            "beta_log2": outcome["beta_log2"],
+            # 検定の効果と 95% の区間（変換した値の上。t は平均の差、mannwhitney は Hodges–Lehmann、ols は群の係数）
+            "effect": outcome.get("estimate"), "ci_low": outcome.get("ci_low"),
+            "ci_high": outcome.get("ci_high"), "ci_unavailable_reason": outcome.get("ci_unavailable_reason"),
+            "constant_in_group": constant,
         }
         if detected is not None:
             results[fid]["detected_reference"] = int(detected[rows_ref, det_col[fid]].sum())
@@ -1103,7 +1107,8 @@ def _run_analysis(analysis: dict, data: dict, normalized: dict, ds, reported: li
                    "group_ref": reference, "group_test": test, "n_ref": None, "n_test": None,
                    "mean_ref": None, "mean_test": None, "fc_test_over_ref": None,
                    "log2fc_test_over_ref": None, "statistic": None, "p": None, "q": None,
-                   "beta_log2": None, "constant_in_group": None}
+                   "beta_log2": None, "effect": None, "ci_low": None, "ci_high": None,
+                   "ci_unavailable_reason": None, "constant_in_group": None}
         row = dict(row)
         row["merged_from"] = merged_from.get(fid)
         row["direction"] = _direction(row)

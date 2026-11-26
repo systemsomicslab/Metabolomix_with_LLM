@@ -16,7 +16,7 @@ MAX_INLINE_ROWS = 50
 LIST_LIMIT = 20
 
 ROW_COLUMNS = ("contrast_id", "feature_id", "status", "reason", "log2fc", "ci_low", "ci_high",
-               "p", "q", "verdict")
+               "rules_out_up_fc", "rules_out_down_fc", "p", "q", "verdict")
 _VERDICTS = ("changed", "unchanged", "inconclusive")
 
 
@@ -165,6 +165,9 @@ def analysis_summary(entry: dict, q_threshold: float) -> dict:
             out["confounding"] = confounding
         out["warnings"] = _cut_warnings(composition_warnings(res["warnings"], inner))
     else:
+        if res.get("ruled_out_change") is not None:   # 否定できる変化の大きさ（r2 の 2）を先に
+            out = {**base, "ruled_out_change": res["ruled_out_change"], **{k: v for k, v in out.items()
+                                                                          if k not in base}}
         out["test"] = res["test"]
         out["p_adjust_method"] = res.get("p_adjust_method", "bh")
         factorial = factorial_summary(res, q_threshold)

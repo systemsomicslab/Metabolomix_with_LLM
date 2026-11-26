@@ -1203,6 +1203,9 @@ def test_analysis_run_dispatches_v2_by_schema(tmp_path):
     assert (cmp_["analysis_id"], cmp_["kind"], cmp_["n_rows"], cmp_["n_tested"]) == ("cmp", "compare", 10, 10)
     assert sum(cmp_["verdicts"].values()) == 10 and cmp_["verdicts"]["changed"] >= 3
     assert "n_q_below" in cmp_ and cmp_["rows"].splitlines()[0].split("\t")[:2] == ["contrast_id", "feature_id"]
+    # r2 の 2: 否定できる変化の大きさを要約の先頭（analysis_id・kind の次）に、行にも倍率
+    assert list(cmp_)[:3] == ["analysis_id", "kind", "ruled_out_change"]
+    assert cmp_["rows"].splitlines()[0].split("\t")[7:9] == ["rules_out_up_fc", "rules_out_down_fc"]
     assert pca_["kind"] == "pca" and pca_["explained_variance_ratio"] and "rows" not in pca_
     assert comp["kind"] == "composition" and "n_rows" in comp
     # v1 の spec（schema なし）は v1 のまま

@@ -90,7 +90,12 @@ def test_two_groups_default_moderated_t_summary_shape(ds):
     assert first[2].endswith("（MS1 のみ）")
     assert first[3] == "ms1_only"                              # 判定の欄も印も SME も無い、名前だけ
     assert out["record"]["written"] is True and "next" in out
-    assert list(out)[:2] == ["status", "confounding"]          # 交絡は先頭（読み落とさせない）
+    # 先頭は否定できる変化の大きさ（r2 の 2）、次に交絡（読み落とさせない）
+    assert list(out)[:3] == ["status", "ruled_out_change", "confounding"]
+    ruled = out["ruled_out_change"]["T_vs_C"]
+    assert ruled["n_tested"] == ruled["n_with_ci"] + ruled["n_without_ci"]
+    assert set(ruled["fc_quantiles"]) == {"min", "p10", "p25", "median", "p75", "p90", "max"}
+    assert ruled["fc_quantiles"]["min"] >= 1.0 and ruled["equivalence_fc"] == 1.2
     assert out["confounding"].keys() >= {"batch_table", "by_contrast", "warnings"}
     assert out["matrix_source"] == "matrix_id"
     assert out["p_adjust_method"] == "bh"
@@ -573,7 +578,7 @@ def test_confounded_compared_with_marks_by_default_and_refused_when_disallowed(t
     mx = _pre()["matrix_id"]
     ok = _cmp(reference_group="C", test_group="T", matrix_id=mx)      # 既定 allow_confounded=True
     assert ok["status"] == "success"
-    assert list(ok)[:2] == ["status", "confounding"]
+    assert list(ok)[:3] == ["status", "ruled_out_change", "confounding"]
     assert ok["confounding"]["batch_status"] == "complete"
     assert ok["confounding"]["by_contrast"] == {"T_vs_C": {"batch_status": "complete",
                                                            "confounded": True}}

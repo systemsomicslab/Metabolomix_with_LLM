@@ -402,6 +402,25 @@ Class ID と試料名の両方から解く）:
 | `unchanged` | `q` は閾値を超え、**95% CI が同等の範囲 `±log2(equivalence_fc)` に完全に収まる** |
 | `inconclusive` | それ以外（検定できない・検出の割合が足りず量を判定できない・`q` が出ない・CI が出ない・CI が同等の範囲を超える）。`verdict_reason` に `not_tested` / `quantity_not_judgeable` / `outside_bh_population` / `no_ci` / `neither` |
 
+**どの検定にも 95% CI が付く。** moderated t・Welch・Student は log2fc の t の区間。`mannwhitney` の効果は **Hodges–Lehmann の推定**
+（test − reference の log2 の対差の中央値）で、区間はその順位の区間（Moses。Mann–Whitney の U の正確な分布から。群の個体の積が
+2,500 を超えれば正規近似）。個体が少なすぎて 95% の順位の区間が作れない（例 3 対 3）なら CI は null・`ci_unavailable_reason:
+"too_few_units_for_rank_ci"`。`arithmetic_mean_ratio` の効果は算術平均の比の log2 で、区間はデルタ法（`se` もデルタ法、df は
+Welch–Satterthwaite）。p は log2 の検定のままなので、算術平均の比の CI と q が食い違うことがある（偏った分布で起きる）。
+
+**行ごとに「否定できる変化の大きさ」。** `rules_out_up_fc = 2^ci_high`（これを超える増加は CI が否定する）・`rules_out_down_fc =
+2^-ci_low`（これを超える減少は CI が否定する）。CI の外にある向きでは 1 を下回る（例 `ci_low > 0` なら減少はどれも否定される）。
+「差は見つからない」は、`rules_out_*` の大きさまでの変化しか否定しない: `rules_out_down_fc: 2.1` なら「否定できるのは 2.1 倍を超える
+減少まで」。CI が無ければ null。要約の先頭 `ruled_out_change` は対比ごとのその分布: `{n_tested, n_with_ci, n_without_ci,
+fc_quantiles: {min, p10, p25, median, p75, p90, max}（行の max(rules_out_up_fc, rules_out_down_fc)）, equivalence_fc,
+n_within_equivalence}`（`n_within_equivalence` は否定できる大きさが同等の幅を下回る行＝`q` が閾値を超えれば `unchanged` になる行）。
+中央値が 3 なら、この比較の半分の特徴では 3 倍の変化すら否定できない（「変わっていない」と言えるのは `unchanged` の行だけ）。
+
+**同等の幅の既定は 1.2 倍のままにする。** `unchanged` は「実用上同じ」と主張する判定で、幅を広げれば実在する 1.5 倍の変化を
+`unchanged` と呼ぶようになる。n が小さい比較で `unchanged` がほとんど出ないのは判定の誤りではなく、データがその主張を支えない
+ということで、その比較で否定できる大きさは `ruled_out_change` が数字で示す。研究の目的が別の幅を要するとき（例 2 倍の変化だけが
+意味を持つ）は `equivalence_fc` を渡す。
+
 **量を判定できない特徴は、量の比較として計算しない。** 対比のどれかの群で実検出（gap-fill を除く）の割合が
 `min_detected_fraction`（既定 0.5）に届かない特徴は `quantity_judgeable: false` で、当てはめ（moderated t の事前分布の推定を含む）にも
 量の補正の母集団にも入れない。その行は `status: "not_quantified"`・`reason` と `verdict_reason` が `quantity_not_judgeable`・
@@ -416,7 +435,7 @@ Class ID と試料名の両方から解く）:
 図の色分け・書き出しの `significant` 列だけ）。
 
 戻り値（要約。全行は `result_id` でセッションに保持し、直近の結果＝図・書き出しの既定になる）:
-`{status, confounding, internal_standards, result_id, matrix_id, matrix_source, rule_hash, test, p_adjust_method,
+`{status, ruled_out_change, confounding, internal_standards, result_id, matrix_id, matrix_source, rule_hash, test, p_adjust_method,
 effect_size_definition: {name}, ci_level, verdict_rule: {q_threshold, equivalence_fc, equivalence_log2}, bh_population: {name,
 n_by_contrast, q_interpretation, p_adjust_method}, subject_source, group_n, prior, contrasts, normalization_sensitivity, omnibus,
 factorial, warnings, top, f_top?,
@@ -482,8 +501,8 @@ output?, record, next, notes?}`。
 - `bh_population.q_interpretation`: `discovery_fdr`（`p_adjust=bh` で `matrix` / `annotated`）・`fwer`（`bonferroni` / `holm`）・
   `unadjusted`（`none`）・`reproduction_only`（`reported`）。`p_adjust_method` は補正の方法（記録にも残る）。
 - `effect_size`（`log2_mean_difference` 既定 / `arithmetic_mean_ratio`）の定義は `effect_size_definition`（`name` と、全量の記録の
-  `description`）。`log2fc` は**正なら test が高い**。`mean_*` は個体ごとの前処理後の線形値の算術平均。行の `se` は log2fc の標準
-  誤差（moderated t・Welch・Student。順位の検定と算術平均の比では空）。
+  `description`）。`log2fc` は**正なら test が高い**（`mannwhitney` では Hodges–Lehmann の推定）。`mean_*` は個体ごとの前処理後の
+  線形値の算術平均。行の `se` は log2fc の標準誤差（moderated t・Welch・Student、算術平均の比はデルタ法。順位の検定では空）。
 - 行の `constant_in_group`: cell の中で値がすべて同じ（埋め値の疑い。gap-fill を同じ値で埋めた群など）なら、その cell の一覧
   （無ければ null）。調べるのは cell の個体の**読んだ値**＝注入ごとの値（ドリフト補正・正規化・反復のまとめの前）で、有限の正値が
   2 注入以上あり、すべて同じ（相対の丸めの誤差の内）なら挙げる（`dataset_analysis_run` v1 の `constant_in_group` と同じ規則）。
@@ -939,7 +958,7 @@ ci_high verdict_total clr_log2fc verdict_clr` の TSV（`changed` と `unchanged
 | 工程（`step`） | 表 | 行 | 列・前提の行 |
 |---|---|---|---|
 | `preprocess` | `features` | 読み込んだ全特徴 | `feature_id name id_evidence kept dropped_by n_units n_values n_detected n_gap_filled n_missing`。`dropped_by` は落とした段（`excluded`＝除外の指定、ほかは足切りの名前 `blank_ratio` / `detection` / `qc_rsd` / `d_ratio`、`other`）。数は残した特徴の個体（反復をまとめた単位）ごとで、`n_values` が値のある個体、`n_detected` が検出された個体、`n_gap_filled` が値はあるが検出されていない個体（gap-fill の埋め値）、`n_missing` が欠測。前提に `matrix_id`・`n_units`・`n_qc`・`detection_available`・`normalization` |
-| `compare`・`overview`・`analysis_run`（v2 の compare） | `rows`（`analysis_run` は解析 ID） | 全特徴 × 全対比 | `contrast_id feature_id name ontology inchikey id_evidence annotation_source msms_assigned msi_level reference test status reason effect_kind n_reference n_test n_units_reference n_units_test detected_reference detected_test gap_filled_reference gap_filled_test quantity_judgeable constant_in_group confounded mean_reference mean_test log2fc se ci_low ci_high ci_unavailable_reason statistic df p in_bh_population q presence_p presence_q presence_verdict verdict verdict_reason`。`n_*` は値のある個体、`n_units_*` は群の個体、`detected_*` は検出された個体、`gap_filled_*` は値はあるが検出されていない個体の数（検出状態が無ければ空欄）。`in_bh_population` はその行の p が補正の母集団に入ったか（入った行だけが q を持つ）。前提に `test`・`effect_size`・`ci_level`・`p_adjust_method`・`bh_population`（名前）・`bh_population_n_by_contrast`（対比ごとの母集団の数）・`n_not_judgeable_by_contrast`・`detection_available`・`min_detected_fraction`・`verdict_rule`・`subject_source`・`normalization`（正規化の段: `status`・`method`・`requested`・`reference`・係数の特徴）・`drift` |
+| `compare`・`overview`・`analysis_run`（v2 の compare） | `rows`（`analysis_run` は解析 ID） | 全特徴 × 全対比 | `contrast_id feature_id name ontology inchikey id_evidence annotation_source msms_assigned msi_level reference test status reason effect_kind n_reference n_test n_units_reference n_units_test detected_reference detected_test gap_filled_reference gap_filled_test quantity_judgeable constant_in_group confounded mean_reference mean_test log2fc se ci_low ci_high ci_unavailable_reason rules_out_up_fc rules_out_down_fc statistic df p in_bh_population q presence_p presence_q presence_verdict verdict verdict_reason`。`n_*` は値のある個体、`n_units_*` は群の個体、`detected_*` は検出された個体、`gap_filled_*` は値はあるが検出されていない個体の数（検出状態が無ければ空欄）。`in_bh_population` はその行の p が補正の母集団に入ったか（入った行だけが q を持つ）。前提に `test`・`effect_size`・`ci_level`・`p_adjust_method`・`bh_population`（名前）・`bh_population_n_by_contrast`（対比ごとの母集団の数）・`n_not_judgeable_by_contrast`・`detection_available`・`min_detected_fraction`・`verdict_rule`・`subject_source`・`normalization`（正規化の段: `status`・`method`・`requested`・`reference`・係数の特徴）・`drift` |
 | `compare`・`overview` | `sensitivity` | 全特徴 × 全対比 | `contrast_id feature_id name id_evidence kind call_<方法>… log2fc_<方法>… q_<方法>…`（方法は前提の `methods`。先頭が使った正規化）。`kind` は判定の入れ替わり（`reversed` / `lost` / `gained`、無ければ空欄）。前提に `used`・`methods`・`not_computed` |
 | `compare` | `signal_groups` / `signal_group_sums`（同じ信号の組があるときだけ） | 全組の中のスポット / 全組 × 全対比 | `signal_group rank feature_id same_signal mz rt name id_evidence signal_share n_detected kinds` / `signal_group contrast_id n_members dominant_feature_id log2fc_sum q_sum verdict_sum log2fc_dominant q_dominant verdict_dominant`（`mztab` トピック 13.8）。前提に `schema`・`rt_overlap_min` |
 | 同上（F があるとき） | `ftests`（`analysis_run` は `<解析 ID>.ftests`） | omnibus と要因の効果 × 特徴 | `kind effect feature_id name id_evidence f df1 df2 f_p f_q`。`kind` は `omnibus` / `factorial`。`df2` が `inf` なのは事前分布の自由度が ∞ のとき（χ²(df1)/df1 の極限）、空欄は F を計算していない行 |

@@ -771,7 +771,9 @@ def dataset_compare(
     `reports/stats/` に記録を 1 件追記し、その隣に全特徴 × 全対比の全列の表 `rows`（統計量・df・CI・SE・群ごとの n・検出と
     埋め値の個体の数・補正の母集団に入ったか・同定の列。前提の行に正規化と補正の母集団）と、F 検定があれば `ftests` を書く
     （`read_report(analysis_id=record.record_id, table="rows")` で読み戻す。書けないときは record.written=false。比較は成功）。
-    戻り値の先頭は `confounding`（群とバッチの交絡。対比ごとの `by_contrast`）、次が `internal_standards`（内部標準を見分けた数・
+    戻り値の先頭は `ruled_out_change`（対比ごとの「この比較で否定できる変化の大きさ」の分布。行の rules_out_up_fc = 2^ci_high・
+    rules_out_down_fc = 2^-ci_low の大きい方の分位点と、同等の幅を下回る行の数）。「差は見つからない」はその大きさまでしか
+    否定しない。次が `confounding`（群とバッチの交絡。対比ごとの `by_contrast`）、次が `internal_standards`（内部標準を見分けた数・
     正規化の係数から除いた数・群で動いた行。動けば warning）。`normalization_sensitivity` は同じ前処理で正規化だけ替えた
     （なし・tic・pqn のうち使わなかった方法）同じ対比の、changed の向きの件数と判定が入れ替わる特徴（全行は記録の表
     `sensitivity`）。向きの多数派が入れ替わるか向きが逆になる特徴があれば warnings の `normalization_sensitive`。
@@ -789,8 +791,9 @@ def dataset_compare(
         group_factors は、試料を行列と同じ群に分けるなら notes に書いてそのまま比べ、違えば needs_input（patch の封筒。群の引数を
         外すか matrix_id を外すか）。
     method: "moderated_t"（既定）など（エンジンの検定）。welch / student / mannwhitney は 1 因子・共変量なし・ブロックなしだけで、
-        2 因子の主効果・交互作用の F は moderated_t のときだけ出る。effect_size: "log2_mean_difference"（既定）/
-        "arithmetic_mean_ratio"。log2fc は test − reference（正なら test が高い）。
+        2 因子の主効果・交互作用の F は moderated_t のときだけ出る。どの検定にも 95% CI: mannwhitney の log2fc は Hodges–Lehmann
+        の推定（対差の中央値）で CI は順位の区間（3 対 3 などで作れなければ null）。effect_size: "log2_mean_difference"（既定）/
+        "arithmetic_mean_ratio"（CI と SE はデルタ法）。log2fc は test − reference（正なら test が高い）。
         行はスポットのまま（割れたスポットもまとめない。q はまとめる前の全スポットの母集団の値。まとめた行列で比べるなら
         `dataset_analysis_run` の `features.merge_split`）。top の行が入る**同じ信号の組**（較正の幅と RT 0.1 分で重なる
         スポット・同じ組成式の異性体・割れの組）を `signal_groups` に添える: 組の中のスポット（信号の大きい順。先頭が支配的な
@@ -800,7 +803,8 @@ def dataset_compare(
         DATASET_BAD_REQUEST。reported 以外で渡した ID は使わず notes に書く）。
     p_adjust: 多重比較の補正 "bh"（既定。FDR）/ "bonferroni" / "holm"（FWER）/ "none"。q 列はこの方法の値で、戻り値と記録に
         p_adjust_method として残る。dataset_export_differential・dataset_export_evidence_bundle の q_value は方法によらず BH の q。
-    q_threshold / equivalence_fc: 判定の q の閾値（既定 0.05）と同等とみなす倍率（既定 1.2）。
+    q_threshold / equivalence_fc: 判定の q の閾値（既定 0.05）と同等とみなす倍率（既定 1.2。unchanged は「実用上同じ」の主張なので
+        広げない。否定できる大きさは ruled_out_change が示す。目的が別の幅を要するときだけ渡す）。
     allow_confounded: 既定 true（群とバッチが完全交絡でも比較し、confounding と対比の confounded に印を付ける）。false なら完全交絡
         （全体か、どれかの対比）で STATISTIC_CONFOUNDED にして止める。
     top_n: 対比ごとに changed の上位（q の小さい順）を top に載せる件数（既定 10。F 検定があれば効果ごとの上位を f_top に）。50 を
@@ -892,7 +896,9 @@ def dataset_compare(
     # 正規化の確かめ（r2 の 3）: 内部標準が群で動くか、ほかの正規化で同じ対比がどう変わるか
     checked = normalization_summary.evaluate(ds, study, spec, prepared, engine["rows"])
     summary = {
-        # 交絡と内部標準は先頭に置く（既定では止めないので、読み落とさせない）
+        # 先頭: この比較で否定できる変化の大きさ（r2 の 2。「差は見つからない」がどの大きさまでを否定するか）。
+        # 交絡と内部標準もその次に置く（既定では止めないので、読み落とさせない）
+        "ruled_out_change": engine["ruled_out_change"],
         "confounding": {"batch_status": conf.get("batch_status"),
                         "batch_table": conf.get("batch_table"),
                         "by_contrast": conf.get("by_contrast"),

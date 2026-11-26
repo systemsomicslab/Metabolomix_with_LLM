@@ -471,29 +471,73 @@ def test_welch_option_uses_spec_statistics_numbers():
     assert e.value.code == "STATISTIC_SPECIFICATION_INVALID"
 
 
-def test_mannwhitney_and_arithmetic_ratio_have_no_ci_and_never_unchanged():
+def test_mannwhitney_gives_the_hodges_lehmann_shift_and_its_rank_ci():
+    """r2 の 2: 順位の検定にも区間。効果は Hodges–Lehmann の推定、区間は Mann–Whitney の分布から（Moses）。"""
     rng = np.random.default_rng(5)
     x = rng.normal(20.0, 0.05, (40, 6))
     x[20:, 1] += x[:20, 1].mean() - x[20:, 1].mean()
     prep = _prepared(x, ["A"] * 20 + ["B"] * 20)
     res = compare(prep, factors=["group"], comparisons=BVA, test="mannwhitney")
-    for r in res["rows"]:
-        assert r["ci_low"] is None and r["ci_high"] is None
-        assert r["ci_unavailable_reason"] == "rank_test"
-        assert r["df"] is None
-        assert r["verdict"] != "unchanged"
+    assert "Hodges" in res["effect_size_definition"]["description"]
+    for j, r in enumerate(res["rows"]):
+        a, b = x[:20, j], x[20:, j]
+        diffs = np.sort(np.subtract.outer(b, a).ravel())
+        assert r["log2fc"] == approx(float(np.median(diffs)))
+        k = spec_statistics.mann_whitney_ci_rank(20, 20, 0.025)
+        assert r["ci_low"] == approx(diffs[k - 1]) and r["ci_high"] == approx(diffs[diffs.size - k])
+        assert r["ci_unavailable_reason"] is None and r["df"] is None
     r = _rows(res)["f01"]
     assert r["p"] == spec_statistics.two_group(x[:20, 1], x[20:, 1], kind="mannwhitney",
                                                transform="none")["p"]
-    assert r["verdict_reason"] == "no_ci"
+    # 差の無い特徴は、区間が同等の幅に収まれば unchanged にもなる（区間があるので no_ci ではない）
+    assert r["verdict_reason"] in ("ci_within_equivalence", "neither")
 
+
+def test_mannwhitney_ci_needs_enough_units():
+    """3 対 3 では 95% の順位の区間を作れない（P(U=0)=1/20 > 0.025）。区間が無い理由を書き、unchanged にしない。"""
+    x = np.array([[1.0], [1.1], [0.9], [1.0], [1.05], [0.95]])
+    res = compare(_prepared(x, ["A"] * 3 + ["B"] * 3), factors=["group"], comparisons=BVA, test="mannwhitney")
+    row = res["rows"][0]
+    assert row["ci_low"] is None and row["ci_unavailable_reason"] == "too_few_units_for_rank_ci"
+    assert row["verdict"] != "unchanged" and row["rules_out_up_fc"] is None
+    assert spec_statistics.mann_whitney_ci_rank(4, 4, 0.025) == 1
+    assert spec_statistics.mann_whitney_ci_rank(5, 5, 0.025) == 3      # 表の臨界値 U=2
+    assert spec_statistics.mann_whitney_ci_rank(10, 10, 0.025) == 24   # 表の臨界値 U=23
+
+
+def test_arithmetic_ratio_has_a_delta_method_ci():
+    rng = np.random.default_rng(5)
+    x = rng.normal(20.0, 0.05, (40, 6))
+    prep = _prepared(x, ["A"] * 20 + ["B"] * 20)
     res = compare(prep, factors=["group"], comparisons=BVA, effect_size="arithmetic_mean_ratio")
     assert res["effect_size_definition"]["name"] == "arithmetic_mean_ratio"
     for j, r in enumerate(res["rows"]):
-        expected = math.log2(np.mean(2 ** x[20:, j]) / np.mean(2 ** x[:20, j]))
+        a, b = 2 ** x[:20, j], 2 ** x[20:, j]
+        expected = math.log2(np.mean(b) / np.mean(a))
         assert r["log2fc"] == approx(expected)
-        assert r["ci_low"] is None and r["ci_unavailable_reason"] == "arithmetic_mean_ratio"
-        assert r["verdict"] != "unchanged"
+        va = a.var(ddof=1) / (20 * a.mean() ** 2) / math.log(2) ** 2
+        vb = b.var(ddof=1) / (20 * b.mean() ** 2) / math.log(2) ** 2
+        se = math.sqrt(va + vb)
+        df = (va + vb) ** 2 / (va ** 2 / 19 + vb ** 2 / 19)
+        half = stats.t.ppf(0.975, df) * se
+        assert r["se"] == approx(se) and r["ci_low"] == approx(expected - half)
+        assert r["ci_high"] == approx(expected + half) and r["ci_unavailable_reason"] is None
+
+
+def test_rows_say_which_change_sizes_the_ci_rules_out():
+    """r2 の 2: 行ごとに区間が否定する倍率、要約に対比ごとのその分布。"""
+    rng = np.random.default_rng(7)
+    x = rng.normal(20.0, 0.3, (12, 5))
+    res = compare(_prepared(x, ["A"] * 6 + ["B"] * 6), factors=["group"], comparisons=BVA)
+    for r in res["rows"]:
+        assert r["rules_out_up_fc"] == approx(2 ** r["ci_high"])
+        assert r["rules_out_down_fc"] == approx(2 ** -r["ci_low"])
+    block = res["ruled_out_change"]["BvsA"]
+    values = sorted(max(r["rules_out_up_fc"], r["rules_out_down_fc"]) for r in res["rows"])
+    assert block["n_tested"] == block["n_with_ci"] == 5 and block["n_without_ci"] == 0
+    assert block["fc_quantiles"]["min"] == approx(values[0], abs=5e-4)
+    assert block["fc_quantiles"]["max"] == approx(values[-1], abs=5e-4)
+    assert block["n_within_equivalence"] == sum(1 for v in values if v < 1.2)
 
 
 # --- 2 因子 -------------------------------------------------------------------
@@ -599,11 +643,13 @@ def test_result_states_definitions():
             "n_reference", "n_test", "n_units_reference", "n_units_test",
             "detected_reference", "detected_test", "gap_filled_reference", "gap_filled_test",
             "quantity_judgeable", "log2fc", "se",
-            "ci_low", "ci_high", "ci_unavailable_reason", "statistic", "df", "p", "in_bh_population", "q",
+            "ci_low", "ci_high", "ci_unavailable_reason", "rules_out_up_fc", "rules_out_down_fc",
+            "statistic", "df", "p", "in_bh_population", "q",
             "presence_p", "presence_q", "presence_verdict", "verdict", "verdict_reason", "mean_reference",
             "mean_test", "constant_in_group", "confounded"}
     assert all(set(r) == keys for r in res["rows"])
     assert res["rows"][0]["reference"] == "A" and res["rows"][0]["test"] == "B"
+    assert set(res["ruled_out_change"]) == {"BvsA"}
 
 
 @pytest.mark.parametrize("kw", [{"test": "ttest"}, {"effect_size": "median"},
@@ -806,10 +852,10 @@ def test_se_defined_per_test():
     student = _rows(compare(prep, factors=["group"], comparisons=BVA, test="student"))
     assert student["f00"]["se"] == approx(abs(student["f00"]["log2fc"] / student["f00"]["statistic"]))
     rank = _rows(compare(prep, factors=["group"], comparisons=BVA, test="mannwhitney"))
-    assert all(r["se"] is None for r in rank.values())
+    assert all(r["se"] is None for r in rank.values())      # Hodges–Lehmann の区間は順位から（SE は無い）
     ratio = _rows(compare(prep, factors=["group"], comparisons=BVA,
                           effect_size="arithmetic_mean_ratio"))
-    assert all(r["se"] is None for r in ratio.values())
+    assert all(r["se"] > 0 for r in ratio.values())          # 算術平均の比はデルタ法の SE
 
 
 def test_constant_in_group_marks_one_sided_fill_values(monkeypatch):

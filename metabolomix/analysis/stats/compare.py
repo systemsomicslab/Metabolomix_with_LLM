@@ -72,9 +72,54 @@ _EFFECT_TEXT = {
                                     "区間はモデルの SE と moderated の自由度から。正なら test が高い。",
     ("log2_mean_difference", False): "群の log2 平均の差（test − reference。幾何平均比の log2）。正なら test が高い。",
     ("arithmetic_mean_ratio", True): "log2(mean(2**test) / mean(2**reference))（算術平均比の log2。"
-                                     "交互作用では cell の算術平均の log2 に対比の係数を掛けて足す）。区間は出さない。",
+                                     "交互作用では cell の算術平均の log2 に対比の係数を掛けて足す）。区間はデルタ法"
+                                     "（cell の算術平均の log2 の分散 s²/(n m² ln²2)、自由度は Welch–Satterthwaite）。",
 }
 _EFFECT_TEXT[("arithmetic_mean_ratio", False)] = _EFFECT_TEXT[("arithmetic_mean_ratio", True)]
+#: mannwhitney の log2_mean_difference の効果（平均の差でなく位置のずれ）。
+_HODGES_LEHMANN_TEXT = ("Hodges–Lehmann の推定（test − reference の log2 の値の全組の差の中央値。位置のずれの log2）。"
+                        "区間は Mann–Whitney の U の分布から（Moses。個体が少なく作れなければ null と "
+                        "ci_unavailable_reason=too_few_units_for_rank_ci）。正なら test が高い。")
+
+
+def _effect_text(effect_size: str, test: str) -> str:
+    if effect_size == "log2_mean_difference" and test == "mannwhitney":
+        return _HODGES_LEHMANN_TEXT
+    return _EFFECT_TEXT[(effect_size, test == "moderated_t")]
+
+
+def _ruled_out(row: dict) -> None:
+    """区間が否定する変化の大きさ（r2 の 2）。`rules_out_up_fc` は test/reference がこの倍率を超えることを、
+    `rules_out_down_fc` は 1/この倍率を下回ることを、95% の区間が否定する（区間が無ければ null）。"""
+    lo, hi = row.get("ci_low"), row.get("ci_high")
+    row["rules_out_up_fc"] = _num(2.0 ** hi) if hi is not None else None
+    row["rules_out_down_fc"] = _num(2.0 ** -lo) if lo is not None else None
+
+
+#: 否定できる変化の大きさの分布に出す分位点。
+_RULED_OUT_QUANTILES = (("min", 0.0), ("p10", 0.1), ("p25", 0.25), ("median", 0.5), ("p75", 0.75),
+                        ("p90", 0.9), ("max", 1.0))
+
+
+def ruled_out_change(rows: list[dict], cids, equivalence_fc: float) -> dict:
+    """対比ごとの「この比較で否定できる変化の大きさ」（r2 の 2）。
+
+    検定した行の `max(rules_out_up_fc, rules_out_down_fc)`（増えても減ってもこの倍率を超える変化は区間が否定する）の
+    分位点 `fc_quantiles`、区間のある行と無い行の数、否定できる大きさが同等の幅（`equivalence_fc`）より小さい行の数
+    `n_within_equivalence`（区間が同等の幅に収まる行。q が閾値を超えれば unchanged になる行）。"""
+    out = {}
+    for cid in cids:
+        tested = [r for r in rows if r["contrast_id"] == cid and r["status"] == "tested"]
+        values = sorted(max(r["rules_out_up_fc"], r["rules_out_down_fc"]) for r in tested
+                        if r.get("rules_out_up_fc") is not None and r.get("rules_out_down_fc") is not None)
+        out[cid] = {
+            "n_tested": len(tested), "n_with_ci": len(values), "n_without_ci": len(tested) - len(values),
+            "fc_quantiles": ({name: round(float(np.quantile(values, q)), 3) for name, q in _RULED_OUT_QUANTILES}
+                             if values else None),
+            "equivalence_fc": equivalence_fc,
+            "n_within_equivalence": sum(1 for v in values if v < equivalence_fc),
+        }
+    return out
 
 
 def _spec_invalid(message: str, **details) -> DomainError:
@@ -262,18 +307,7 @@ def _moderated(log2, design: Design, cids, testable, omnibus_ok, want_omnibus, e
 
 def _two_group_ci(a, b, kind):
     """log2 の値の平均差・区間・自由度・SE（welch は Welch–Satterthwaite、student はプールした SE）。"""
-    d = b.mean() - a.mean()
-    na, nb = a.size, b.size
-    va, vb = a.var(ddof=1), b.var(ddof=1)
-    if kind == "welch":
-        sa, sb = va / na, vb / nb
-        se = math.sqrt(sa + sb)
-        df = (sa + sb) ** 2 / (sa ** 2 / (na - 1) + sb ** 2 / (nb - 1))
-    else:
-        df = na + nb - 2
-        se = math.sqrt(((na - 1) * va + (nb - 1) * vb) / df * (1 / na + 1 / nb))
-    half = stats.t.ppf((1 + CI_LEVEL) / 2, df) * se
-    return d, d - half, d + half, df, se
+    return spec_statistics.mean_difference_ci(a, b, kind, level=CI_LEVEL)
 
 
 def _pairwise_tests(log2, cell_idx, info, cids, testable, kind):
@@ -301,22 +335,14 @@ def _pairwise_tests(log2, cell_idx, info, cids, testable, kind):
                 continue
             a, b = a[np.isfinite(a)], b[np.isfinite(b)]
             if kind == "mannwhitney":
-                res.append(_tested(b.mean() - a.mean(), None, None, r["statistic"], None, r["p"],
-                                   ci_reason="rank_test"))
+                # 効果は Hodges–Lehmann の推定、区間は Mann–Whitney の分布から（Moses。r2 の 2）
+                est, lo, hi, why = spec_statistics.hodges_lehmann(a, b, level=CI_LEVEL)
+                res.append(_tested(est, lo, hi, r["statistic"], None, r["p"], ci_reason=why))
             else:
                 d, lo, hi, df, se = _two_group_ci(a, b, kind)
                 res.append(_tested(d, lo, hi, r["statistic"], df, r["p"], se=se))
         out[cid] = res
     return out
-
-
-def _log2_arith_mean(x: np.ndarray) -> float | None:
-    """log2(mean(2**x))（有限値だけ。桁あふれしないよう最大値で揃える）。"""
-    x = x[np.isfinite(x)]
-    if not x.size:
-        return None
-    m = float(x.max())
-    return m + math.log2(float(np.mean(np.exp2(x - m))))
 
 
 def _linear_mean(x: np.ndarray) -> float | None:
@@ -325,19 +351,49 @@ def _linear_mean(x: np.ndarray) -> float | None:
     return _num(np.mean(np.exp2(x))) if x.size else None
 
 
+def _arithmetic_ratio_ci(log2, cell_idx, weights, j):
+    """算術平均比の log2（cell の算術平均の log2 に対比の係数を掛けて足す）と、その区間（デルタ法）。
+
+    `(log2fc, 下, 上, SE, 区間が無い理由)`。cell の算術平均 m の log2 の分散を `s² / (n m² ln²2)`（s² は線形の値の
+    不偏分散）で近似し、係数の 2 乗で足す。自由度は Welch–Satterthwaite。値が 2 個未満の cell があれば区間を作らない。
+    """
+    estimate, parts = 0.0, []
+    for cell, weight in weights:
+        x = log2[cell_idx[cell], j]
+        x = x[np.isfinite(x)]
+        if not x.size:
+            return None, None, None, None, "no_values"
+        top = float(x.max())
+        lin = np.exp2(x - top)                  # 桁あふれしないよう最大値で揃える（比は変わらない）
+        mean = float(lin.mean())
+        estimate += weight * (top + math.log2(mean))
+        if x.size < 2:
+            parts.append(None)
+            continue
+        parts.append((weight * weight * float(lin.var(ddof=1)) / (x.size * mean * mean) / math.log(2) ** 2,
+                      x.size))
+    if any(p is None for p in parts):
+        return estimate, None, None, None, "too_few_units"
+    var = sum(v for v, _ in parts)
+    if var <= 0:
+        return estimate, None, None, None, "zero_variance"
+    df = var ** 2 / sum(v * v / (n - 1) for v, n in parts)
+    se = math.sqrt(var)
+    half = float(stats.t.ppf((1 + CI_LEVEL) / 2, df)) * se
+    return estimate, estimate - half, estimate + half, se, None
+
+
 def _apply_arithmetic_ratio(quant, log2, design: Design, cell_idx, cids):
-    """検定した行の log2fc を算術平均比の log2 に置き換え、区間と SE を外す（算術平均比の SE は出さない）。"""
+    """検定した行の log2fc を算術平均比の log2 に置き換え、区間と SE もその量のもの（デルタ法）にする。"""
     for cid in cids:
         vec = design.contrasts[cid]
         weights = [(c, vec[k]) for k, c in enumerate(design.cells) if vec[k] != 0]
         for j, row in enumerate(quant[cid]):
             if row["status"] != "tested":
                 continue
-            parts = [(_log2_arith_mean(log2[cell_idx[c], j]), w) for c, w in weights]
-            row["log2fc"] = (None if any(v is None for v, _ in parts)
-                             else _num(sum(v * w for v, w in parts)))
-            row["ci_low"] = row["ci_high"] = row["se"] = None
-            row["ci_unavailable_reason"] = "arithmetic_mean_ratio"
+            est, lo, hi, se, why = _arithmetic_ratio_ci(log2, cell_idx, weights, j)
+            row["log2fc"], row["ci_low"], row["ci_high"], row["se"] = _num(est), _num(lo), _num(hi), _num(se)
+            row["ci_unavailable_reason"] = why
 
 
 # --- 判定 -----------------------------------------------------------------------
@@ -625,6 +681,7 @@ def compare(prepared: PreparedMatrix, *, factors: list[str], comparisons: list[d
             for key in ("log2fc", "se", "ci_low", "ci_high", "ci_unavailable_reason", "statistic",
                         "df", "p"):
                 row[key] = quant_row[key]
+            _ruled_out(row)
             if simple and judgeable_j is not False:
                 row["mean_reference"] = _linear_mean(log2[ref_rows, j])
                 row["mean_test"] = _linear_mean(log2[test_rows, j])
@@ -685,12 +742,12 @@ def compare(prepared: PreparedMatrix, *, factors: list[str], comparisons: list[d
         "schema": SCHEMA,
         "matrix_id": prepared.matrix_id,
         "test": test,
-        "effect_size_definition": {"name": effect_size,
-                                   "description": _EFFECT_TEXT[(effect_size, test == "moderated_t")]},
+        "effect_size_definition": {"name": effect_size, "description": _effect_text(effect_size, test)},
         "ci_level": CI_LEVEL,
         "p_adjust_method": method,
         "verdict_rule": {"q_threshold": q_threshold, "equivalence_fc": equivalence_fc,
                          "equivalence_log2": eq_log2},
+        "ruled_out_change": ruled_out_change(rows, cids, equivalence_fc),
         "bh_population": {"name": bh_population, "n_by_contrast": bh_n,
                           # 量を判定できず、量の補正の母集団から外した特徴の数（検出の比較は presence の母集団）
                           "n_not_judgeable_by_contrast": not_judgeable_n,

@@ -36,11 +36,11 @@ MAX_INLINE_ROWS = 50
 
 ROW_COLUMNS = ("feature_id", "status", "reason", "group_ref", "group_test", "n_ref", "n_test",
                "mean_ref", "mean_test", "fc_test_over_ref", "log2fc_test_over_ref",
-               "statistic", "p", "q", "beta_log2", "direction", "meets_thresholds",
+               "statistic", "p", "q", "beta_log2", "effect", "ci_low", "ci_high", "direction", "meets_thresholds",
                "merged_from", "detected_reference", "detected_test", "detection_fisher_p",
                "detection_driven", "constant_in_group")
 _SIGNIFICANT = frozenset({"mean_ref", "mean_test", "statistic", "p", "q", "beta_log2",
-                          "detection_fisher_p"})
+                          "detection_fisher_p", "effect", "ci_low", "ci_high"})
 _DECIMAL4 = frozenset({"fc_test_over_ref", "log2fc_test_over_ref"})
 
 
