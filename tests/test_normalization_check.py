@@ -10,6 +10,7 @@ import json
 from types import SimpleNamespace
 
 import numpy as np
+import pytest
 
 from metabolomix.analysis.stats import normalization_check as check
 from metabolomix.analysis.stats import preprocess as P
@@ -142,3 +143,32 @@ def test_overview_states_the_internal_standards_and_the_sensitivity(tmp_path):
     assert any("内部標準を見分けられなかった" in f for f in facts)
     assert any("正規化を替えた同じ対比の changed の向き" in f for f in facts)
     assert "sensitivity" in out["record"]["tables"]
+
+
+
+def test_moved_standards_named_only_by_a_label_are_called_candidates(tmp_path):
+    """PM レビューの 14: 内部標準の表に見分けた根拠と同定の水準を出し、名前の標識だけ（MS/MS の一致なし）の内部標準が
+    動いたときは「候補」と弱めて言う。"""
+    from metabolomix.tools.stats_tools import dataset_preprocess
+    ds = _install(_ds(), tmp_path)
+    ds.feature_metadata["f9"]["name"] = LABELED
+    for j, name in enumerate(ds.sample_names):
+        if name.startswith("T"):
+            ds.feature_matrix[9, j] *= 3
+    json.loads(dataset_preprocess(**{**FLAT_OFF, "normalize": "pqn"}))
+    std = _cmp(reference_group="C", test_group="T")["internal_standards"]
+    header = std["rows"].splitlines()[0].split("\t")
+    assert header[:5] == ["contrast_id", "feature_id", "name", "basis", "id_evidence"]
+    row = dict(zip(header, std["rows"].splitlines()[1].split("\t")))
+    assert row["basis"] == "isotope_label" and row["id_evidence"] != "msms_matched"
+    assert std["n_moved_candidates"] == 1 and "候補" in std["warning"]
+
+
+@pytest.mark.parametrize("name,labelled", [
+    ("PC 15:0-18:1(d7)", True), ("Phenylalanine-D5", True), ("Leucine (D10)", True),
+    ("Uridine-15N2", True), ("Glycine 15N", True), ("Water-18O", True), ("Glucose-13C6", True),
+    ("Vitamin D3", False), ("SM d18:1/16:0", False), ("DG 16:0_18:1", False), ("C18OH", False),
+])
+def test_isotope_labels_cover_uppercase_deuterium_and_nitrogen_and_oxygen(name, labelled):
+    from metabolomix.pathway.msp_lipid import has_isotope_label
+    assert has_isotope_label(name) is labelled

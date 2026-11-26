@@ -38,8 +38,16 @@ def _excluded_standards(prepared) -> list[str]:
     return sorted(set(found))
 
 
+def _candidate(basis: str | None, level: str | None) -> bool:
+    """名前の同位体の標識だけで見分け、MS/MS の一致の無い内部標準（候補。PM レビューの 14）。"""
+    return basis == "isotope_label" and level != "msms_matched"
+
+
 def internal_standards_block(ds, standards: dict, prepared, rows: list[dict]) -> dict:
-    """内部標準の塊（比較の要約の先頭、交絡の次に置く）。見分けられなければ `n_identified: 0` と注記。"""
+    """内部標準の塊（比較の要約の先頭、交絡の次に置く）。見分けられなければ `n_identified: 0` と注記。
+
+    表には見分けた根拠 `basis` と同定の水準 `id_evidence` を出し、名前の標識だけで見分けた MS/MS の一致の無いもの
+    （候補）が動いたときは言い方を弱める（同定が違えば生体の物質の差でありうる。PM レビューの 14）。"""
     if not standards:
         return {"n_identified": 0,
                 "note": "内部標準を見分けられなかった（定量の換算の記録・MS-DIAL の内部標準の割り当て・名前の同位体の"
@@ -56,21 +64,33 @@ def internal_standards_block(ds, standards: dict, prepared, rows: list[dict]) ->
     moved_ids = {(r["contrast_id"], str(r["feature_id"])) for r in found["moved"]}
     ordered = sorted(found["rows"], key=lambda r: ((r["contrast_id"], str(r["feature_id"])) not in moved_ids,
                                                    r.get("q") is None, r.get("q") or 0.0))
-    header = ["contrast_id", "feature_id", "name", "verdict", "log2fc", "ci_low", "ci_high", "q",
-              "presence_verdict"]
+    header = ["contrast_id", "feature_id", "name", "basis", "id_evidence", "verdict", "log2fc", "ci_low", "ci_high",
+              "q", "presence_verdict"]
     lines = ["\t".join(header)]
     for r in ordered[:_LIMIT]:
-        name, _level = _name(ds, r["feature_id"])
-        lines.append("\t".join([str(r["contrast_id"]), str(r["feature_id"]), name, _fmt(r.get("verdict")),
+        name, level = _name(ds, r["feature_id"])
+        lines.append("\t".join([str(r["contrast_id"]), str(r["feature_id"]), name,
+                                _fmt(standards.get(str(r["feature_id"]))), level, _fmt(r.get("verdict")),
                                 _fmt(r.get("log2fc")), _fmt(r.get("ci_low")), _fmt(r.get("ci_high")),
                                 _fmt(r.get("q")), _fmt(r.get("presence_verdict"))]))
     block["rows"] = "\n".join(lines)
     if len(ordered) > _LIMIT:
         block["rows_truncated"] = True
     if found["moved"]:
-        block["warning"] = (f"内部標準が群で動いた（{len(found['moved'])} 行）。内部標準は足した量が同じはずなので、"
-                            "正規化・抽出・注入のどれかが群で偏った疑いがある。差を結論にする前に、この表と "
-                            "normalization_sensitivity を見る。")
+        candidates = sum(1 for r in found["moved"]
+                         if _candidate(standards.get(str(r["feature_id"])), _name(ds, r["feature_id"])[1]))
+        block["n_moved_candidates"] = candidates
+        if candidates == len(found["moved"]):
+            block["warning"] = (
+                f"内部標準の候補が群で動いた（{candidates} 行。名前の同位体の標識だけで見分け、MS/MS の一致は無い）。"
+                "本当に内部標準なら正規化・抽出・注入のどれかが群で偏った疑いがあるが、同定が違えば生体の物質の差でも"
+                "ありうる。表の id_evidence を見て、MS/MS で確かめてから結論にする（normalization_sensitivity も見る）。")
+        else:
+            block["warning"] = (
+                f"内部標準が群で動いた（{len(found['moved'])} 行"
+                + (f"。うち {candidates} 行は名前の標識だけで見分けた候補" if candidates else "")
+                + "）。内部標準は足した量が同じはずなので、正規化・抽出・注入のどれかが群で偏った疑いがある。"
+                "差を結論にする前に、この表（basis・id_evidence）と normalization_sensitivity を見る。")
     return block
 
 

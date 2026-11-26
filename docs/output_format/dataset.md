@@ -208,8 +208,8 @@ ARF サンプルとは `FileID` で、欠ければ正規化した `FileName` で
 **内部標準**（r2 の 3）: 正規化の係数は内部標準を除いた特徴から求める。内部標準は試料に一定量を足した物質で生体の量を表さず、
 係数に入れると足した量のばらつきが全特徴に移る。見分け方は定量の経路と同じで、先に当てはまった根拠を持つ: `quant_normalize`
 （`dataset_quant_apply` が内部標準として使った特徴）・`msdial_internal_standard`（MS-DIAL の正規化でほかのスポットの内部標準に
-割り当てたスポット。`.arf2` の `internal_standard_id`）・`isotope_label`（注釈の名前に同位体の標識 `(d7)`・`-d9`・`13C` など。
-長鎖塩基の `d18:1` は標識でない）。除いた内部標準は正規化の段の `internal_standards_excluded`（ID のリスト）で、**行列には残り**、
+割り当てたスポット。`.arf2` の `internal_standard_id`）・`isotope_label`（注釈の名前に同位体の標識 `(d7)`・`-d9`・`-D5`・`(D4)`・
+`13C`・`15N`・`18O` など。長鎖塩基の `d18:1` と `Vitamin D3` は標識でない）。除いた内部標準は正規化の段の `internal_standards_excluded`（ID のリスト）で、**行列には残り**、
 比較が群で動かないかを確かめる（§11.2 の `internal_standards`）。除いたときは `matrix_id` が変わる（内部標準の無いデータは前と同じ）。
 `normalization_features` で挙げた特徴は内部標準でも除かない（内部標準で割る指定）。残った特徴が内部標準だけなら除かない。
 
@@ -475,9 +475,12 @@ output?, record, next, notes?}`。
   部分的な交絡は警告に出る。
 - `internal_standards`（**交絡の次**。r2 の 3）: 内部標準（§10.2 の「内部標準」）を見分けた数 `n_identified`・根拠ごとの数
   `by_basis`・行列に残った数 `n_in_matrix`・正規化の係数から除いた数 `excluded_from_normalization_factors`・群で動いた行の数
-  `n_moved`（量の判定が `changed` か、検出の比較が `changed`）と、内部標準の行の TSV `rows`（`contrast_id feature_id name verdict
-  log2fc ci_low ci_high q presence_verdict`。動いた行が先、20 行まで〔超えれば `rows_truncated`〕）。動いた行があれば `warning`
-  （内部標準は足した量が同じはずなので、正規化・抽出・注入のどれかが群で偏った疑い。差を結論にする前に見る）。見分けられなければ
+  `n_moved`（量の判定が `changed` か、検出の比較が `changed`）と、内部標準の行の TSV `rows`（`contrast_id feature_id name basis
+  id_evidence verdict log2fc ci_low ci_high q presence_verdict`。`basis` は見分けた根拠。動いた行が先、20 行まで〔超えれば
+  `rows_truncated`〕）。動いた行があれば `warning`（内部標準は足した量が同じはずなので、正規化・抽出・注入のどれかが群で偏った疑い。
+  差を結論にする前に見る）と `n_moved_candidates`（動いた行のうち、名前の同位体の標識だけで見分け `id_evidence` が `msms_matched`
+  でない候補の数）。動いた行がすべて候補なら `warning` は「内部標準の候補が動いた」と弱めて言う（同定が違えば生体の物質の差でも
+  ありうる。MS/MS で確かめる）。見分けられなければ
   `{n_identified: 0, note}`（正規化を内部標準で確かめていない）、行列から落ちていれば `note`。
 - `normalization_sensitivity`（r2 の 3）: 同じ前処理（選択・ドリフト補正・足切りは同じ）で**正規化だけ替えた**同じ対比。
   `used`（使った正規化）・`methods`（計算できた方法。先頭が使った方法、ほかは `none` / `tic` / `pqn` のうち使わなかったもの）・

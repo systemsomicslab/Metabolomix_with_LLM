@@ -325,7 +325,10 @@ def _normalization_facts(f: "_Facts", checked: dict) -> None:
         text = (f"内部標準 {std['n_identified']} 件（{basis}）・行列に {std['n_in_matrix']} 件・正規化の係数から"
                 f"除いた {std['excluded_from_normalization_factors']} 件")
         if std.get("n_moved"):
-            text += f"。群で動いた内部標準の行 {std['n_moved']}（正規化・抽出・注入のどれかが群で偏った疑い）"
+            candidates = std.get("n_moved_candidates") or 0
+            text += (f"。群で動いた内部標準の行 {std['n_moved']}（正規化・抽出・注入のどれかが群で偏った疑い"
+                     + (f"。うち {candidates} 行は名前の標識だけの候補で、同定が違えば生体の差もありうる" if candidates
+                        else "") + "）")
         elif std["n_in_matrix"]:
             text += "。群で動いた内部標準は無い"
         f.add(text, internal_standards=std)
