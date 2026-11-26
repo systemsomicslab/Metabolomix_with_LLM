@@ -439,3 +439,37 @@ def test_an_unexpected_error_in_the_check_does_not_stop_the_receipt(tmp_path, mo
     check = receipt["units"]["negative"]["alignment_check"]
     assert check["internal_standards"]["n"] == 1
     assert check["versus_origin"]["error"] == "KeyError"
+
+
+
+def test_library_paths_stay_out_of_the_options_and_the_saved_request(tmp_path, monkeypatch):
+    """PM レビューの 13: 試料の表を尋ねる選択肢と保存する要求に、絶対パスのライブラリを載せない（ファイル名だけ）。
+    処理し直しは元の run の記録から同じライブラリ（場所と sha256）に戻す。"""
+    source = _source(tmp_path, monkeypatch)
+    lab = tmp_path / "lab-library"                      # 生データのフォルダの外（名前だけでは見つからない）
+    lab.mkdir()
+    lbm = lab / "lab.lbm2"
+    lbm.write_bytes(source["lbm"].read_bytes())
+    with pytest.raises(DomainError) as excinfo:
+        service.plan_pipeline(source["root"], {"lbm_file": str(lbm)})
+    exc = excinfo.value
+    assert exc.code == "SAMPLE_MANIFEST_REQUIRED"
+    text = json.dumps(exc.details, ensure_ascii=False) + exc.message
+    assert str(lab) not in text and _escaped(lab) not in text
+    assert exc.details["libraries_omitted"] == [{"index": 0, "key": "lbm_file", "file": "lab.lbm2"}]
+    assert "lab.lbm2" in exc.message
+    assert all("lbm_file" not in o["value"]["request"] for o in exc.details["options"])
+
+    planned = service.plan_pipeline(source["root"], {"lbm_file": str(lbm), "sample_manifest": None})
+    root = Path(planned["pipeline_path"])
+    record = store.load_run(root)
+    saved = (root / record["request"]["saved_path"]).read_text(encoding="utf-8")
+    assert _escaped(lab) not in saved and json.loads(saved)["units"][0]["lbm_file"] == "lab.lbm2"
+    inputs = store.absolutize_unit_inputs(record["units"]["negative"]["inputs"], root / "negative")
+    assert Path(inputs["lbm"]["path"]) == lbm.resolve()
+
+    derived = Path(service.plan_pipeline(root, {"method_overrides": {"Minimum peak height": 50000}})["pipeline_path"])
+    again = store.load_run(derived)
+    derived_inputs = store.absolutize_unit_inputs(again["units"]["negative"]["inputs"], derived / "negative")
+    assert Path(derived_inputs["lbm"]["path"]) == lbm.resolve()
+    assert derived_inputs["lbm"]["sha256"] == inputs["lbm"]["sha256"]

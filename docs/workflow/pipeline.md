@@ -42,11 +42,15 @@ MCP 層は `metabolomix/tools/pipeline_tools.py` と `metabolomix/tools/console_
 呼び直しの `request` の候補(省いた単位のすべてに既定名の表があればそれを指すもの、と表なしの null)で、公開層
 (`pipeline_tools._intake_error`)が `needs_input`(`field: "sample_manifest"`・`patch: true`・`retry_tools` は呼んだ道具)にする。
 明示した null は「表なし」(各ファイルが別の群)で尋ねない。要求ファイル(`analysis-request.json`)に書いた値も明示として扱う。
+選択肢の `request` には絶対パスのライブラリ(`lbm_file` / `msp_file`)を載せない(`_without_library_paths`。外したものは
+`details.libraries_omitted` にファイル名だけ、文面で足し直すよう案内する)。
 
 手順 13-15(run の中の写し。r2 の 11): 新しい run は、単位ごとにメソッドと試料の表を `<極性>/source/method/<元の名前>` と
 `<極性>/source/samples/<元の名前>` へ写し(写した後に計画の時の sha256 と照らし、違えば `INPUT_CHANGED`)、以後は Console の
 `-i`・事前検査のやり直し・受領・再開の比較のどれも写しだけを読む(`inputs.unit_manifest_path`)。保存する要求の `method_file` /
-`sample_manifest` も写し(単位の根の相対)を指し、run の記録と要求に外のメソッドと表の場所を残さない。メソッドの相対のパスの
+`sample_manifest` も写し(単位の根の相対)を指し、run の記録と要求に外のメソッドと表の場所を残さない。絶対パスで書いた
+`lbm_file` / `msp_file` は保存する要求ではファイル名だけ(場所と sha256 は記録の `inputs.lbm` / `inputs.msp`。処理し直しは
+`_derived_request` がそこから戻す)。メソッドの相対のパスの
 宣言(LBM・Text DB・注釈器の設定表)は写しの中で原本のフォルダ基準の絶対パスにする(`store._absolutize_method_references`。
 そのとき計画の `method.sha256` は写しの値、原本の値は `method.source_sha256`、書き直したキーは `method.absolutized_keys`)。
 計画の `sample_manifest` は `{"path", "sha256", "name"}`(表なしは `path: null`)。写しを持たない古い run(この欄が無い)は

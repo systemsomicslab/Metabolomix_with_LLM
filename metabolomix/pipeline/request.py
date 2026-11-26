@@ -630,7 +630,9 @@ def with_in_run_sources(request: dict, plans: dict[str, dict]) -> dict:
     run は作るときにメソッドと試料の表を自分の中へ写し（`store.create_run`）、以後はそれだけを読む
     （r2 の 11）。保存する要求にも外のパスを残さない（`pipeline_status` の記録に出ない）。null の
     `sample_manifest`（試料の表なし）はそのまま。`plans` は極性 → 入力計画（`method.source_path` と
-    `sample_manifest.path` が外の場所）。
+    `sample_manifest.path` が外の場所）。絶対パスで書いたライブラリ（`lbm_file` / `msp_file`）はファイル名だけに
+    する（研究室のライブラリの置き場所を要求に残さない。場所と sha256 は run の記録の `inputs.lbm` / `inputs.msp`。
+    処理し直しはそこから戻す。PM レビューの 13）。
     """
     out = copy.deepcopy(request)
     for unit in out["units"]:
@@ -638,4 +640,8 @@ def with_in_run_sources(request: dict, plans: dict[str, dict]) -> dict:
         unit["method_file"] = f"{SOURCE_METHOD_DIR}/{Path(plan['method']['source_path']).name}"
         manifest = (plan.get("sample_manifest") or {}).get("path")
         unit["sample_manifest"] = f"{SOURCE_SAMPLES_DIR}/{Path(manifest).name}" if manifest else None
+        for key in ("lbm_file", "msp_file"):
+            value = unit.get(key)
+            if value and Path(str(value)).expanduser().is_absolute():
+                unit[key] = Path(str(value)).name
     return out

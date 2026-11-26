@@ -426,6 +426,12 @@ def _derived_request(run_path: Path, request: dict | None) -> tuple[Path, dict, 
             state["inputs"], origin_root / (state.get("unit_root") or polarity))
         entry = {key: value for key, value in unit.items()
                  if value is not None and key not in ("sample_manifest", "method_overrides")}
+        # 保存した要求のライブラリはファイル名だけ（`request.with_in_run_sources`）。元の run の記録の場所に戻す
+        # （中身は `_assert_same_tools` が記録の sha256 で確かめる。PM レビューの 13）
+        for key, section in (("lbm_file", "lbm"), ("msp_file", "msp")):
+            recorded = (inputs.get(section) or {}).get("path")
+            if entry.get(key) and recorded:
+                entry[key] = str(recorded)
         entry["method_file"] = _origin_method(inputs, origin_root)
         entry["sample_manifest"] = _origin_sheet(inputs, origin_root, record, origin_request, index)
         overrides = dict(unit.get("method_overrides") or {})
@@ -479,22 +485,44 @@ def _file_name(entry: dict) -> str | None:
     return Path(name).name if name else None
 
 
+#: 選択肢と保存する要求に絶対パスで載せないライブラリのキー（PM レビューの 13）。
+_LIBRARY_KEYS = ("lbm_file", "msp_file")
+
+
+def _without_library_paths(entry: dict, index: int, omitted: list[dict]) -> dict:
+    """`entry` から絶対パスのライブラリ（`lbm_file` / `msp_file`）を外した写し。外したものは `omitted` に
+    `{index, key, file}`（ファイル名だけ）を足す。相対のパス（生データのフォルダ基準）はそのまま。"""
+    out = dict(entry)
+    for key in _LIBRARY_KEYS:
+        value = out.get(key)
+        if value and Path(str(value)).expanduser().is_absolute():
+            del out[key]
+            if not any(o["index"] == index and o["key"] == key for o in omitted):
+                omitted.append({"index": index, "key": key, "file": Path(str(value)).name})
+    return out
+
+
 def _with_sheets(explicit: dict | None, resolved: dict, picks: dict[int, str | None],
-                 file_has_units: bool) -> dict:
-    """要求に、単位 `picks` の `sample_manifest` を足した写し（`SAMPLE_MANIFEST_REQUIRED` の選択肢）。"""
+                 file_has_units: bool, omitted: list[dict]) -> dict:
+    """要求に、単位 `picks` の `sample_manifest` を足した写し（`SAMPLE_MANIFEST_REQUIRED` の選択肢）。
+
+    選択肢は戻り値に載るので、絶対パスのライブラリ（`lbm_file` / `msp_file`）は外し、外したものを `omitted` に
+    書く（研究室のライブラリの置き場所を戻り値に出さない。PM レビューの 13）。"""
     out = copy.deepcopy(explicit or {})
     if "units" in out:
         for index, value in picks.items():
             out["units"][index]["sample_manifest"] = value
+        out["units"] = [_without_library_paths(u, i, omitted) for i, u in enumerate(out["units"])]
     elif not file_has_units and len(resolved["units"]) == 1:
         out["sample_manifest"] = picks[0]
+        out = _without_library_paths(out, 0, omitted)
     else:
         units = []
         for index, unit in enumerate(resolved["units"]):
             entry = {key: value for key, value in unit.items()
                      if value is not None and key != "sample_manifest"}
             entry["sample_manifest"] = picks.get(index, unit.get("sample_manifest"))
-            units.append(entry)
+            units.append(_without_library_paths(entry, index, omitted))
         out["units"] = units
     return out
 
@@ -524,19 +552,26 @@ def _require_sample_manifest(source_root: Path, explicit: dict | None, resolved:
                        "default_sheet": defaults.get(index)})
     file_has_units = "units" in request_mod.read_request_file(source_root)[0]
     options = []
+    omitted: list[dict] = []
     if len(defaults) == len(missing):
-        options.append({"value": {"request": _with_sheets(explicit, resolved, defaults, file_has_units)},
+        options.append({"value": {"request": _with_sheets(explicit, resolved, defaults, file_has_units,
+                                                          omitted)},
                         "label": f"生データのフォルダの {inputs_mod.DEFAULT_MANIFEST_NAME} を試料の表にする"})
     options.append({"value": {"request": _with_sheets(explicit, resolved, {i: None for i in missing},
-                                                      file_has_units)},
+                                                      file_has_units, omitted)},
                     "label": ("試料の表なし（各ファイルが別の群になり、`N percent detected in one group` は"
                               "群ごとに効かない）")})
+    message = ("試料の表（sample_manifest）が指定されていません。Console に群・役割・注入順を渡すには表が要ります"
+               "（既定の表を黙って拾うのはやめました）。表のパスを request の sample_manifest に入れるか、"
+               "表なしなら null を入れて呼び直してください。ISA / mwTab からは pipeline_sample_sheet で作れます。")
+    if omitted:
+        names = "、".join(f"{o['key']}（{o['file']}）" for o in omitted)
+        message += (f"選択肢の request には絶対パスのライブラリ {names} を載せていません（研究室のライブラリの置き場所を"
+                    "戻り値に出さないため）。呼び直すときは、元の request と同じ値を足してください（足さなければ"
+                    "設定とメソッドの宣言から解きます）。")
     raise DomainError(
-        "SAMPLE_MANIFEST_REQUIRED",
-        ("試料の表（sample_manifest）が指定されていません。Console に群・役割・注入順を渡すには表が要ります"
-         "（既定の表を黙って拾うのはやめました）。表のパスを request の sample_manifest に入れるか、"
-         "表なしなら null を入れて呼び直してください。ISA / mwTab からは pipeline_sample_sheet で作れます。"),
-        {"units": listed, "options": options})
+        "SAMPLE_MANIFEST_REQUIRED", message,
+        {"units": listed, "options": options, **({"libraries_omitted": omitted} if omitted else {})})
 
 
 def _prepare_run(dataset_root: Path, request: dict | None,
