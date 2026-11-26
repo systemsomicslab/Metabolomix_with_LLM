@@ -331,3 +331,11 @@ def test_plsda_runs_in_spec_and_returns_q2_permutation_and_vip():
     assert pl["vip"][0]["feature_id"] in {"f0", "f1", "f2"}           # 仕込んだ差の特徴が上位
     again = run_spec_v2(normalize_spec_v2(spec), _ds())
     assert again["analyses"][1]["result"] == pl                         # seed で決まる
+
+
+
+@pytest.mark.parametrize("ids", [["result"], ["x", "x.ftests"], ["Main", "main"]])
+def test_analysis_ids_that_clash_as_table_names_are_refused(ids):
+    """PM レビューの 19: 解析 ID は記録の表の名前になるので、`result`・`.` でつながる ID・大文字小文字だけの違いは断る。"""
+    err = _code(spec_v2.normalize_spec_v2, _spec(analyses=[{"analysis_id": a, "kind": "compare"} for a in ids]))
+    assert "analysis_id" in err.message

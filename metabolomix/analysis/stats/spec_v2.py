@@ -63,6 +63,29 @@ def _ident(value, path: str) -> str:
     return value
 
 
+#: 記録の表の名前として予約したもの（結果の全量の JSON の表）。
+RESERVED_ANALYSIS_IDS = ("result",)
+
+
+def check_table_names(aids, fail) -> None:
+    """解析 ID は記録の表の名前になる（`<解析 ID>`・`<解析 ID>.ftests`・`<解析 ID>.clr` など）。`result`（結果の全量の表）、
+    大文字小文字だけが違う ID（Windows では同じファイル）、別の解析 ID に `.` でつながる ID（`x` と `x.ftests`）は表の
+    名前がぶつかって片方を上書きするので断る（PM レビューの 19）。`fail(message, field)` が例外を作る。"""
+    folded = [a.casefold() for a in aids]
+    reserved = [a for a in aids if a.casefold() in RESERVED_ANALYSIS_IDS]
+    if reserved:
+        raise fail(f"analysis_id に {reserved} は使えない（記録の表 result と同じ名前）", "analyses")
+    if len(set(folded)) != len(folded):
+        raise fail(f"analysis_id が大文字小文字の違いだけで重なる（記録の表の名前がぶつかる）: {aids}", "analyses")
+    clash = sorted({b for a in aids for b in aids if b != a and b.casefold().startswith(a.casefold() + ".")})
+    if clash:
+        raise fail(f"analysis_id {clash} は別の解析 ID に「.」でつながり、記録の表の名前がぶつかる", "analyses")
+
+
+def _check_table_names(aids) -> None:
+    check_table_names(aids, lambda message, field: _fail(message, field=field))
+
+
 def _text(value, path: str) -> str:
     if not isinstance(value, str) or not value.strip():
         raise _fail(f"{path} は空でない文字列で指定する", field=path, value=repr(value))
@@ -302,6 +325,7 @@ def normalize_spec_v2(spec, *, notes: list[str] | None = None) -> dict:
     aids = [a["analysis_id"] for a in analyses]
     if len(set(aids)) != len(aids):
         raise _fail(f"analysis_id が重複している: {aids}", field="analyses")
+    _check_table_names(aids)
     stat_ids = [a["analysis_id"] for a in analyses if a["kind"] in _STAT_KINDS]
     primary = spec.get("primary")
     if primary is None:

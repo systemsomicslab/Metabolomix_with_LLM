@@ -1112,7 +1112,9 @@ def test_claim_evidence_inline_truncates_with_the_selected_feature_first(data, t
     assert out["n_candidates"] == 2 and out["n_candidates_shown"] == 1
     assert out["candidates_order"] == "default_selection_first"
     assert out["max_candidates_truncated"] == 0
-    assert any("output_path" in n for n in out["notes"])
+    # PM レビューの 19: 全件は記録の表 bundle にある
+    assert any("bundle" in n for n in out["notes"]) and out["record"]["written"] is True, out["record"]
+    assert "bundle" in out["record"]["tables"]
     # 判定・規則・走査は束と同じ（候補の一覧だけを切る）
     for key in ("default_selection", "scans", "rule_hash", "rule", "input_fingerprint"):
         assert out[key] == full[key]
@@ -1161,7 +1163,7 @@ def test_not_evaluable_reason_is_last_key(data, library):
         "status": "lbm_only", "kind": "lbm", "file": "lab.lbm2", "path": None}
     claim = {**CLAIM, "msms": {"top_n": 3, "rules": {}}}
     out = json.loads(R.dataset_claim_evidence(claim, dataset_handle=handle))
-    keys = list(out)
+    keys = [k for k in out if k != "record"]      # 記録（PM レビューの 19）は束の後ろに足す
     assert "msms_not_evaluable_reason" in keys
     assert keys[-1] == "msms_not_evaluable_reason" and keys[0] != "msms_not_evaluable_reason"
     assert "schema" in keys
@@ -1754,3 +1756,10 @@ def test_analysis_run_v1_notes_dataset_exclusions(data, tmp_path):
     ds.excluded_samples = {ds.sample_names[0]: "x"}
     out = json.loads(R.dataset_analysis_run(_spec(data), dataset_handle=handle))
     assert any("dataset_exclude の除外（試料 1・特徴 0）" in n for n in out["notes"])
+
+
+
+def test_v1_rows_table_keeps_the_effect_and_its_ci():
+    """PM レビューの 19: v1 の行の表（戻り値と記録）は効果と CI と、CI を出せなかった理由を持つ（文書の行の欄の順）。"""
+    cols = list(R.ROW_COLUMNS)
+    assert cols[cols.index("effect"):cols.index("effect") + 4] == ["effect", "ci_low", "ci_high", "ci_unavailable_reason"]

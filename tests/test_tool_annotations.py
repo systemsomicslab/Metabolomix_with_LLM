@@ -73,7 +73,7 @@ EXPECTED_ANNOTATIONS = {
     # 統計を出すもの（analysis_run・novel_candidates・mass_accuracy）は呼ぶたびに reports/stats/ へ記録と全行の表を
     # 1 件足す（dataset_compare と同じ）→ 非冪等。
     "dataset_analysis_run": LOCAL_WRITE_APPEND,
-    "dataset_claim_evidence": LOCAL_WRITE,
+    "dataset_claim_evidence": LOCAL_WRITE_APPEND,      # 呼ぶたびに統計の記録を 1 件書く（PM レビューの 19）
     "dataset_novel_candidates": LOCAL_WRITE_APPEND,
     "dataset_alignment_qc": LOCAL_WRITE,
     # output_path を渡したときだけ TSV を書く（既存のファイルを置き換える。同じ引数なら同じ内容）。

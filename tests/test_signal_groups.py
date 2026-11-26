@@ -10,7 +10,7 @@ import json
 import numpy as np
 import pytest
 
-from metabolomix.analysis import signal_groups
+from metabolomix.analysis import identity_evidence, signal_groups
 from metabolomix.analysis.stats.data import StudyData, merge_feature_columns
 from metabolomix.core import session_state
 from metabolomix.mztab.dataset_state import DatasetState
@@ -276,3 +276,16 @@ def test_group_sums_use_the_normalization_of_the_comparison(tmp_path):
     header, *rows = [line.split("\t") for line in out["signal_groups"]["sums"].splitlines()]
     [row] = [dict(zip(header, r)) for r in rows]
     assert float(row["log2fc_sum"]) == pytest.approx(float(row["log2fc_dominant"]), abs=1e-3)
+
+
+
+def test_member_names_read_like_the_other_tables():
+    """PM レビューの 19: 組の中のスポットの表の name は、ほかの表と同じく MS/MS の一致に届かない名前を
+    `m/z@RT（候補 X、…）` と書く（`low score: X` のまま出さない）。"""
+    ds = _ds({"a": {"mz": 300.0, "rt": 5.00, "name": "low score: PC 34:1"},
+              "b": {"mz": 300.0005, "rt": 5.05, "name": "w/o MS2: PC 34:1"}},
+             {"a": _flat(10.0), "b": _flat(500.0)})
+    names = {r["feature_id"]: r["name"] for r in signal_groups.member_rows(ds, _info(ds)["groups"])}
+    assert names == {f: identity_evidence.display_name(ds, f) for f in ("a", "b")}
+    assert names["a"].startswith("300.0000@5.00（候補 PC 34:1、")
+    assert names["b"] == "300.0005@5.05（候補 PC 34:1、MS1 のみ）"

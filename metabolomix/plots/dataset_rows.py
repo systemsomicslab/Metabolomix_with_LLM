@@ -223,7 +223,31 @@ def resolve_selection(ds, items, *, apply_curation: bool = True, exclude_auto_li
     except ValueError as exc:
         raise _bad(str(exc)) from exc
     _attach_feature_ids(resolved, excluded, catalog, curation, manual, index, ds)
+    _attach_evidence(resolved, ds, index, caveats)
     return Resolved(resolved, excluded, caveats, _msms(ds, index), index)
+
+
+#: MS/MS の一致に届かない同定の水準（クラスの和に入れば注意に書く）。
+_CANDIDATE_LEVELS = ("msms_low_score", "ms1_only")
+
+
+def _attach_evidence(resolved, ds, index, caveats: list) -> None:
+    """項目のスポットに同定の水準（`id_evidence`）を付け、項目ごとに候補（MS/MS の一致に届かない）の数
+    `n_spots_candidate` を数える。クラスで指した項目の和に候補が入っていれば注意に書く（PM レビューの 19。候補は
+    和から外さない。名前の確かな分子種だけを見るなら、その名前で項目を指す）。"""
+    mixed = []
+    for item in resolved:
+        for spot in item["spots"]:
+            position = index.get(spot["spot_id"])
+            spot["id_evidence"] = (identity_evidence.id_evidence(ds, ds.feature_ids[position])
+                                   if position is not None else None)
+        n = sum(1 for spot in item["spots"] if spot.get("id_evidence") in _CANDIDATE_LEVELS)
+        item["n_spots_candidate"] = n
+        if n and any(part["kind"] == "class" for part in item["parts"]):
+            mixed.append(f"{item['item']} {n}/{len(item['spots'])}")
+    if mixed:
+        caveats.append("クラスの和に、MS/MS の一致に届かない候補のスポット（id_evidence が msms_low_score / ms1_only）が"
+                       "入っている（項目 候補/スポット: " + "、".join(mixed) + "）。items[].spots[].id_evidence で確かめる。")
 
 
 def _attach_feature_ids(resolved, excluded, catalog, curation, manual, index, ds) -> None:

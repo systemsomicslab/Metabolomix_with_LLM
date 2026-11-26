@@ -1,7 +1,8 @@
 """統計の工程の記録（1 工程 1 ファイル、解析フォルダ配下の `reports/stats/`）と、その隣の全行の表。
 
 前処理・比較・PCA・概観の対話ツール、`dataset_analysis_run`（`analysis_run`。spec・戻り値・ハンドル）、
-質量精度（`mass_accuracy`）と新しい知見の候補（`novel_candidates`）が、何をどの設定で計算したかを残す。
+質量精度（`mass_accuracy`）と新しい知見の候補（`novel_candidates`）、主張の証拠の束（`claim_evidence`）が、何をどの設定で
+計算したかを残す。
 記録は追記専用（`atomic_io.write_new_json`。同名があれば `STATS_RECORD_EXISTS`）で、リポジトリ側には書かない。
 数値は `json_safe` を通してから `allow_nan=False` で書く（無限大は `"inf"`、NaN は null。
 厳密な JSON の読み手が止まらない）。定量の記録（`quant/records.py`）と同じ形の別系統。
@@ -36,7 +37,7 @@ __all__ = ["RECORD_SCHEMA", "STEPS", "TABLE_SCHEMA", "RecordTable", "cell", "fin
 RECORD_SCHEMA = "lipidmix.stats-record.v1"
 TABLE_SCHEMA = "lipidmix.stats-table.v1"
 STEPS = ("preprocess", "compare", "pca", "overview", "analysis_run", "mass_accuracy",
-         "novel_candidates")
+         "novel_candidates", "claim_evidence")
 _RECORD_ID = re.compile(r"^s_\d{8}T\d{6}Z_[0-9a-f]{8}$")
 _TABLE_NAME = re.compile(r"[^A-Za-z0-9_.-]")
 

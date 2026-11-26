@@ -9,6 +9,8 @@ from __future__ import annotations
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
+
 from metabolomix.analysis import compare_table, identity_evidence
 from metabolomix.mztab import loading
 from metabolomix.tools.mztab_tools import _identification_line
@@ -121,3 +123,19 @@ def test_restored_records_drop_old_upgrades_to_another_substance(tmp_path):
     same = {"1": {"verdict": "qualified", "rule_hash": "h", "name": "Choline", "inchikey": CHOLINE_KEY}}
     assert _requalified_of(ds, same) == {"1": {"verdict": "qualified", "rule_hash": "h"}}
 
+
+
+@pytest.mark.parametrize("name,level,rest", [
+    ("low score: PC 34:1", "msms_low_score", "PC 34:1"),
+    ("lowscore:PC 34:1", "msms_low_score", "PC 34:1"),
+    ("No MS2: Glucose", "ms1_only", "Glucose"),
+    ("w/o MS2: Glucose", "ms1_only", "Glucose"),
+    ("wo MS2: Glucose", "ms1_only", "Glucose"),
+    ("w/o MS1: PC 34:1", "msms_low_score", "PC 34:1"),
+    ("Unsettled: PC 34:1", "msms_low_score", "PC 34:1"),
+    ("PC 34:1", None, "PC 34:1"),
+])
+def test_markers_match_the_lipid_name_reader(name, level, rest):
+    """PM レビューの 19: 印の正規表現は `lipid_identity` が外す印と同じ広さ（`w/o MS1:`・`unsettled:`・空白の違い）。"""
+    from metabolomix.analysis.identity_evidence import split_marker
+    assert split_marker(name) == (level, rest)

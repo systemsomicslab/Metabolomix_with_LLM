@@ -251,7 +251,9 @@ def member_rows(ds, groups: list[dict]) -> list[dict]:
             meta = metadata.get(fid) or {}
             out.append({"signal_group": group["signal_group"], "rank": rank, "feature_id": fid,
                         "same_signal": head_of.get(fid), "mz": meta.get("mz"), "rt": meta.get("rt"),
-                        "name": meta.get("name"), "id_evidence": identity_evidence.id_evidence(ds, fid),
+                        # ほかの表と同じ書き方（MS/MS の一致に届かない名前は `m/z@RT（候補 X、MS1 のみ）`。PM レビューの 19）
+                        "name": identity_evidence.display_name(ds, fid) or meta.get("name"),
+                        "id_evidence": identity_evidence.id_evidence(ds, fid),
                         "signal_share": signal / total if total > 0 else None, "n_detected": n,
                         "kinds": kinds})
     return out

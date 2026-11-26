@@ -86,7 +86,8 @@ MS/MS を同定確度の根拠にするときの読み方（ツールの戻り�
 4. **MS-DIAL の判定の欄**（mzTab-M の SML の `opt_global_spectrum_matched` / `opt_global_ms2_presence`。`.arf2` は代表の
    `is_spectrum_match` と MS/MS の有無から同じ欄を作る）: 一致が真 → `msms_matched`、一致が偽で MS/MS がある → `msms_low_score`、
    どちらも偽 → `ms1_only`。
-5. 名前の印: `low score:` → `msms_low_score`、`no MS2:` / `w/o MS2:` → `ms1_only`。
+5. 名前の印: `low score:` → `msms_low_score`、`no MS2:` / `w/o MS2:` → `ms1_only`、`unsettled:` / `w/o MS1:` →
+   `msms_low_score`（大文字小文字・空白の有無・`wo` と `w/o` を問わない。脂質名の読み取りが外す印と同じ広さ）。
 6. 判定の欄も印も無く、SME の同定がある → `msms_matched`（判定の欄を持たない古い mzTab-M。脂質の弱い一致はここでは区別できない）。
 7. それ以外（名前か InChIKey だけ）→ `ms1_only`。
 

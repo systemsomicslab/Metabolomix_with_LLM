@@ -35,8 +35,13 @@ CONTRACT_LEVELS = ("msms_matched", "msms_low_score", "ms1_only", "curated")
 #: 表の候補の書き方（`display_name`）。
 LEVEL_TEXT = {"msms_low_score": "MS/MS の一致が弱い", "ms1_only": "MS1 のみ"}
 
-_MARKER = re.compile(r"^\s*(low score|no MS2|w/o MS2)\s*:\s*", re.IGNORECASE)
-_MARKER_LEVEL = {"low score": "msms_low_score", "no ms2": "ms1_only", "w/o ms2": "ms1_only"}
+#: MS-DIAL の名前の確からしさの印。`msdial/lipid_identity._MSDIAL_QUALIFIER_RE` と同じ広さ（`w/o MS1:`・`unsettled:`・
+#: 空白の有無の違いも外す。PM レビューの 19）。
+_MARKER = re.compile(r"^\s*(low\s*score|no\s*ms2|w/?o\s*ms[12]|unsettled)\s*:\s*", re.IGNORECASE)
+#: 印（小文字にして空白と `/` を除いたもの）→ 水準。`unsettled:`（構造が決まらない）と `w/o MS1:` は MS/MS の側の注釈だが
+#: 確かな一致とは読まない（`msms_low_score`）。
+_MARKER_LEVEL = {"lowscore": "msms_low_score", "noms2": "ms1_only", "woms2": "ms1_only",
+                 "woms1": "msms_low_score", "unsettled": "msms_low_score"}
 #: 判定し直しの結果の置き場（DatasetState の属性 `identity_requalified`）。
 _REQUALIFIED_ATTR = "identity_requalified"
 
@@ -52,7 +57,7 @@ def split_marker(name) -> tuple[str | None, str | None]:
     if not match:
         return None, text
     rest = text[match.end():].strip()
-    return _MARKER_LEVEL[match.group(1).lower()], rest or None
+    return _MARKER_LEVEL[re.sub(r"[\s/]", "", match.group(1).lower())], rest or None
 
 
 def _level_from_flags(annotation: dict) -> str | None:

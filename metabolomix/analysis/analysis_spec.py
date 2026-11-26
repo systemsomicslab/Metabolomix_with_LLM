@@ -426,6 +426,8 @@ def normalize_spec(spec, *, notes: list[str] | None = None) -> dict:
     ids = [a["analysis_id"] for a in normalized_analyses]
     if len(set(ids)) != len(ids):
         raise _fail(f"analysis_id が重複している: {ids}", field="analyses")
+    from metabolomix.analysis.stats.spec_v2 import check_table_names
+    check_table_names(ids, lambda message, field: _fail(message, field=field))
     aggregate = _normalize_aggregate(spec.get("aggregate"), input_["source"])
     features = _normalize_features(spec.get("features"), notes)
     if aggregate is not None and "feature_ids" in features:

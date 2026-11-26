@@ -953,3 +953,14 @@ def test_payload_values_are_rounded_to_significant_digits_but_stats_use_raw_valu
     heights = build_species_payload([{"spot_id": 7}], groups, rows, value="height", unit="nmol/mg")
     group = heights["spots"][0]["groups"][0]
     assert group["mean"] == round(float(np.mean(np.log10(raw))), 4)
+
+
+
+def test_class_sums_show_the_id_evidence_of_their_spots(loaded):
+    """PM レビューの 19: 群別強度の図は、スポットの id_evidence と候補の数を出し、クラスの和に候補が入れば注意に書く。"""
+    p = _gi(items=["PC"])
+    [item] = p["items"]
+    # `no MS2: PC 34:1`（MS/MS はあるが照合で一致しない＝MS-DIAL の判定の欄から msms_low_score）
+    assert [s["id_evidence"] for s in item["spots"]] == ["msms_low_score"]
+    assert item["n_spots_candidate"] == 1
+    assert any("候補" in c and "PC 1/1" in c for c in p["caveats"])

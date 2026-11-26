@@ -600,16 +600,37 @@ def species_facts(ds, *, record: dict | None, plan: dict, top_n: int, pairs_omit
     f.add("F で差のある特徴について、対ごとの changed の件数は pairs の表"
           + ("（群が 7 つ以上なので基準との対比だけ。全対は dataset_compare で）" if pairs_omitted else ""),
           pairs={row[0]: row[1:] for row in pair_rows}, pairs_omitted=pairs_omitted)
+    # 出方（検出の有無）だけが違う特徴（どれかの対で。2 群と同じ規則。PM レビューの 19）
+    if det:
+        pres = list(dict.fromkeys(r["feature_id"] for r in rows if r.get("presence_q") is not None
+                                  and r["presence_q"] <= q_thr and r["verdict"] == "inconclusive"))
+        f.add(f"出方（検出の有無）だけが違う特徴 {len(pres)}（どれかの対で。量は判定できない）", n=len(pres),
+              feature_ids=pres[:50])
+    else:
+        f.add("出方（検出の有無）の違いは評価できない（検出の別が無い）", n=None)
     ranked = sorted(sig.values(), key=lambda o: (o["f_q"], o["feature_id"]))
     top = ranked[:top_n]
-    table = _tsv(["feature_id", "name", "id_evidence", "f_q"],
+    detected = _detected_by_group(rows) if det else {}
+    table = _tsv(["feature_id", "name", "id_evidence", "f_q", "detected"],
                  [[o["feature_id"], _name(ds, o["feature_id"]), identity_evidence.id_evidence(ds, o["feature_id"]),
-                   _g(o["f_q"])]
+                   _g(o["f_q"]), detected.get(o["feature_id"], "")]
                   for o in top])
     ids = [o["feature_id"] for o in top]
     nxt = (f'dataset_feature_search(result_ids=["{rid}"], feature_ids={_j(ids[:5])})' if ids
            else f"dataset_compare(groups={_j(plan['levels'])})")
     return {"facts": f.items, "top": table, "pairs": pairs, "next": nxt, **_cut(len(ranked), top_n, report_cut)}
+
+
+def _detected_by_group(rows) -> dict[str, str]:
+    """特徴 → 群ごとの検出の数（`群 検出/個体`。対比の行の reference / test から、群の初出の順に `; ` でつなぐ）。"""
+    seen: dict[str, dict[str, str]] = {}
+    for r in rows:
+        cell = seen.setdefault(r["feature_id"], {})
+        for side in ("reference", "test"):
+            group, d, n = r.get(side), r.get(f"detected_{side}"), r.get(f"n_units_{side}")
+            if group is not None and d is not None and n is not None:
+                cell.setdefault(str(group), f"{group} {d}/{n}")
+    return {fid: "; ".join(cell.values()) for fid, cell in seen.items()}
 
 
 def _cut(n_ranked: int, top_n: int, report: bool) -> dict:

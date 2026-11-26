@@ -36,7 +36,8 @@ MAX_INLINE_ROWS = 50
 
 ROW_COLUMNS = ("feature_id", "status", "reason", "group_ref", "group_test", "n_ref", "n_test",
                "mean_ref", "mean_test", "fc_test_over_ref", "log2fc_test_over_ref",
-               "statistic", "p", "q", "beta_log2", "effect", "ci_low", "ci_high", "direction", "meets_thresholds",
+               "statistic", "p", "q", "beta_log2", "effect", "ci_low", "ci_high", "ci_unavailable_reason",
+               "direction", "meets_thresholds",
                "merged_from", "detected_reference", "detected_test", "detection_fisher_p",
                "detection_driven", "quantity_judgeable", "constant_in_group")
 _SIGNIFICANT = frozenset({"mean_ref", "mean_test", "statistic", "p", "q", "beta_log2",
@@ -1055,7 +1056,7 @@ def _inline_candidates(bundle: dict, limit: int) -> list[dict]:
 
 
 @mcp.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False,
-                                      idempotentHint=True),
+                                      idempotentHint=False),
           structured_output=False)
 def dataset_claim_evidence(spec: dict, dataset_handle: str | None = None,
                            output_path: str | None = None) -> str:
@@ -1071,9 +1072,11 @@ def dataset_claim_evidence(spec: dict, dataset_handle: str | None = None,
         （`dataset_feature_search` と同じ。`ppm_offset`・`target.ppm` は使わず `notes`）。`scan.ppm` を挙げれば、その幅で較正の
         中心のまわりを走査する（省けば較正の幅だけ。`scans[].ppm` は `"calibrated"`）。各欄の規則と `rule_hash` への入り方は
         `docs_read(topic="reanalysis", section="証拠の束")`。
-    output_path: JSON をここへ書き、要約だけを返す。省略時は束を返し、候補が 10 を超えれば断らず先頭の 10 件だけを載せる
-        （並びは既定の特徴 → 既定の照合で見えた候補 → ほか。`truncated: true`・`n_candidates` が全件・`n_candidates_shown`・
-        `candidates_order`。`max_candidates` で打ち切った数は `max_candidates_truncated`）。
+    output_path: JSON の写しをここへも書き、要約だけを返す。省略時は束を返し、候補が 10 を超えれば断らず先頭の 10 件だけを
+        載せる（並びは既定の特徴 → 既定の照合で見えた候補 → ほか。`truncated: true`・`n_candidates` が全件・`n_candidates_shown`・
+        `candidates_order`。`max_candidates` で打ち切った数は `max_candidates_truncated`）。どちらでも呼ぶたびに `reports/stats/` へ
+        記録（step `claim_evidence`）を書き、束の全量は記録の表 `bundle`（戻り値の `record`。`read_report(analysis_id=
+        record.record_id, table="bundle")`）。
     dataset_handle: ハンドルのデータセット・ライブラリ・`.arf2` / `.dcl`。省略時は対話のセッション。
 
     束は、規則で選んだ既定の特徴（`default_selection`。`dataset_feature_search` の目標照合と同じ規則で、決まらなければ
@@ -1118,31 +1121,40 @@ def dataset_claim_evidence(spec: dict, dataset_handle: str | None = None,
     n_candidates = len(bundle["candidates"])
     if written is None:
         if n_candidates <= MAX_INLINE_CANDIDATES:
-            return json_payload(round_floats({"status": "success", **bundle}))
-        # 候補が多いときは断らず、既定の特徴を先に、先頭の候補だけを載せる（全件は output_path の JSON）
-        shown = _inline_candidates(bundle, MAX_INLINE_CANDIDATES)
-        cut_notes = [f"候補が {MAX_INLINE_CANDIDATES} を超える（{n_candidates} 件）ので、既定の特徴 → 既定の"
-                     f"照合で見えた候補 → ほかの候補の順（同じ段の中は特徴の並び順）の先頭 {len(shown)} 件"
-                     "だけを載せた。全件は output_path を指定して JSON に書く。"]
-        if bundle["truncated"]:
-            cut_notes.append(f"max_candidates={normalized['max_candidates']} で {bundle['truncated']} 件を"
-                             "打ち切っている（output_path の JSON にも入らない。要るなら max_candidates を増やす）。")
-        partial = {k: v for k, v in bundle.items() if k not in ("candidates", "truncated", "notes")}
-        return json_payload(round_floats({
-            "status": "success", **partial, "candidates": shown,
-            "truncated": True, "n_candidates": n_candidates, "n_candidates_shown": len(shown),
-            "candidates_order": CANDIDATES_ORDER, "max_candidates_truncated": bundle["truncated"],
-            "notes": notes + cut_notes,
-        }))
-    return json_payload(round_floats({
-        "status": "success", "output_path": written, "claim_id": bundle["claim_id"],
-        "rule_hash": bundle["rule_hash"], "input_fingerprint": bundle["input_fingerprint"],
-        "default_selection": bundle["default_selection"],
-        "n_candidates": n_candidates, "truncated": bundle["truncated"],
-        "scans": [{k: s[k] for k in ("ppm", "rt_tol_min", "status", "selected_feature_id")}
-                  for s in bundle["scans"]],
-        **({"notes": notes} if notes else {}),
-    }))
+            out = round_floats({"status": "success", **bundle})
+        else:
+            # 候補が多いときは断らず、既定の特徴を先に、先頭の候補だけを載せる（全件は記録の表 bundle）
+            shown = _inline_candidates(bundle, MAX_INLINE_CANDIDATES)
+            cut_notes = [f"候補が {MAX_INLINE_CANDIDATES} を超える（{n_candidates} 件）ので、既定の特徴 → 既定の"
+                         f"照合で見えた候補 → ほかの候補の順（同じ段の中は特徴の並び順）の先頭 {len(shown)} 件"
+                         "だけを載せた。全件は記録の表 bundle（read_report(analysis_id=record.record_id, "
+                         "table=\"bundle\")）にある。"]
+            if bundle["truncated"]:
+                cut_notes.append(f"max_candidates={normalized['max_candidates']} で {bundle['truncated']} 件を"
+                                 "打ち切っている（記録の表にも入らない。要るなら max_candidates を増やす）。")
+            partial = {k: v for k, v in bundle.items() if k not in ("candidates", "truncated", "notes")}
+            out = round_floats({
+                "status": "success", **partial, "candidates": shown,
+                "truncated": True, "n_candidates": n_candidates, "n_candidates_shown": len(shown),
+                "candidates_order": CANDIDATES_ORDER, "max_candidates_truncated": bundle["truncated"],
+                "notes": notes + cut_notes,
+            })
+    else:
+        out = round_floats({
+            "status": "success", "output_path": written, "claim_id": bundle["claim_id"],
+            "rule_hash": bundle["rule_hash"], "input_fingerprint": bundle["input_fingerprint"],
+            "default_selection": bundle["default_selection"],
+            "n_candidates": n_candidates, "truncated": bundle["truncated"],
+            "scans": [{k: s[k] for k in ("ppm", "rt_tol_min", "status", "selected_feature_id")}
+                      for s in bundle["scans"]],
+            **({"notes": notes} if notes else {}),
+        })
+    # 統計の記録（束の全量は表 bundle。戻り値の要約は候補を除く。PM レビューの 19）
+    summary = {k: v for k, v in out.items() if k != "candidates"}
+    record = _write_tool_record(holder, ds, "claim_evidence",
+                                {"spec": spec, "normalized_spec": normalized, "rule_hash": bundle["rule_hash"]},
+                                summary, [json_table("bundle", result_bytes(bundle))])
+    return json_payload({**out, "record": record})
 
 
 # ---------- 質量精度・新しい知見の候補 ----------

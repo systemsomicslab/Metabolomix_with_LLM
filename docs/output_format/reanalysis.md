@@ -11,6 +11,7 @@
 - **同じ spec・同じ入力なら同じ JSON。** 時刻や乱数の ID は結果に入れない（例外は戻り値の `record` だけ。結果の全量の
   JSON には入らない）。
 - **統計を出すツール（`dataset_analysis_run`・`dataset_novel_candidates`・`dataset_mass_accuracy`）は記録と全行の表を書く。**
+  `dataset_claim_evidence` も呼ぶたびに記録（step `claim_evidence`、束の全量は表 `bundle`）を書く（`output_path` は写しの書き先）。
   呼ぶたびに `reports/stats/` へ記録を 1 件書き、その隣に全行の表と結果の全量の JSON（表 `result`）を書く。戻り値は上限で
   切っても断らず、先頭の行だけを載せて `truncated: true` と全件の数を返す（上限と並びは各節）。全行は
   `read_report(analysis_id=record.record_id, table=...)` で読む（表の列と読み方は `dataset.md` の「統計の記録と全行の表」）。
@@ -397,7 +398,7 @@ input_fingerprint, input_read?, comparison, group_ref, group_test, analyses, cor
 | `preprocess` | 上の値 | `dataset_preprocess` の引数と同じ設定。`drift.mode` は `auto` / `on` / `off`、足切りは `null` でその足切りを行わない、`normalize.method` は `auto` / `none` / `tic` / `median` / `pqn`。任意の `drift.loess_degree`（`1` 既定 / `2`）と `normalize.features` / `normalize.exclude_features`（正規化の係数を求める特徴 ID）は `dataset_preprocess` の `loess_degree` / `normalization_features` / `normalization_exclude_features` と同じで、既定の値なら spec に現れない。`normalize.method="none"` の `features` / `exclude_features` と `drift.mode="off"` の `loess_degree` は捨てて `notes`、空の `features` は書かないのと同じ。`injection_columns` は個体のまとめの鍵から外す試料の表の列（取得日・注入番号など注入ごとに違う属性）。不正なら `ANALYSIS_SPEC_INVALID`（`details.field` が `preprocess.` で始まる） |
 | `design` | `{"factors": ["group"], "covariates": [], "block": null}` | `factors`（重複のない文字列。`group`・`batch` か、試料の表の列名。sample-manifest v2 の後ろに足した因子の列も使える。交互作用の対比は 2 因子のモデルだけ）・`covariates`（`{name, type: numeric \| categorical, reference?}`。`name` は因子と同じ引き方で、注入順 `injection_order`（試料の表の注入順の欄。個体にまとめた単位は注入の平均）も使える）・`block`（`"subject_id"` など） |
 | `comparisons` | 必須 | 対比のリスト。`{id, factor, reference, test, at?}`（`at` は他の因子の水準で層別）か、交互作用 `{id, kind: "interaction", factors: [2 因子], levels: {因子: [基準, 比較]}}`。`id` は英数字と `_ . -` で重複不可 |
-| `analyses[].kind` | 必須 | `compare` / `composition` / `pca` / `plsda`。`analysis_id` は重複不可 |
+| `analyses[].kind` | 必須 | `compare` / `composition` / `pca` / `plsda`。`analysis_id` は重複不可（大文字小文字の違いだけも不可）。記録の表の名前になるので、`result` と、別の解析 ID に `.` でつながる ID（`x` と `x.ftests`）も断る（v1 も同じ） |
 | compare / composition | | `test`（既定 `moderated_t`。`welch` / `student` / `mannwhitney` は 1 因子・共変量なし・ブロックなしだけ）・`effect_size`（`log2_mean_difference` 既定 / `arithmetic_mean_ratio`）・`bh_population`（`matrix` 既定 / `annotated` / `reported`。`reported` は `reported_feature_ids` が要る。ほかの母集団で書いた `reported_feature_ids` は捨てて `notes`）・`p_adjust`（多重比較の補正。`bh` 既定 / `bonferroni` / `holm` / `none`。`q` はこの方法の値。既定の `bh` は正規化した spec に書かない＝明示しても同じ hash）・`verdict.q`（既定 0.05）・`verdict.equivalence_fc`（既定 1.2）・`min_detected_fraction`（既定 0.5）・`allow_confounded`（既定 true。完全交絡でも比べて `confounding` と行の `confounded` に印を付ける。false なら完全交絡で `STATISTIC_CONFOUNDED`。正規化した spec にいつも書く） |
 | pca | | `scaling`（`autoscale` 既定 / `pareto`）・`n_components`（既定 5）・`impute`（`half_min` 既定 / `knn` / `none`） |
 | plsda | | PLS 判別分析。クラスは `design.factors` の水準の組（cell。`classes` に cell 名を並べて絞れる。2 つ以上）。`n_components`（既定 2）・`scaling`（`autoscale` 既定 / `pareto`）・`impute`（`half_min` 既定 / `knn` / `none`）・`cv_folds`（層化グループ k 分割の数。既定 7、2 以上。上限は独立な単位＝グループの数）・`n_permutations`（並べ替え検定の回数。既定 200、1 以上。10000 を超えれば 10000 に下げて `notes`。正規化した spec と `rule_hash` も 10000）・`seed`（分割と並べ替えの乱数。既定 0） |
@@ -772,7 +773,8 @@ MS/MS が無い・候補が無いときは検査をせずに `not_evaluable`（�
 ## 7. 証拠の束（claim-evidence.v1）
 
 `dataset_claim_evidence(spec, dataset_handle, output_path)`。1 主張について、走らせ直しと照合・候補の網羅の走査を 1 つの
-JSON にまとめる。
+JSON にまとめる。呼ぶたびに `reports/stats/` へ記録（step `claim_evidence`）を書き、束の全量を記録の表 `bundle` に置く（戻り値の
+`record`）。`output_path` を渡せば同じ JSON の写しをそこにも書く。
 
 spec:
 

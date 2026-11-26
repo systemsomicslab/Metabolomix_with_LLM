@@ -290,7 +290,7 @@ subject_source, groups: {群: 個体数}, quant, steps, warnings, record, next}`
 - `record` は `reports/stats/` への記録 1 件（`{written: true, record_id, path, tables}`。`tables` は記録の隣に書いた全行の表の
   名前と行数で、前処理は全特徴の表 `features`）。書けなければ `{written: false, reason}` で、前処理は成功している。記録は追記専用
   （`lipidmix.stats-record.v1`: `step` は `preprocess` / `compare` / `pca` / `overview` / `analysis_run`〔`dataset_analysis_run`。
-  `reanalysis.md` §2〕/ `mass_accuracy` / `novel_candidates`、`inputs`・`parent_ids`・`settings`・`summary`・`tables`）で、比較・PCA の
+  `reanalysis.md` §2〕/ `mass_accuracy` / `novel_candidates` / `claim_evidence`、`inputs`・`parent_ids`・`settings`・`summary`・`tables`）で、比較・PCA の
   記録は前処理の記録を `parent_ids` に持つ。表の列と読み戻し方は「統計の記録と全行の表」の節。`server` は計算したサーバの版（起動の時に 1 度だけ測った `label`〔`0.1.0+<短縮 SHA>`、
   未コミットの変更があれば `.dirty`〕・`commit`・`dirty`・`checkout`〔作業ツリーのフォルダ名〕）で、`dataset_status` の
   `server_version` と同じ値。
@@ -425,6 +425,8 @@ Class ID と試料名の両方から解く）:
 2,500 を超えれば正規近似）。個体が少なすぎて 95% の順位の区間が作れない（例 3 対 3）なら CI は null・`ci_unavailable_reason:
 "too_few_units_for_rank_ci"`。`arithmetic_mean_ratio` の効果は算術平均の比の log2 で、区間はデルタ法（`se` もデルタ法、df は
 Welch–Satterthwaite）。p は log2 の検定のままなので、算術平均の比の CI と q が食い違うことがある（偏った分布で起きる）。
+デルタ法の区間は分布の偏りが大きいと狭い: 対数正規で log2 の SD が 1.5 なら名目 95% の被覆は約 0.92（各群 4〜20 個体の模擬で
+0.91〜0.93）、SD 2 で約 0.88。偏りの大きい特徴では `log2_mean_difference` の区間と並べて読む。
 
 **行ごとに「否定できる変化の大きさ」。** `rules_out_up_fc = 2^ci_high`（これを超える増加は CI が否定する）・`rules_out_down_fc =
 2^-ci_low`（これを超える減少は CI が否定する）。CI の外にある向きでは 1 を下回る（例 `ci_low > 0` なら減少はどれも否定される）。
@@ -758,6 +760,7 @@ gap-filled の印は `detected_mask`、群と役割は試料の対応表、MS/MS
 | `items[].parts[]` | `+` で分けた各部分。`part`・`kind`（`class` = `.arf2` の Ontology に完全一致、`name` = 分子種名に完全一致、`none` = 当たらず。名前が当たっても全スポットが除外で消えたときも `none` で、そのスポットは `excluded` に載る）・`n_spots` |
 | `items[].spots[]` | 当たったスポット `spot_id` / `name` / `ontology`（キュレーションの `assign` は付け替え後の値） |
 | `items[].n_spots` | 当たったスポット数（付加体違い・重複スポットも合計に入る） |
+| `items[].spots[].id_evidence` / `items[].n_spots_candidate` | スポットの同定の証拠の水準（`identity.md`）と、そのうち MS/MS の一致に届かない候補（`msms_low_score` / `ms1_only`）の数。候補も和に入る（外さない）ので、クラスで指した項目の和に候補が入っていれば `caveats` に項目ごとの数を書く。名前の確かな分子種だけを見るなら、その名前で項目を指す |
 | `items[].n_spots_msms` | 当たったスポットのうち MS/MS の裏付けがある数。**スポットが 1 つ以上あって 0 のパネルだけ灰色で「MS1-only (unconfirmed)」**（MS1 の一致だけの同定。スポットが 0 の N.D. パネルは灰色にしない） |
 | `items[].detected` | どこかの試料で値が 0 より大きいか |
 | `items[].groups[].samples[]` | `sample` / `value`（`unit` で表した定量値の合計）/ `gap_filled_fraction`（合計のうち gap-fill の値の割合。値 0 なら null）/ `low_reliability` |
@@ -957,7 +960,8 @@ ci_high verdict_total clr_log2fc verdict_clr` の TSV（`changed` と `unchanged
 **分子種（S）** — `changed`（上昇・下降の内訳つき）/ `unchanged` / `inconclusive` の数。**`inconclusive` は「変わっていない」では
 ない**（同等性の幅に収まった `unchanged` だけが変わっていない）。出方（検出の有無）だけに差があり強度の判定は `inconclusive` の特徴の
 数も別に出す（検出の情報が無いデータでは `null`）。2 群は上位の TSV（`contrast_id feature_id name id_evidence log2fc ci_low ci_high q`）、
-多群は F で差のある特徴の中の対ごとの数（`pair n_changed n_up n_down`）と上位（`feature_id name id_evidence f_q`）。
+多群は F で差のある特徴の中の対ごとの数（`pair n_changed n_up n_down`）、出方だけが違う特徴の数（どれかの対で）と上位
+（`feature_id name id_evidence f_q detected`。`detected` は群ごとの `群 検出/個体` を `; ` でつないだもの。検出の情報が無ければ空欄）。
 
 **群と向き**:
 - 群が 1 つ以下・群とバッチの完全交絡では比較を回さない（`omitted` に理由）。完全交絡は全群をまとめた表で見る: 多群でまとめた表が
@@ -1010,6 +1014,7 @@ ci_high verdict_total clr_log2fc verdict_clr` の TSV（`changed` と `unchanged
 | `analysis_run` | `result`（JSON）と解析 ID ごとの表 | 結果の全量 / 解析の全行 | v2 の compare は上の `rows` と同じ列、composition は `<解析 ID>.clr` / `<解析 ID>.absolute`（`contrast_id feature_id` ＋比較の行の欄。`feature_id` はクラス）。v1 は `feature_id name id_evidence` ＋ v1 の行の欄（`reanalysis.md` §2。外部の行列は同定の列が空欄）。pca・plsda・correlate・集約の全量は `result` |
 | `mass_accuracy` | `rows` | SME の同定 | `feature_id name id_evidence inchikey adduct theoretical_mz mz ppm`（`name` は SME の候補の名前） |
 | `novel_candidates` | `rows` / `result`（JSON） | 候補 | 戻り値の行の列に `id_evidence` を足したもの / 結果の全量（規則・`rule_hash` つき） |
+| `claim_evidence` | `bundle`（JSON） | 主張 1 つ | 証拠の束（claim-evidence.v1）の全量（`reanalysis.md` §7。`output_path` を渡せば同じ JSON の写しもそこへ書く） |
 
 `dataset_export_differential` の契約の列（§11.4。別リポジトリとの契約）とは別物で、あちらの列・版は変えない。
 
