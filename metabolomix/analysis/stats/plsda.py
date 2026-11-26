@@ -6,8 +6,11 @@
 - 成分数（`n_components`。個体数と特徴数から決まる上限で頭打ちにしたら警告）
 - 交差検証の Q2（層化グループ k 分割。`q2_cum` は成分 1〜A のそれぞれ。`Q2 = 1 − PRESS / TSS`、TSS は全個体の
   Y の平均の周りの平方和）。R2X・R2Y（当てはめた全個体で）も並べる
-- 並べ替え検定の p（クラスの札を `n_permutations` 回入れ替え、同じ分割の交差検証で Q2 を出し直した
-  帰無分布で `(1 + #{Q2_perm ≥ Q2}) / (1 + n_permutations)`）
+- 並べ替え検定の p（同じ分割の交差検証で、クラスの札を入れ替えて Q2 を出し直した帰無分布から）。入れ替えで作れる
+  札の並びが `max(n_permutations, EXACT_MAX_LABELINGS)` 通り以下なら**すべて数え上げた正確な p**
+  `#{Q2_並び ≥ Q2} / 並びの数`（観測の並びも並びの 1 つ。`permutation.method: "exact"`）、多ければ `n_permutations` 回の
+  無作為な入れ替えで `(1 + #{Q2_perm ≥ Q2}) / (1 + n_permutations)`（`monte_carlo`）。どちらも p は
+  `min_attainable_p` を下回らない（無作為な入れ替えの p は `min_attainable_p` で下から抑える）
 - VIP（全個体の当てはめの変数重要度。`VIP_j = √(p·Σ_a SSY_a·(w_ja/‖w_a‖)² / Σ_a SSY_a)`、SSY_a は成分 a が
   説明する Y の平方和）
 
@@ -44,7 +47,10 @@ from metabolomix.analysis.stats.compare import _model_value as _value
 from metabolomix.analysis.stats.preprocess import PreparedMatrix, impute_for_pca
 from metabolomix.core.atomic_io import DomainError
 
-__all__ = ["SCHEMA", "SCALINGS", "IMPUTES", "plsda"]
+__all__ = ["SCHEMA", "SCALINGS", "IMPUTES", "EXACT_MAX_LABELINGS", "plsda"]
+
+#: 札の並びがこの数（か `n_permutations`）以下なら、無作為に入れ替えずにすべて数え上げて正確な p を出す（r2 の 6）。
+EXACT_MAX_LABELINGS = 1000
 
 #: 並べ替えの p がおよそ下回れない値（`min_attainable_p`）がこれを超えたら警告する（独立な単位が少ない）。
 _FEW_LABELINGS_P = 0.05
@@ -187,6 +193,50 @@ def _permuted(labels: np.ndarray, plan: dict, rng: np.random.Generator) -> np.nd
         idx = members[g]
         out[idx] = labels[idx[rng.permutation(idx.size)]]
     return out
+
+
+def _multiset_orders(items: list) -> list[list]:
+    """`items` の区別できる並びをすべて（辞書順。同じ値の入れ替えは 1 つと数える）。"""
+    current = sorted(items)
+    out = [list(current)]
+    n = len(current)
+    while True:
+        i = n - 2
+        while i >= 0 and current[i] >= current[i + 1]:
+            i -= 1
+        if i < 0:
+            return out
+        j = n - 1
+        while current[j] <= current[i]:
+            j -= 1
+        current[i], current[j] = current[j], current[i]
+        current[i + 1:] = reversed(current[i + 1:])
+        out.append(list(current))
+
+
+def _all_labelings(labels: np.ndarray, plan: dict):
+    """入れ替えで作れる区別できる札の並びをすべて生む（数は `plan["n_labelings"]`。観測の並びも 1 つ）。
+    1 クラスのグループはグループの札の並び、またがるグループはグループの中の札の並びの積。"""
+    members, between, within = plan["members"], plan["between"], plan["within"]
+    parts = [_multiset_orders([labels[members[g][0]] for g in between])] if between else [[[]]]
+    parts += [_multiset_orders(labels[members[g]].tolist()) for g in within]
+
+    def build(choice):
+        out = labels.copy()
+        for g, lab in zip(between, choice[0]):
+            out[members[g]] = lab
+        for g, arrangement in zip(within, choice[1:]):
+            out[members[g]] = arrangement
+        return out
+
+    def walk(prefix, k):
+        if k == len(parts):
+            yield build(prefix)
+            return
+        for option in parts[k]:
+            yield from walk(prefix + [option], k + 1)
+
+    yield from walk([], 0)
 
 
 def _fold_inputs(raw, train, impute, scaling):
@@ -367,15 +417,22 @@ def plsda(prepared: PreparedMatrix, *, factors: list[str], classes: list[str] | 
                                     "特徴数から決まる上限）。", "requested": int(n_components),
                          "used": a})
     plan = _permutation_plan(labels, groups, order)
+    # 並びが少なければ（回数以下か数え上げられる範囲）すべて数え上げて正確な p（r2 の 6）
+    exact = plan["n_labelings"] <= max(int(n_permutations), EXACT_MAX_LABELINGS)
+    n_null = int(plan["n_labelings"]) if exact else int(n_permutations)
 
     def outcomes():
         # 同じ札の並びを各分割で再生する。全置換分のラベル行列を保持しない。
-        local_rng = copy.deepcopy(rng)
         yield y
+        if exact:
+            for permuted in _all_labelings(labels, plan):
+                yield _y(permuted, order)
+            return
+        local_rng = copy.deepcopy(rng)
         for _ in range(n_permutations):
             yield _y(_permuted(labels, plan, local_rng), order)
 
-    scores = _cv_q2(raw, fold, a, scaling, impute, outcomes, n_permutations + 1)
+    scores = _cv_q2(raw, fold, a, scaling, impute, outcomes, n_null + 1)
     q2_cum, null = scores[0], scores[1:, -1]
 
     mean_all, scale_all = _scale_params(x, scaling)
@@ -394,7 +451,13 @@ def plsda(prepared: PreparedMatrix, *, factors: list[str], classes: list[str] | 
     finite_null = null[np.isfinite(null)]
     exceed = (int((finite_null >= q2 - _Q2_TIE_RTOL * max(1.0, abs(q2))).sum()) if math.isfinite(q2)
               else len(finite_null))
-    perm_p = (1 + exceed) / (1 + len(finite_null)) if len(finite_null) else None
+    if not len(finite_null):
+        perm_p = None
+    elif exact:
+        # 観測の並びも数え上げの中にあり、exceed に入る（Q2 が有限なら）
+        perm_p = max(exceed, 1) / len(finite_null)
+    else:
+        perm_p = max((1 + exceed) / (1 + len(finite_null)), float(plan["min_attainable_p"]))
     if not (math.isfinite(q2) and q2 > 0):
         warnings.append({"code": "plsda_q2_not_positive",
                          "message": f"交差検証の Q2 が {q2:.3g} で正でありません（クラスを予測できていない）。"
@@ -433,7 +496,9 @@ def plsda(prepared: PreparedMatrix, *, factors: list[str], classes: list[str] | 
                "class_groups": class_groups, "folds": int(k), "seed": int(seed),
                "scaling_within_fold": True, "imputation_within_fold": True,
                "q2_definition": "1 - PRESS/TSS"},
-        "permutation": {"n": int(n_permutations), "n_finite": int(len(finite_null)),
+        "permutation": {"method": "exact" if exact else "monte_carlo", "n": n_null,
+                        "n_requested": int(n_permutations), "n_labelings": int(plan["n_labelings"]),
+                        "n_finite": int(len(finite_null)),
                         "p": _num(perm_p), "statistic": "q2", "scheme": plan["scheme"],
                         "min_attainable_p": float(plan["min_attainable_p"]),
                         "q2_null_mean": _num(finite_null.mean()) if len(finite_null) else None,

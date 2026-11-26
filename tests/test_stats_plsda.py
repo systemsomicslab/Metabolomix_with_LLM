@@ -378,3 +378,47 @@ def test_spec_v2_passes_the_design_block_and_preprocess_split_units_are_grouped(
                                              "analyses": [{"analysis_id": "pl", "kind": "plsda",
                                                            "n_permutations": 3}]}), study)
     assert blocked["analyses"][0]["result"]["cv"]["group_by"] == "subject_id"
+
+
+# ---------- 並べ替えを数え上げる（r2 の 6） ----------
+
+
+def test_multiset_orders_are_all_distinct_orders():
+    orders = P._multiset_orders(["T", "C", "C", "T"])
+    assert len(orders) == 6 == len({tuple(o) for o in orders})
+    assert sorted(orders) == orders and ["C", "C", "T", "T"] in orders and ["T", "T", "C", "C"] in orders
+    assert P._multiset_orders(["a"]) == [["a"]]
+
+
+def test_all_labelings_count_matches_the_plan_for_crossed_groups():
+    # 対応のある計画（各個体が両方のクラス）と、1 クラスだけの個体が混ざる（mixed）
+    labels = np.array(["C", "T", "C", "T", "C", "C", "T", "T"])
+    groups = np.array(["s1", "s1", "s2", "s2", "s3", "s4", "s5", "s6"])
+    plan = P._permutation_plan(labels, groups, ["C", "T"])
+    assert plan["scheme"] == "mixed"
+    seen = {tuple(x) for x in P._all_labelings(labels, plan)}
+    assert len(seen) == plan["n_labelings"] == 2 * 2 * 6   # 中の入れ替え 2×2 × 1 クラスの個体の札 C(4,2)
+    assert tuple(labels) in seen
+
+
+def test_few_labelings_are_enumerated_for_an_exact_p():
+    """4 対 4 は C(8,4)=70 通り。回数（20）より多くても数え上げられる範囲なので正確な p（並びの割合）。"""
+    res = P.plsda(_prepared(n_per=4, shift=4.0), factors=["group"], n_permutations=20, seed=0)
+    perm = res["permutation"]
+    assert perm["method"] == "exact" and perm["n"] == perm["n_labelings"] == 70 == perm["n_finite"]
+    assert perm["n_requested"] == 20
+    assert perm["p"] >= perm["min_attainable_p"] == pytest.approx(2 / 70)
+    assert perm["p"] * 70 == pytest.approx(round(perm["p"] * 70))   # 並びの数の割合
+
+
+def test_monte_carlo_p_never_falls_below_the_attainable_minimum(monkeypatch):
+    """無作為な入れ替えの (1+超えた数)/(1+回数) は、並びが少ないと min_attainable_p を下回りうる（r2 の 6）。"""
+    monkeypatch.setattr(P, "EXACT_MAX_LABELINGS", 10)
+    res = P.plsda(_prepared(n_per=4, shift=6.0), factors=["group"], n_permutations=60, seed=0)
+    perm = res["permutation"]
+    assert perm["method"] == "monte_carlo" and perm["n"] == 60 and perm["n_labelings"] == 70
+    assert perm["p"] >= perm["min_attainable_p"]
+    # 引いた並びがどれも観測の Q2 に届かなければ (1+0)/(1+60) = 1/61 だが、下限の 2/70 で抑える
+    monkeypatch.setattr(P, "_permuted", lambda labels, plan, rng: labels[[0, 4, 1, 5, 2, 6, 3, 7]])
+    res = P.plsda(_prepared(n_per=4, shift=6.0), factors=["group"], n_permutations=60, seed=0)
+    assert res["permutation"]["p"] == pytest.approx(2 / 70)

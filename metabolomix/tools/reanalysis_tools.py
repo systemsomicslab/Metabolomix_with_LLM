@@ -199,7 +199,8 @@ def dataset_analysis_run(spec: dict, dataset_handle: str | None = None) -> str:
     - v2 の前処理は確認を求めない（`drift.mode="auto"` が補正を当てなかったら、前処理の段と warnings の
       `drift_not_applied_by_default` に理由と呼び直し方）。陽陰を統合したデータセットはドリフト補正と正規化を極性ごとに当てる
       （`dataset_preprocess` と同じ）。plsda の交差検証と並べ替え検定は同じ個体の単位（`design.block`、無ければ `subject_id`）を
-      まとめて分割・入れ替える。
+      まとめて分割・入れ替える。札の並びが `n_permutations` 以下か 1,000 以下なら、すべて数え上げた正確な p
+      （`permutation.method: "exact"`）。p は `min_attainable_p` を下回らない。
     - compare と composition の要約は交絡 `confounding`（`batch_status`・`by_contrast`）を持つ。
 
     戻り値は解析ごとに行を TSV で返し、50 行を超える解析は p の小さい順の先頭 50 行だけを載せる（`truncated: true`・`n_rows` が
