@@ -6,6 +6,7 @@ limma の参照値は `tests/test_stats_limma.py` と同じ TSV / JSON を読む
 from __future__ import annotations
 
 import csv
+import dataclasses
 import json
 import math
 from pathlib import Path
@@ -393,13 +394,38 @@ def test_bh_population_annotated_uses_annotated_features():
     prep, _ = _two_groups(4, 4, 10, annotated={"f01", "f02", "f05", "f09"})
     res = compare(prep, factors=["group"], comparisons=BVA, bh_population="annotated")
     assert res["bh_population"]["name"] == "annotated"
-    assert res["bh_population"]["q_interpretation"] == "discovery_fdr"
+    # r2 の 5: 全 10 特徴より狭い母集団の q は再現の確かめ（宣言の名前でなく実際の集合から）
+    assert res["bh_population"]["q_interpretation"] == "reproduction_only"
+    assert res["bh_population"]["narrowed_by"] == ["annotated"]
+    assert res["bh_population"]["feature_ids"] == ["f01", "f02", "f05", "f09"]
+    assert res["bh_population"]["n_features_matrix"] == 10
+    assert any(w["code"] == "bh_population_narrowed" for w in res["warnings"])
     assert res["bh_population"]["n_by_contrast"] == {"BvsA": 4}
     rows = _rows(res)
     assert rows["f00"]["q"] is None and rows["f01"]["q"] is not None
     inside = ["f01", "f02", "f05", "f09"]
     assert [rows[f]["q"] for f in inside] == approx(spec_statistics.bh([rows[f]["p"] for f in inside]))
     assert all(rows[f]["q"] is None for f in rows if f not in inside)
+
+
+def test_q_reads_as_discovery_only_over_all_features():
+    """r2 の 5: 名前が annotated / reported でも、全特徴を覆えば discovery_fdr。除外があれば reproduction_only。"""
+    every = {f"f{j:02d}" for j in range(6)}
+    prep, _ = _two_groups(4, 4, 6, annotated=every)
+    res = compare(prep, factors=["group"], comparisons=BVA, bh_population="annotated")
+    bh = res["bh_population"]
+    assert bh["q_interpretation"] == "discovery_fdr" and bh["narrowed_by"] == [] and bh["feature_ids"] is None
+    res = compare(prep, factors=["group"], comparisons=BVA, bh_population="reported",
+                  reported_feature_ids=sorted(every))
+    assert res["bh_population"]["q_interpretation"] == "discovery_fdr"
+    assert not any(w["code"] == "bh_population_narrowed" for w in res["warnings"])
+    narrowed = dataclasses.replace(prep, excluded_features=("f99",))
+    res = compare(narrowed, factors=["group"], comparisons=BVA)
+    bh = res["bh_population"]
+    assert bh["q_interpretation"] == "reproduction_only" and bh["narrowed_by"] == ["exclude_features"]
+    assert bh["excluded_feature_ids"] == ["f99"] and bh["n_features_matrix"] == 6
+    res = compare(narrowed, factors=["group"], comparisons=BVA, p_adjust="holm")
+    assert res["bh_population"]["q_interpretation"] == "reproduction_only"   # 方法によらず
 
 
 def test_outside_bh_population_is_never_changed_or_unchanged():

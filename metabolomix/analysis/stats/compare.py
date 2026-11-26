@@ -164,11 +164,27 @@ def adjust_p_values(pvalues: list, method: str = "bh") -> list:
     return out
 
 
-def _q_interpretation(bh_population: str, method: str) -> str:
-    """`q` の読み方: 報告した特徴だけの補正は再現の確認、それ以外は方法ごと（FDR / FWER / 補正なし）。"""
-    if bh_population == "reported":
+def _q_interpretation(narrowed: bool, method: str) -> str:
+    """`q` の読み方: 補正の母集団がデータの全特徴より狭ければ（除外・注釈のある特徴だけ・報告した特徴だけ）方法に
+    よらず再現の確かめ（`reproduction_only`）、それ以外は方法ごと（FDR / FWER / 補正なし）。宣言の名前では決めない。"""
+    if narrowed:
         return "reproduction_only"
     return {"bh": "discovery_fdr", "bonferroni": "fwer", "holm": "fwer", "none": "unadjusted"}[method]
+
+
+def bh_population_block(name: str, feature_ids: list[str], population: set, excluded) -> dict:
+    """補正の母集団の素性（r2 の 5）: `n_features_matrix`（前処理の足切りの後に行列に残った特徴の数）・`narrowed_by`
+    （全特徴より狭めたもの: `exclude_features`＝入力の除外〔`dataset_exclude` を含む〕・`annotated`・`reported`。
+    狭めていなければ空）・`excluded_feature_ids`（除外した特徴）・`feature_ids`（`annotated` / `reported` で狭めたとき、
+    母集団の特徴。行列の順）。"""
+    excluded = list(excluded or ())
+    narrowed_by = ["exclude_features"] if excluded else []
+    inside = [f for f in feature_ids if f in population]
+    subset = name != "matrix" and len(inside) < len(feature_ids)
+    if subset:
+        narrowed_by.append(name)
+    return {"n_features_matrix": len(feature_ids), "narrowed_by": narrowed_by,
+            "excluded_feature_ids": excluded, "feature_ids": inside if subset else None}
 
 
 def _model_value(unit, name: str, *, block: bool = False) -> str | None:
@@ -604,6 +620,20 @@ def compare(prepared: PreparedMatrix, *, factors: list[str], comparisons: list[d
         population = set(prepared.annotated_features)
     else:
         population = {str(f) for f in reported_feature_ids}
+    population_info = bh_population_block(bh_population, list(feature_ids), population,
+                                          getattr(prepared, "excluded_features", ()))
+    if population_info["narrowed_by"]:
+        n_in = (len(population_info["feature_ids"]) if population_info["feature_ids"] is not None
+                else len(feature_ids))
+        warnings.append({"code": "bh_population_narrowed",
+                         "message": f"補正の母集団はデータの全特徴（行列の {len(feature_ids)} 特徴"
+                                    f"{'と除外した ' + str(len(population_info['excluded_feature_ids'])) + ' 特徴' if population_info['excluded_feature_ids'] else ''}）"
+                                    f"より狭い {n_in} 特徴（{', '.join(population_info['narrowed_by'])}）。q は探索の FDR では"
+                                    "なく、狭めた集合の中での再現の確かめ（reproduction_only）として読む。全特徴での q は"
+                                    "除外を外し bh_population=\"matrix\" で比べ直す。",
+                         "narrowed_by": population_info["narrowed_by"], "n_population": n_in,
+                         "n_features_matrix": len(feature_ids),
+                         "n_excluded": len(population_info["excluded_feature_ids"])})
     eq_log2 = math.log2(equivalence_fc)
     if bh_population == "reported":
         reported = sorted({str(f) for f in reported_feature_ids})
@@ -752,7 +782,8 @@ def compare(prepared: PreparedMatrix, *, factors: list[str], comparisons: list[d
                           # 量を判定できず、量の補正の母集団から外した特徴の数（検出の比較は presence の母集団）
                           "n_not_judgeable_by_contrast": not_judgeable_n,
                           "p_adjust_method": method,
-                          "q_interpretation": _q_interpretation(bh_population, method)},
+                          "q_interpretation": _q_interpretation(bool(population_info["narrowed_by"]), method),
+                          **population_info},
         "presence": presence,
         "prior": prior,
         "design": {"columns": list(design.columns), "factors": factors, "covariates": covariates,

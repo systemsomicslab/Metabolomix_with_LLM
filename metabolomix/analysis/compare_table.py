@@ -99,6 +99,12 @@ def compare_meta(engine: dict, steps) -> dict:
         "p_adjust_method": engine.get("p_adjust_method"),
         "bh_population": bh.get("name"),
         "bh_population_n_by_contrast": bh.get("n_by_contrast"),
+        "q_interpretation": bh.get("q_interpretation"),
+        # 母集団の素性（r2 の 5）: 行列の特徴の数・狭めたもの・除外した特徴・狭めた母集団の特徴（全量）
+        "n_features_matrix": bh.get("n_features_matrix"),
+        "bh_population_narrowed_by": bh.get("narrowed_by"),
+        "excluded_feature_ids": bh.get("excluded_feature_ids"),
+        "bh_population_feature_ids": bh.get("feature_ids"),
         "n_not_judgeable_by_contrast": bh.get("n_not_judgeable_by_contrast"),
         "detection_available": presence.get("detection_available"),
         "min_detected_fraction": presence.get("min_detected_fraction"),

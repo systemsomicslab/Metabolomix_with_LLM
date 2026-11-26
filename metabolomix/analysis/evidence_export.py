@@ -173,10 +173,19 @@ def comparison_of(result, preprocess, exploratory=None):
     # spec §13: 書き出しのメタ行と同じ定義を manifest にも置く（受け手は未知の欄を許す）
     # 補正の方法は correction に出す（statistics の欄は v3 の見本のまま）
     shown = {k: v for k, v in statistics.items() if k != 'p_adjust_method'}
+    # 母集団の素性（r2 の 5）は statistics.bh_population に重ねない（v3 の見本の形のまま。読み方は q_interpretation）。
+    # 全特徴より狭めたときだけ comparison.bh_population_narrowing に数と ID を足す
+    bh = dict(shown.get('bh_population') or {})
+    narrowing = {k: bh.pop(k, None) for k in ('n_features_matrix', 'narrowed_by', 'excluded_feature_ids',
+                                               'feature_ids')}
+    if 'bh_population' in shown:
+        shown['bh_population'] = bh
     comparison.update(contrast_id=result.get('contrast_id'),statistics=clean(shown),
                       effect_size_definition=clean(result.get('effect_size_definition')),
                       mean_definition=export_contract.MEAN_DEFINITION,
                       matrix_id=result.get('matrix_id'),rule_hash=result.get('rule_hash'))
+    if narrowing.get('narrowed_by'):
+        comparison['bh_population_narrowing'] = clean(narrowing)
     # allow_confounded=true で完全交絡を越えた比較（as_two_group が来歴に足した印）。
     # 来歴そのもの（manifest の provenance.result.comparison）にも同じ形で載る。
     if ((result.get('provenance') or {}).get('comparison') or {}).get('unadjusted_confounded'):

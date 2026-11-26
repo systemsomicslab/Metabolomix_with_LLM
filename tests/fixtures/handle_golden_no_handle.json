@@ -1,13 +1,17 @@
 {
  "differential": {
   "bh_population": {
+   "excluded_feature_ids": [],
+   "feature_ids": null,
    "n_by_contrast": {
     "RA_vs_HC": 3
    },
+   "n_features_matrix": 3,
    "n_not_judgeable_by_contrast": {
     "RA_vs_HC": 0
    },
    "name": "matrix",
+   "narrowed_by": [],
    "p_adjust_method": "bh",
    "q_interpretation": "discovery_fdr"
   },
@@ -276,7 +280,9 @@
     "bh_population": {
      "n_features_total": 3,
      "n_in_matrix": 3,
-     "n_tested": 3
+     "n_tested": 3,
+     "narrowed_by": [],
+     "q_interpretation": "discovery_fdr"
     },
     "caveats": [
      "バッチが不明な生体試料があるため、群とバッチの交絡は評価できません（交絡なしとは言えません）。"

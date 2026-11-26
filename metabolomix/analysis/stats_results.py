@@ -551,11 +551,15 @@ _Q_INTERPRETATION = {"bh": "discovery_fdr", "bonferroni": "fwer", "holm": "fwer"
 
 def q_interpretation(bh: dict, method: str) -> str:
     """`q` の読み方を補正の方法から決める: `bh` は `discovery_fdr`、`bonferroni` / `holm` は `fwer`、`none` は
-    `unadjusted`（補正しない p）。母集団が `reported` なら方法によらず `reproduction_only`。記録のエンジンが書いた
+    `unadjusted`（補正しない p）。母集団がデータの全特徴より狭い（`narrowed_by` が空でない。前の記録は名前が
+    `reported`）なら方法によらず `reproduction_only`。記録のエンジンが書いた
     読み方（`bh` の値）は使わない——契約の書き出しは比較が `holm` でも BH の q を書く（`contract_bh_rows`）ので、
     読み方は q を作った方法から決める（メタ行が `q_interpretation = discovery_fdr` と FWER の値を並べて
     食い違わないようにする）。知らない方法だけエンジンの値（無ければ `discovery_fdr`）。"""
-    if bh.get("name") == "reported":
+    if "narrowed_by" in bh:          # r2 の 5: 実際に補正した集合が全特徴より狭いか（宣言の名前でなく）
+        if bh["narrowed_by"]:
+            return "reproduction_only"
+    elif bh.get("name") == "reported":   # 母集団の素性を持たない前の記録
         return "reproduction_only"
     if method in _Q_INTERPRETATION:
         return _Q_INTERPRETATION[method]
@@ -780,7 +784,13 @@ def as_two_group(record: dict, contrast_id: str | None = None, *,
             "verdict_rule": dict(engine["verdict_rule"]),
             "bh_population": {"name": bh["name"], "n": (bh.get("n_by_contrast") or {}).get(contrast_id),
                               "q_interpretation": q_interpretation(
-                                  bh, CONTRACT_Q_METHOD if contract_q else method)},
+                                  bh, CONTRACT_Q_METHOD if contract_q else method),
+                              # 母集団の素性（r2 の 5。前の記録には無い）
+                              "n_features_matrix": bh.get("n_features_matrix"),
+                              "narrowed_by": list(bh.get("narrowed_by") or []),
+                              "excluded_feature_ids": list(bh.get("excluded_feature_ids") or []),
+                              "feature_ids": (list(bh["feature_ids"]) if bh.get("feature_ids") is not None
+                                              else None)},
             "p_adjust_method": method,
             "subject_source": engine["subject_source"],
             "n_units_a": len(units_a),

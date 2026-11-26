@@ -1271,6 +1271,9 @@ def result_summaries(ds, results: list[dict]) -> list[dict]:
                 "n_features_total": len(ds.feature_ids),
                 "n_in_matrix": len(rows),
                 "n_tested": sum(1 for row in rows if _is_number(row.get("p"))),
+                # q の読み方と狭めたもの（r2 の 5。統計エンジンの結果だけ）
+                **{k: v for k, v in (((result.get("statistics") or {}).get("bh_population")) or {}).items()
+                   if k in ("q_interpretation", "narrowed_by")},
             },
             "caveats": list(result.get("caveats") or []),
         })

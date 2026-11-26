@@ -131,6 +131,15 @@ def _plsda_summary(base: dict, res: dict) -> dict:
         "warnings": res["warnings"]})), LIST_LIMIT, keys=("unit_ids",))
 
 
+#: 要約に載せる母集団の ID の一覧の上限（全量は記録の表 `rows` の前提の行と JSON）。
+BH_ID_LIMIT = 20
+
+
+def bh_population_summary(bh: dict) -> dict:
+    """戻り値の要約に載せる補正の母集団（r2 の 5。ID の一覧は先頭 `BH_ID_LIMIT` 件と `<key>_n_more`）。"""
+    return truncate_lists(dict(bh), BH_ID_LIMIT, keys=("excluded_feature_ids", "feature_ids"))
+
+
 def analysis_summary(entry: dict, q_threshold: float) -> dict:
     kind, res = entry["kind"], entry["result"]
     base = {"analysis_id": entry["analysis_id"], "kind": kind}
@@ -170,6 +179,8 @@ def analysis_summary(entry: dict, q_threshold: float) -> dict:
                                                                           if k not in base}}
         out["test"] = res["test"]
         out["p_adjust_method"] = res.get("p_adjust_method", "bh")
+        if res.get("bh_population") is not None:   # q の読み方と母集団（r2 の 5）
+            out["bh_population"] = bh_population_summary(res["bh_population"])
         factorial = factorial_summary(res, q_threshold)
         if factorial is not None:
             out["factorial"] = factorial

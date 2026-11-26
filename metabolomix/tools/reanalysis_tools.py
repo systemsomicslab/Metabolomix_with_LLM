@@ -214,7 +214,7 @@ def dataset_analysis_run(spec: dict, dataset_handle: str | None = None) -> str:
         return holder
     if isinstance(spec, dict) and spec.get("schema") == "analysis-spec.v2":
         return _analysis_run_v2(spec, holder)
-    from metabolomix.analysis.stats_run_summary import first_by_p
+    from metabolomix.analysis.stats_run_summary import bh_population_summary, first_by_p
 
     notes: list[str] = []
     try:
@@ -238,6 +238,10 @@ def dataset_analysis_run(spec: dict, dataset_handle: str | None = None) -> str:
             "n_features_in": analysis["matrix"]["n_features_in"],
             "n_features_out": analysis["matrix"]["n_features_out"],
             "bh_population_n": analysis["bh_population_n"],
+            # q の読み方（行列の全特徴より狭い母集団なら reproduction_only。q を出さない解析は null）と母集団
+            "q_interpretation": analysis.get("q_interpretation"),
+            "bh_population": (bh_population_summary(analysis["bh_population"])
+                              if analysis.get("bh_population") else None),
             "n_rows": len(rows),
             "n_tested": sum(1 for r in rows if r["status"] == "tested"),
             "n_meets_thresholds": sum(1 for r in rows if r["meets_thresholds"]),

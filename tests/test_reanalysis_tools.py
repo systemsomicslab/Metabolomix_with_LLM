@@ -1221,7 +1221,8 @@ def test_analysis_run_v1_unchanged_golden(data, tmp_path):
                          "comparison", "group_ref", "group_test", "analyses", "record", "note"]
     assert out["schema"] == "analysis-result.v1"
     assert list(out["analyses"][0]) == [
-        "analysis_id", "n_features_in", "n_features_out", "bh_population_n", "n_rows", "n_tested",
+        "analysis_id", "n_features_in", "n_features_out", "bh_population_n", "q_interpretation",
+        "bh_population", "n_rows", "n_tested",
         "n_meets_thresholds", "detection_available", "n_detection_driven", "n_constant_in_group",
         "rows", "truncated"]
     assert out["analyses"][0]["truncated"] is False
@@ -1709,3 +1710,18 @@ def test_homolog_check_auto_keeps_oxidized_species_in_their_own_series(tmp_path)
         {"auto": {"lipid_class": "PE;"}}, dataset_handle=handle))
     assert plain["members"].splitlines()[0].split("\t") == ["feature_id", "carbons", "double_bonds", "rt",
                                                              "status"]
+
+
+def test_analysis_run_v2_summary_carries_the_population_and_its_reading(tmp_path):
+    """r2 の 5: v2 の compare の要約に bh_population。input.exclude_features で狭めた q は reproduction_only。"""
+    _v2_state(tmp_path)
+    whole = json.loads(R.dataset_analysis_run(_v2_spec()))["analyses"][0]
+    assert whole["bh_population"]["q_interpretation"] == "discovery_fdr"
+    assert whole["bh_population"]["narrowed_by"] == [] and whole["bh_population"]["n_features_matrix"] == 10
+    narrowed = json.loads(R.dataset_analysis_run(_v2_spec(input={"exclude_features": ["f8", "f9"]})))
+    bh = narrowed["analyses"][0]["bh_population"]
+    assert bh["q_interpretation"] == "reproduction_only" and bh["narrowed_by"] == ["exclude_features"]
+    assert bh["excluded_feature_ids"] == ["f8", "f9"] and bh["n_features_matrix"] == 8
+    lines = table_path(narrowed, "cmp", "tsv").read_text(encoding="utf-8").splitlines()
+    premise = "\n".join(line for line in lines if line.startswith("#"))
+    assert "reproduction_only" in premise and "exclude_features" in premise

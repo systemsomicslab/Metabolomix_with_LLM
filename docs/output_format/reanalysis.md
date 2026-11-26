@@ -315,7 +315,9 @@ mergeable な組）に、較正の幅と RT 0.1 分で重なるスポットを�
 | `detection_driven` | 差が値の大小より検出の有無から来ているか。高い側の群（`direction`）の検出が群の試料数の半分未満か、低い側の群の検出が 0 なら true。`status` が `tested` で `direction` のある行だけ（ほかは null。一方の群の平均がちょうど 0 で変換も補完も無い行は向きが決まらず null）。判定（`meets_thresholds` など）は変えない |
 
 解析ごとに `matrix`（`n_features_in`（まとめた後、recipe の前）・`n_features_out`（recipe の後）・段ごとの報告 `steps`）、
-`bh_population_n`、`detection_available`（検出の例数を出せたか）・`n_detection_driven`・`n_constant_in_group`（要約のみ）、
+`bh_population_n`、`q_interpretation`（`correction=bh` のとき。行列の全特徴より狭い母集団〔注釈の無い特徴がある `annotated`・行列の
+一部だけの `reported`〕なら `reproduction_only`、ほかは `discovery_fdr`。`correction=none` は null）と `bh_population`（`{name, n,
+n_features_matrix, narrowed_by, feature_ids}`。ID は先頭 20 件、全量は結果の JSON）、`detection_available`（検出の例数を出せたか）・`n_detection_driven`・`n_constant_in_group`（要約のみ）、
 集約なら `aggregate`（和: `members`・`summed`・`dropped`、まとめがあれば `merged_from`、寄与 `contributions` と
 `n_samples_for_shares`。比: `numerator`・`denominator`・`dropped`）、OLS なら `covariate_excluded_samples`。
 
@@ -460,7 +462,8 @@ compare の全行は解析 ID の表（`dataset_compare` の全行の表と同�
 `<解析 ID>.clr` / `<解析 ID>.absolute`。戻り値は行を TSV で返し（列は `contrast_id feature_id status reason log2fc ci_low ci_high
 rules_out_up_fc rules_out_down_fc p q verdict`、composition は先頭に `table` 列）、**50 行を超える解析は p の小さい順の先頭 50 行だけ**を載せる（`truncated: true`・
 `rows_order: "p_ascending"`・`notes`。断らない）。compare の要約は `analysis_id`・`kind` の次に `ruled_out_change`（対比ごとの
-「この比較で否定できる変化の大きさ」の分布。`dataset.md` §11.2）。`rule_hash` は正規化した spec の hash、`matrix_id` は前処理の入力と設定の hash（同じなら同じ ID）。
+「この比較で否定できる変化の大きさ」の分布。`dataset.md` §11.2）、`p_adjust_method` の次に `bh_population`（q の読み方
+`q_interpretation` と母集団の素性。ID の一覧は先頭 20 件）。`rule_hash` は正規化した spec の hash、`matrix_id` は前処理の入力と設定の hash（同じなら同じ ID）。
 
 **`analysis-result.v2` の全量（記録の表 `result` の JSON）。** `{schema, spec（正規化後）, rule_hash, input_fingerprint, matrix_id,
 preprocess: {steps, warnings, subject_source}, primary, analyses: [{analysis_id, kind, result}]}`。`result` は kind ごとに次の
@@ -471,8 +474,10 @@ preprocess: {steps, warnings, subject_source}, primary, analyses: [{analysis_id,
   n_by_contrast, p_adjust_method, q_interpretation}, presence, prior, design, group_n, subject_source, confounding,
   warnings, rows, omnibus, factorial}`。`ruled_out_change` は対比ごとの `{n_tested, n_with_ci, n_without_ci, fc_quantiles,
   equivalence_fc, n_within_equivalence}`（`dataset.md` §11.2）。
-  - `q_interpretation`: `discovery_fdr`（`p_adjust=bh` で `matrix` / `annotated`）・`fwer`（`bonferroni` / `holm`）・
-    `unadjusted`（`none`）・`reproduction_only`（`reported`。報告した特徴だけの補正で、探索の FDR ではない）。
+  - `q_interpretation`: 実際に補正した集合で決まる。母集団がデータの全特徴（前処理の足切りの後の行列）より狭ければ（`input.exclude_features`・
+    注釈の無い特徴がある `annotated`・行列の一部だけの `reported`）方法によらず `reproduction_only`（探索の FDR ではない）。
+    狭めていなければ `discovery_fdr`（`p_adjust=bh`）・`fwer`（`bonferroni` / `holm`）・`unadjusted`（`none`）。`bh_population` は
+    ほかに `n_features_matrix`・`narrowed_by`・`excluded_feature_ids`・`feature_ids`（`dataset.md` §11.2）。
   - `omnibus`: cell が 3 つ以上のときの全 cell の F 検定の行 `{feature_id, f, f_p, f_q, df1, df2}`（無ければ null）。`df2` は
     `df_prior + df_residual` で、事前分布の自由度が ∞ なら `"inf"`（F の参照分布は χ²(df1)/df1 の極限）、F を計算していない
     行では null。
@@ -1082,7 +1087,8 @@ v3 との差分（v4）:
 | `comparison.polarity` | データセットの極性（`positive` / `negative`）。ハンドルなら `load_dataset` の `polarity`、対話のセッションなら同じ規則で決める。決まらなければ `null` |
 | `comparison.preprocess` | `value` に当たった前処理の設定（結果が読んだ行列の前処理の設定） |
 | `comparison.method` | 実際に使った検定名（`moderated_t` / `welch` / `student` / `mannwhitney`） |
-| `comparison.statistics` | `{test, ci_level, verdict_rule: {q_threshold, equivalence_fc, equivalence_log2}, bh_population: {name, n, q_interpretation}, subject_source, n_units_a, n_units_b}`。`n` は選んだ対比の BH の母集団の大きさ（比較の補正の母集団と同じ）。`q_interpretation` は `features.tsv` の `q_value`（BH）の読み方（`discovery_fdr`、母集団が `reported` なら `reproduction_only`。`dataset.md` の書き出しのメタ行と同じ） |
+| `comparison.statistics` | `{test, ci_level, verdict_rule: {q_threshold, equivalence_fc, equivalence_log2}, bh_population: {name, n, q_interpretation}, subject_source, n_units_a, n_units_b}`。`n` は選んだ対比の BH の母集団の大きさ（比較の補正の母集団と同じ）。`q_interpretation` は `features.tsv` の `q_value`（BH）の読み方（`discovery_fdr`、母集団がデータの全特徴より狭ければ `reproduction_only`。`dataset.md` の書き出しのメタ行と同じ） |
+| `comparison.bh_population_narrowing` | 母集団を全特徴より狭めた比較だけ: `{n_features_matrix, narrowed_by, excluded_feature_ids, feature_ids}`（`dataset.md` §11.2。`statistics` の形は v3 の見本のまま） |
 | `comparison.effect_size_definition` / `mean_definition` | 効果量の定義（`{name, description}`）と、`mean_a` / `mean_b` が「個体ごとの前処理後の線形値の算術平均」であること |
 | `comparison.matrix_id` / `rule_hash` / `contrast_id` | どの行列・どの規則・どの対比を書いたか（`contrast_id` は 2 群の結果なら 1 つの対比の ID） |
 | `comparison.correction` | `features.tsv` の `q_value` を作った多重比較の補正で、いつも `BH`（`significant` もその q で読む） |

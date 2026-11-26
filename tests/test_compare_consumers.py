@@ -266,7 +266,10 @@ def test_evidence_v3_from_compare_counts_match_samples_tsv(ds, tmp_path):
     assert comparison["n_b"] == sum(1 for r in samples if r["group"] == "b") == 8
     two = stats_results.as_two_group(record)
     shown = {k: v for k, v in two["statistics"].items() if k != "p_adjust_method"}   # 補正は correction に出す
+    # 母集団の素性（r2 の 5）は statistics に重ねない（v3 の見本の形）。狭めていないので bh_population_narrowing も無い
+    shown["bh_population"] = {k: shown["bh_population"][k] for k in ("name", "n", "q_interpretation")}
     assert comparison["statistics"] == json.loads(json.dumps(shown))
+    assert "bh_population_narrowing" not in comparison
     assert comparison["correction"] == "BH"
     assert comparison["statistics"]["n_units_a"] == 4 and comparison["statistics"]["subject_source"] == "subject_id"
     assert comparison["group_a"] == "C" and comparison["group_b"] == "T"
@@ -1003,3 +1006,27 @@ def test_volcano_caption_reads_test_vs_reference(ds):
     assert body[0].startswith("Volcano: T (n=8) vs C (n=8)")
     payload = json.loads(plot_tools.dataset_plot(kind="volcano", output="payload"))
     assert payload["title"] == "Volcano (T vs C)"
+
+
+def test_narrowed_population_reads_as_reproduction_everywhere(ds, tmp_path):
+    """r2 の 5: 除外で全特徴より狭めた比較の q は、要約・記録の表・書き出し・根拠バンドルのどれでも
+    reproduction_only と読み、母集団（数と除外した ID）を持ち歩く。"""
+    apply_exclusions(ds, samples=[], features=["f9"], mode="add", reason="claim subset")
+    out = _compare(reference_group="C", test_group="T")
+    bh = out["bh_population"]
+    assert bh["q_interpretation"] == "reproduction_only" and bh["narrowed_by"] == ["exclude_features"]
+    assert bh["excluded_feature_ids"] == ["f9"] and bh["n_features_matrix"] == 9
+    assert any(w["code"] == "bh_population_narrowed" for w in out["warnings"])
+    record = ds.results[out["result_id"]]
+    path = tmp_path / "narrowed.tsv"
+    export_dataset_result(ds, record, path)
+    values, _ = _export_cells(path)
+    assert values["q_interpretation"] == "reproduction_only"
+    assert values["bh_population_narrowed_by"] == "exclude_features"
+    assert values["excluded_feature_ids"] == "f9" and values["n_features_matrix"] == "9"
+    evidence_export.export_dataset_evidence(ds, record, tmp_path / "b")
+    manifest = json.loads((tmp_path / "b" / "manifest.json").read_text(encoding="utf-8"))
+    comparison = manifest["comparison"]
+    assert comparison["statistics"]["bh_population"]["q_interpretation"] == "reproduction_only"
+    assert comparison["bh_population_narrowing"]["narrowed_by"] == ["exclude_features"]
+    assert comparison["bh_population_narrowing"]["excluded_feature_ids"] == ["f9"]

@@ -228,6 +228,9 @@ class PreparedMatrix:
     #: 残した特徴の注釈の組成式（`StudyData.feature_formulas` の写し）。脂質アッセイの組成が、名前で読めない研究室 MSP
     #: の脂質をクラスと組成式から脂質クラスへ救うのに読む。外から作った行列は空。
     feature_formulas: dict = field(default_factory=dict)
+    #: 入力の除外で前処理の前に落とした特徴 ID（`StudyData.excluded_features` の写し）。比較はこれがあれば補正の
+    #: 母集団をデータの全特徴より狭いと読み、q を再現の確かめ（`reproduction_only`）にする（r2 の 5）。
+    excluded_features: tuple = ()
 
 
 def _positive(x: np.ndarray) -> np.ndarray:
@@ -1349,7 +1352,8 @@ def _finish(study: StudyData, up: _Upstream, cfg: dict) -> PreparedMatrix:
         sample_values=np.array(values[bio], copy=True),
         sample_ids=[samples[k].sample_id for k in bio],
         sample_detected=None if detected is None else np.array(detected[bio], copy=True),
-        sample_raw_values=np.array(raw[bio], copy=True))
+        sample_raw_values=np.array(raw[bio], copy=True),
+        excluded_features=tuple(getattr(study, "excluded_features", ()) or ()))
 
 
 def impute_for_pca(log2: np.ndarray, *, method: str = "half_min",

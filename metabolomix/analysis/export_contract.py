@@ -157,7 +157,9 @@ def stats_meta_lines(result: dict) -> list[str]:
     contract_q=True)`。比較が別の補正なら同じ母集団で p から計算し直す）、それを `q_value_method = bh` と
     `q_value_source`（`comparison` / `recomputed_from_p_value`）の行に書く（計算し直したときは `q_value_note` も）。
     `bh_population` / `bh_n` はその BH の母集団（比較の補正の母集団と同じ）、`q_interpretation` は `q_value` の
-    読み方（`discovery_fdr`、母集団が `reported` なら `reproduction_only`）。`significant_rule` は 15 列目
+    読み方（`discovery_fdr`。母集団がデータの全特徴より狭ければ `reproduction_only`）。母集団を狭めたときだけ
+    `bh_population_narrowed_by`（`exclude_features` / `annotated` / `reported`）・`n_features_matrix`・
+    `excluded_feature_ids`・`bh_population_feature_ids`（`;` 区切り）の行を足す。`significant_rule` は 15 列目
     `significant` の規則（R16。`row_significant`。`verdict` は `q_value` の q で読んだ判定）。
     交互作用（`contrast_kind == "interaction"`）は `mean_definition` を「定義しない（空欄）」にし、末尾に
     `contrast_kind` / `interaction_factors` / `interaction_levels` / `interaction_definition` の 2 行を足す
@@ -183,6 +185,14 @@ def stats_meta_lines(result: dict) -> list[str]:
         f"# significant_rule = {SIGNIFICANT_RULE}",
         q_value_line(result),
     ]
+    if bh.get("narrowed_by"):
+        # r2 の 5: 母集団を全特徴より狭めたときだけ、その素性（数と ID）。契約の列は変えない
+        population = bh.get("feature_ids")
+        lines.append(
+            f"# bh_population_narrowed_by = {';'.join(bh['narrowed_by'])}"
+            f"\tn_features_matrix = {bh.get('n_features_matrix')}"
+            f"\texcluded_feature_ids = {';'.join(bh.get('excluded_feature_ids') or [])}"
+            f"\tbh_population_feature_ids = {';'.join(population) if population is not None else ''}")
     if interaction:
         info = result["interaction"]
         a, b = info["factors"]

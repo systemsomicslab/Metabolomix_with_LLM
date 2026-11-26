@@ -546,6 +546,13 @@ def test_bh_population_annotated():
     assert [ann[f]["q"] for f in ("1", "3", "5")] == pytest.approx(expected)
     assert ann["1"]["p"] == whole["1"]["p"]                       # p は同じ。q だけが母集団で変わる
     assert expected != pytest.approx([whole[f]["q"] for f in ("1", "3", "5")])
+    # r2 の 5: 行列の全 5 特徴より狭い母集団の q は再現の確かめ。母集団の ID を持ち歩く
+    assert result["analyses"][0]["q_interpretation"] == "discovery_fdr"
+    assert result["analyses"][0]["bh_population"]["narrowed_by"] == []
+    assert result["analyses"][1]["q_interpretation"] == "reproduction_only"
+    assert result["analyses"][1]["bh_population"] == {
+        "name": "annotated", "n": 3, "n_features_matrix": 5, "narrowed_by": ["annotated"],
+        "feature_ids": ["1", "3", "5"]}
 
 
 def test_bh_population_annotated_counts_a_merged_group_by_either_member():

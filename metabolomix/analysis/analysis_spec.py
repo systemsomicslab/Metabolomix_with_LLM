@@ -1125,12 +1125,22 @@ def _run_analysis(analysis: dict, data: dict, normalized: dict, ds, reported: li
         # 一方の群の値（読んだ値か補完の段の直後の値）がすべて同じ: 埋め値の印（判定は変えない）
         row["constant_in_group"] = row.pop("constant_in_group")
         rows.append(row)
+    # 補正の母集団の素性（r2 の 5）: 行列の全特徴より狭い母集団（annotated / reported で狭めた）の q は再現の確かめ
+    corrected = analysis["correction"] == "bh"
+    in_population = set(population)
+    inside = [f for f in matrix["feature_ids"] if f in in_population]
+    narrowed = analysis["bh_population"] != "matrix" and len(inside) < len(matrix["feature_ids"])
     out = {
         "analysis_id": analysis["analysis_id"],
         "matrix": {"n_features_in": matrix["n_features_in"],
                    "n_features_out": matrix["n_features_out"], "steps": matrix["steps"]},
         "test": analysis["test"],
-        "bh_population_n": bh_n if analysis["correction"] == "bh" else None,
+        "bh_population_n": bh_n if corrected else None,
+        "bh_population": ({"name": analysis["bh_population"], "n": bh_n,
+                           "n_features_matrix": len(matrix["feature_ids"]),
+                           "narrowed_by": [analysis["bh_population"]] if narrowed else [],
+                           "feature_ids": inside if narrowed else None} if corrected else None),
+        "q_interpretation": (None if not corrected else "reproduction_only" if narrowed else "discovery_fdr"),
         "thresholds": analysis["thresholds"],
         "rows": rows,
     }

@@ -82,6 +82,9 @@ class StudyData:
     #: 内部標準の特徴 ID → 見分けた根拠（`internal_standards_of`）。前処理は正規化の係数から外し、比較は群で
     #: 動かないかを確かめる。外から作った行列は空。
     internal_standards: dict[str, str] = field(default_factory=dict)
+    #: 入力の除外（`exclude_features`。`dataset_exclude` の除外も同じ口）で落とした特徴 ID（並びは入力の順）。
+    #: 補正の母集団がデータの全特徴より狭いかを比較が読む（r2 の 5）。外から作った行列は空。
+    excluded_features: tuple = ()
 
 
 #: 統合したデータセットの試料の表（`samples`）がどの極性の測定か（`quant.merge` は陽イオンの側を土台にする）。
@@ -512,6 +515,7 @@ def from_dataset(ds, *, exclude_samples=(), exclude_features=(),
         feature_formulas = {f: v for f, v in feature_formulas.items() if f not in drop}
         annotated = frozenset(f for f in annotated if f not in drop)
         feature_polarity = {f: p for f, p in feature_polarity.items() if f not in drop}
+    excluded = tuple(f for f in dict.fromkeys(exclude_features or ()))
     kept_ids = set(feature_ids)
     standards = {f: why for f, why in internal_standards_of(ds).items() if f in kept_ids}
     # 残った特徴の極性の測定だけ（陽イオンは試料の表そのもの）
@@ -523,7 +527,8 @@ def from_dataset(ds, *, exclude_samples=(), exclude_features=(),
                      feature_classes=classes, annotated_features=annotated,
                      feature_names=feature_names, feature_formulas=feature_formulas,
                      batch_candidates=batch_candidates, feature_polarity=feature_polarity,
-                     polarity_runs=polarity_runs, internal_standards=standards)
+                     polarity_runs=polarity_runs, internal_standards=standards,
+                     excluded_features=excluded)
 
 
 def merge_feature_columns(study: StudyData, groups: list[list[str]], *, how: str = "max") -> StudyData:

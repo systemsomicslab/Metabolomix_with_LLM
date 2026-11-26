@@ -437,7 +437,8 @@ n_within_equivalence}`（`n_within_equivalence` は否定できる大きさが�
 戻り値（要約。全行は `result_id` でセッションに保持し、直近の結果＝図・書き出しの既定になる）:
 `{status, ruled_out_change, confounding, internal_standards, result_id, matrix_id, matrix_source, rule_hash, test, p_adjust_method,
 effect_size_definition: {name}, ci_level, verdict_rule: {q_threshold, equivalence_fc, equivalence_log2}, bh_population: {name,
-n_by_contrast, q_interpretation, p_adjust_method}, subject_source, group_n, prior, contrasts, normalization_sensitivity, omnibus,
+n_by_contrast, n_not_judgeable_by_contrast, q_interpretation, p_adjust_method, n_features_matrix, narrowed_by, excluded_feature_ids,
+feature_ids}, subject_source, group_n, prior, contrasts, normalization_sensitivity, omnibus,
 factorial, warnings, top, f_top?,
 output?, record, next, notes?}`。
 
@@ -498,8 +499,16 @@ output?, record, next, notes?}`。
   rt_overlap_min, n_groups, n_touched, members, sums, n_not_shown?}`（`members` は触れる組のうち 20 組まで）。全組は記録の表
   `signal_groups` / `signal_group_sums`（組が無ければ書かない）。組を作れない・和で比べ直せないときは `notes` に書き、比較は返す。
   割れたスポットはこの比較ではまとめない（まとめた行列で比べるなら `dataset_analysis_run` の `features.merge_split`）。
-- `bh_population.q_interpretation`: `discovery_fdr`（`p_adjust=bh` で `matrix` / `annotated`）・`fwer`（`bonferroni` / `holm`）・
-  `unadjusted`（`none`）・`reproduction_only`（`reported`）。`p_adjust_method` は補正の方法（記録にも残る）。
+- `bh_population.q_interpretation`: **q の読み方は、宣言の名前でなく実際に補正した集合で決まる。** 補正の母集団がデータの全特徴
+  （前処理の足切りの後に行列に残った特徴。量を判定できない特徴は検出の絞り込みとして数えない）より狭ければ、方法によらず
+  `reproduction_only`（狭めた集合の中での再現の確かめで、探索の FDR ではない）。狭めるのは、入力の除外（`dataset_exclude` の特徴・
+  spec の `input.exclude_features`。数によらず 1 つでも）、`annotated` で注釈の無い特徴がある、`reported` が行列の一部だけ。
+  狭めていなければ `discovery_fdr`（`p_adjust=bh`）・`fwer`（`bonferroni` / `holm`）・`unadjusted`（`none`）。`reported` /
+  `annotated` でも行列の全特徴を覆えば狭めていない。全特徴での q が要るなら、除外を外し `bh_population="matrix"` で比べ直す。
+  母集団の素性: `n_features_matrix`（行列の特徴の数）・`narrowed_by`（`exclude_features` / `annotated` / `reported`。狭めていなければ
+  `[]`）・`excluded_feature_ids`・`feature_ids`（`annotated` / `reported` で狭めたときの母集団。ほかは null）。戻り値の ID の一覧は
+  先頭 20 件と `<key>_n_more`（全量は記録の表 `rows` の前提の行と記録の JSON）。狭めたときは警告 `bh_population_narrowed`。
+  `p_adjust_method` は補正の方法（記録にも残る）。
 - `effect_size`（`log2_mean_difference` 既定 / `arithmetic_mean_ratio`）の定義は `effect_size_definition`（`name` と、全量の記録の
   `description`）。`log2fc` は**正なら test が高い**（`mannwhitney` では Hodges–Lehmann の推定）。`mean_*` は個体ごとの前処理後の
   線形値の算術平均。行の `se` は log2fc の標準誤差（moderated t・Welch・Student、算術平均の比はデルタ法。順位の検定では空）。
@@ -608,7 +617,8 @@ n_quantity_not_judgeable = … quantity_not_judgeable_rule = …`（検出状態
 | メタ行 | 意味 |
 |---|---|
 | `# test = … effect_size_definition = … ci_level = …` | 実際の検定名（`moderated_t` など）・効果量の定義の名前・CI の水準 |
-| `# verdict_q_threshold = … equivalence_fc = … bh_population = … bh_n = … q_interpretation = … p_adjust_method = …` | 判定の規則と BH の母集団（比較の補正の母集団と同じ。`bh_n` は選んだ対比の大きさ）。`p_adjust_method` は**比較の**補正（`bh` / `bonferroni` / `holm` / `none`。比較の記録に無ければ `bh`）で、`q_value` 列の方法ではない。`q_interpretation` は `q_value` の読み方: `discovery_fdr`（BH・`matrix` / `annotated`）/ `reproduction_only`（母集団が `reported`） |
+| `# verdict_q_threshold = … equivalence_fc = … bh_population = … bh_n = … q_interpretation = … p_adjust_method = …` | 判定の規則と BH の母集団（比較の補正の母集団と同じ。`bh_n` は選んだ対比の大きさ）。`p_adjust_method` は**比較の**補正（`bh` / `bonferroni` / `holm` / `none`。比較の記録に無ければ `bh`）で、`q_value` 列の方法ではない。`q_interpretation` は `q_value` の読み方: `discovery_fdr`（BH で、母集団がデータの全特徴）/ `reproduction_only`（母集団が全特徴より狭い。§11.2） |
+| `# bh_population_narrowed_by = … n_features_matrix = … excluded_feature_ids = … bh_population_feature_ids = …` | 母集団を全特徴より狭めた比較だけ（統計エンジンの結果）。狭めたもの（`exclude_features` / `annotated` / `reported`。`;` 区切り）・行列の特徴の数・除外した特徴・狭めた母集団の特徴（`annotated` / `reported` のとき。`;` 区切り） |
 | `# q_value_method = bh  q_value_source = …  q_value_note = …` | `q_value` 列はいつも Benjamini–Hochberg の q（FDR）。`q_value_source` は `comparison`（比較が BH で、その q）か `recomputed_from_p_value`（比較が `bonferroni` / `holm` / `none` で、同じ母集団〔`bh_population` / `bh_n`〕の p から計算し直した）。計算し直したときだけ `q_value_note`（比較の方法と、`significant` もこの q で読み直したこと。ASCII） |
 | `# unit = … n_units_a = … n_units_b = …` | 比較の単位。`subject`（全試料が被験者 ID を持ち技術反復を 1 個体にまとめた）・`injection`（被験者 ID が無い・まとめを切った）・`mixed`（混在）。`n_units_*` は比較に入った単位の数（`n_a` / `n_b` は注入の数のまま） |
 | `# mean_definition = …` | `mean_a` / `mean_b` は個体ごとの前処理後の線形値の算術平均 |
@@ -958,7 +968,7 @@ ci_high verdict_total clr_log2fc verdict_clr` の TSV（`changed` と `unchanged
 | 工程（`step`） | 表 | 行 | 列・前提の行 |
 |---|---|---|---|
 | `preprocess` | `features` | 読み込んだ全特徴 | `feature_id name id_evidence kept dropped_by n_units n_values n_detected n_gap_filled n_missing`。`dropped_by` は落とした段（`excluded`＝除外の指定、ほかは足切りの名前 `blank_ratio` / `detection` / `qc_rsd` / `d_ratio`、`other`）。数は残した特徴の個体（反復をまとめた単位）ごとで、`n_values` が値のある個体、`n_detected` が検出された個体、`n_gap_filled` が値はあるが検出されていない個体（gap-fill の埋め値）、`n_missing` が欠測。前提に `matrix_id`・`n_units`・`n_qc`・`detection_available`・`normalization` |
-| `compare`・`overview`・`analysis_run`（v2 の compare） | `rows`（`analysis_run` は解析 ID） | 全特徴 × 全対比 | `contrast_id feature_id name ontology inchikey id_evidence annotation_source msms_assigned msi_level reference test status reason effect_kind n_reference n_test n_units_reference n_units_test detected_reference detected_test gap_filled_reference gap_filled_test quantity_judgeable constant_in_group confounded mean_reference mean_test log2fc se ci_low ci_high ci_unavailable_reason rules_out_up_fc rules_out_down_fc statistic df p in_bh_population q presence_p presence_q presence_verdict verdict verdict_reason`。`n_*` は値のある個体、`n_units_*` は群の個体、`detected_*` は検出された個体、`gap_filled_*` は値はあるが検出されていない個体の数（検出状態が無ければ空欄）。`in_bh_population` はその行の p が補正の母集団に入ったか（入った行だけが q を持つ）。前提に `test`・`effect_size`・`ci_level`・`p_adjust_method`・`bh_population`（名前）・`bh_population_n_by_contrast`（対比ごとの母集団の数）・`n_not_judgeable_by_contrast`・`detection_available`・`min_detected_fraction`・`verdict_rule`・`subject_source`・`normalization`（正規化の段: `status`・`method`・`requested`・`reference`・係数の特徴）・`drift` |
+| `compare`・`overview`・`analysis_run`（v2 の compare） | `rows`（`analysis_run` は解析 ID） | 全特徴 × 全対比 | `contrast_id feature_id name ontology inchikey id_evidence annotation_source msms_assigned msi_level reference test status reason effect_kind n_reference n_test n_units_reference n_units_test detected_reference detected_test gap_filled_reference gap_filled_test quantity_judgeable constant_in_group confounded mean_reference mean_test log2fc se ci_low ci_high ci_unavailable_reason rules_out_up_fc rules_out_down_fc statistic df p in_bh_population q presence_p presence_q presence_verdict verdict verdict_reason`（前提の行に `q_interpretation`・`n_features_matrix`・`bh_population_narrowed_by`・`excluded_feature_ids`・`bh_population_feature_ids`＝母集団の全量）。`n_*` は値のある個体、`n_units_*` は群の個体、`detected_*` は検出された個体、`gap_filled_*` は値はあるが検出されていない個体の数（検出状態が無ければ空欄）。`in_bh_population` はその行の p が補正の母集団に入ったか（入った行だけが q を持つ）。前提に `test`・`effect_size`・`ci_level`・`p_adjust_method`・`bh_population`（名前）・`bh_population_n_by_contrast`（対比ごとの母集団の数）・`n_not_judgeable_by_contrast`・`detection_available`・`min_detected_fraction`・`verdict_rule`・`subject_source`・`normalization`（正規化の段: `status`・`method`・`requested`・`reference`・係数の特徴）・`drift` |
 | `compare`・`overview` | `sensitivity` | 全特徴 × 全対比 | `contrast_id feature_id name id_evidence kind call_<方法>… log2fc_<方法>… q_<方法>…`（方法は前提の `methods`。先頭が使った正規化）。`kind` は判定の入れ替わり（`reversed` / `lost` / `gained`、無ければ空欄）。前提に `used`・`methods`・`not_computed` |
 | `compare` | `signal_groups` / `signal_group_sums`（同じ信号の組があるときだけ） | 全組の中のスポット / 全組 × 全対比 | `signal_group rank feature_id same_signal mz rt name id_evidence signal_share n_detected kinds` / `signal_group contrast_id n_members dominant_feature_id log2fc_sum q_sum verdict_sum log2fc_dominant q_dominant verdict_dominant`（`mztab` トピック 13.8）。前提に `schema`・`rt_overlap_min` |
 | 同上（F があるとき） | `ftests`（`analysis_run` は `<解析 ID>.ftests`） | omnibus と要因の効果 × 特徴 | `kind effect feature_id name id_evidence f df1 df2 f_p f_q`。`kind` は `omnibus` / `factorial`。`df2` が `inf` なのは事前分布の自由度が ∞ のとき（χ²(df1)/df1 の極限）、空欄は F を計算していない行 |

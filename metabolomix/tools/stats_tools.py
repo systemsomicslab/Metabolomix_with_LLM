@@ -23,7 +23,7 @@ from metabolomix.analysis.stats import pca as stats_pca
 from metabolomix.analysis.stats import spec_v2
 from metabolomix.analysis.stats.compare import P_ADJUST_METHODS
 from metabolomix.analysis.stats.data import from_dataset, sample_table
-from metabolomix.analysis.stats_run_summary import factorial_summary
+from metabolomix.analysis.stats_run_summary import bh_population_summary, factorial_summary
 from metabolomix.core import mcp_core
 from metabolomix.core.atomic_io import DomainError
 from metabolomix.core.mcp_core import mcp
@@ -799,7 +799,10 @@ def dataset_compare(
         スポット・同じ組成式の異性体・割れの組）を `signal_groups` に添える: 組の中のスポット（信号の大きい順。先頭が支配的な
         スポット）と、組の和で比べ直した log2fc・q・判定（足した後の全特徴の BH）を支配的なスポットの値と並べる。全組は記録の表
         `signal_groups` / `signal_group_sums`。
-    bh_population: 補正の母集団 "matrix"（既定）/ "annotated" / "reported"（reported_feature_ids の特徴だけ。ID が無ければ
+    bh_population: 補正の母集団 "matrix"（既定）/ "annotated" / "reported"（q の読み方 bh_population.q_interpretation は宣言の
+        名前でなく実際に補正した集合で決まる: データの全特徴より狭ければ＝dataset_exclude の特徴の除外・注釈の無い特徴がある
+        annotated・行列の一部だけの reported なら reproduction_only。母集団の数と ID も bh_population に）。
+        reported は reported_feature_ids の特徴だけ（ID が無ければ
         DATASET_BAD_REQUEST。reported 以外で渡した ID は使わず notes に書く）。
     p_adjust: 多重比較の補正 "bh"（既定。FDR）/ "bonferroni" / "holm"（FWER）/ "none"。q 列はこの方法の値で、戻り値と記録に
         p_adjust_method として残る。dataset_export_differential・dataset_export_evidence_bundle の q_value は方法によらず BH の q。
@@ -913,7 +916,7 @@ def dataset_compare(
         "effect_size_definition": {"name": engine["effect_size_definition"]["name"]},
         "ci_level": engine["ci_level"],
         "verdict_rule": engine["verdict_rule"],
-        "bh_population": engine["bh_population"],
+        "bh_population": bh_population_summary(engine["bh_population"]),
         "subject_source": engine["subject_source"],
         "group_n": engine["group_n"],
         "prior": engine["prior"],

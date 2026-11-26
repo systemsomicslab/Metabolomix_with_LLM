@@ -234,7 +234,8 @@ def test_as_two_group_single_contrast_matches_rows():
     assert view["statistics"] == {
         "test": "moderated_t", "ci_level": 0.95, "verdict_rule": engine["verdict_rule"],
         "bh_population": {"name": "matrix", "n": engine["bh_population"]["n_by_contrast"]["T_vs_C"],
-                          "q_interpretation": "discovery_fdr"},
+                          "q_interpretation": "discovery_fdr", "n_features_matrix": 10, "narrowed_by": [],
+                          "excluded_feature_ids": [], "feature_ids": None},
         "subject_source": "subject_id", "n_units_a": 4, "n_units_b": 4,
         "p_adjust_method": "bh"}                                       # 記録に宣言が無ければ BH
     assert view["contrast_kind"] == "simple" and "interaction" not in view
