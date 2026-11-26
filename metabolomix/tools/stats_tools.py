@@ -16,7 +16,8 @@ import re
 
 from mcp.types import ToolAnnotations
 
-from metabolomix.analysis import compare_table, record_tables, stats_records, stats_results
+from metabolomix.analysis import (compare_table, normalization_summary, record_tables, stats_records,
+                                  stats_results)
 from metabolomix.analysis.stats import preprocess as stats_preprocess
 from metabolomix.analysis.stats import pca as stats_pca
 from metabolomix.analysis.stats import spec_v2
@@ -129,7 +130,10 @@ def dataset_preprocess(
     1 件追記する（書けないときは record.written=false。前処理は成功）。陽陰を統合したデータセット（dataset_merge_polarities）は、
     ドリフト補正をその極性の注入順・バッチで、正規化の係数をその極性の特徴だけから、極性ごとに当てる。段の `by_polarity` に極性
     ごとの記録（ドリフトの段は一部の極性だけ補正すれば status=partial）、陽陰で注入順・バッチが違えば warnings の
-    `polarity_runs_differ`。戻り値・段・注意の意味は `docs_read(topic="dataset")` の 10.2。
+    `polarity_runs_differ`。
+    正規化の係数は内部標準（名前の同位体の標識・MS-DIAL の内部標準の割り当て・定量の換算の記録で見分ける）を除いた特徴から
+    求め（段の `internal_standards_excluded`。内部標準は行列に残る）、normalization_features で挙げればそれで割る。
+    戻り値・段・注意の意味は `docs_read(topic="dataset")` の 10.2。
 
     drift_mode: QC の LOESS ドリフト補正。"auto"（既定。条件が揃えば行う）/ "on" / "off"。auto は条件が揃っても、換算済みのとき・
         注入順が MS-DIAL の既定（ファイルの順）かもしれないときは補正せずに計算し、warnings の `drift_not_applied_by_default` に理由と
@@ -656,13 +660,15 @@ def _matrix_not_found(matrix_id) -> str:
         "dataset_preprocess を実行し直して、その matrix_id を渡してください。")
 
 
-def _write_compare_record(holder, ds, entry, record, spec, summary, matrix_source: str) -> dict:
-    """比較の記録と全行の表（`rows` / `ftests`）を書く（親は行列の前処理の記録）。書けないときは
-    `{"written": False, "reason"}`。"""
+def _write_compare_record(holder, ds, entry, record, spec, summary, matrix_source: str,
+                          extra_tables=()) -> dict:
+    """比較の記録と全行の表（`rows` / `ftests` と、正規化の感度の `sensitivity`）を書く（親は行列の前処理の記録）。
+    書けないときは `{"written": False, "reason"}`。"""
     try:
         reports_dir = mcp_core._resolve_report_dir(holder)
         parents = [entry["record_id"]] if entry.get("record_id") else []
-        tables = compare_table.record_tables(ds, record["engine"], steps=entry["prepared"].steps)
+        tables = [*compare_table.record_tables(ds, record["engine"], steps=entry["prepared"].steps),
+                  *extra_tables]
         written = stats_records.write_stats_record(
             reports_dir, "compare",
             inputs={"dataset_hash": entry["dataset_hash"], "matrix_id": record["matrix_id"],
@@ -719,8 +725,11 @@ def dataset_compare(
     `reports/stats/` に記録を 1 件追記し、その隣に全特徴 × 全対比の全列の表 `rows`（統計量・df・CI・SE・群ごとの n・検出と
     埋め値の個体の数・補正の母集団に入ったか・同定の列。前提の行に正規化と補正の母集団）と、F 検定があれば `ftests` を書く
     （`read_report(analysis_id=record.record_id, table="rows")` で読み戻す。書けないときは record.written=false。比較は成功）。
-    戻り値の先頭は `confounding`（群とバッチの交絡。対比ごとの `by_contrast`）。戻り値と needs_input の選択肢は
-    `docs_read(topic="dataset")` の 11.2。
+    戻り値の先頭は `confounding`（群とバッチの交絡。対比ごとの `by_contrast`）、次が `internal_standards`（内部標準を見分けた数・
+    正規化の係数から除いた数・群で動いた行。動けば warning）。`normalization_sensitivity` は同じ前処理で正規化だけ替えた
+    （なし・tic・pqn のうち使わなかった方法）同じ対比の、changed の向きの件数と判定が入れ替わる特徴（全行は記録の表
+    `sensitivity`）。向きの多数派が入れ替わるか向きが逆になる特徴があれば warnings の `normalization_sensitive`。
+    戻り値と needs_input の選択肢は `docs_read(topic="dataset")` の 11.2。
 
     covariates: 試料の表の列名。値がすべて数値なら numeric、さもなくば categorical。
     block: "subject_id" だけ（個体の固定効果。同じ個体が複数の群・cell に出る対応のある計画で個体差を除く）。既定のまとめた行列
@@ -831,12 +840,15 @@ def dataset_compare(
     engine = record["engine"]
     conf = engine["confounding"]
     q_thr = engine["verdict_rule"]["q_threshold"]
+    # 正規化の確かめ（r2 の 3）: 内部標準が群で動くか、ほかの正規化で同じ対比がどう変わるか
+    checked = normalization_summary.evaluate(ds, study, spec, prepared, engine["rows"])
     summary = {
-        # 交絡は先頭に置く（既定では止めないので、読み落とさせない）
+        # 交絡と内部標準は先頭に置く（既定では止めないので、読み落とさせない）
         "confounding": {"batch_status": conf.get("batch_status"),
                         "batch_table": conf.get("batch_table"),
                         "by_contrast": conf.get("by_contrast"),
                         "warnings": conf.get("warnings")},
+        "internal_standards": checked["internal_standards"],
         "result_id": record["result_id"],
         "matrix_id": record["matrix_id"],
         "matrix_source": matrix_source,
@@ -851,13 +863,15 @@ def dataset_compare(
         "group_n": engine["group_n"],
         "prior": engine["prior"],
         "contrasts": _contrast_summaries(engine, spec, record["log2fc_threshold"]),
+        "normalization_sensitivity": checked["sensitivity"],
         "omnibus": _omnibus_summary(engine),
         "factorial": factorial_summary(engine, q_thr),
-        "warnings": engine["warnings"],
+        "warnings": [*engine["warnings"], *([checked["warning"]] if checked["warning"] else [])],
     }
     summary = truncate_lists(json_safe(round_floats(summary)), _STEP_LIST_LIMIT,
                              keys=_WARNING_LIST_KEYS)
-    written = _write_compare_record(holder, ds, entry, record, spec, summary, matrix_source)
+    written = _write_compare_record(holder, ds, entry, record, spec, summary, matrix_source,
+                                    extra_tables=[checked["table"]])
     if preprocess_record is not None:
         written = {**written, "preprocess_record": preprocess_record}
     cids = [c["id"] for c in spec["comparisons"]]

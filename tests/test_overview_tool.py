@@ -749,7 +749,7 @@ def test_overview_cap_note_points_to_a_recovery_path_that_exists(tmp_path):
     (note,) = multi["notes"]
     assert 'table="ftests"' in note and "f_q" in note and "read_report" in note
     assert "dataset_export_differential" not in note
-    assert set(multi["record"]["tables"]) == {"rows", "ftests"}
+    assert set(multi["record"]["tables"]) == {"rows", "ftests", "sensitivity"}
 
 
 def test_overview_record_ftests_are_the_overview_f_ranking(tmp_path):

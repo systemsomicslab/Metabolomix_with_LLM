@@ -188,6 +188,14 @@ ARF サンプルとは `FileID` で、欠ければ正規化した `FileName` で
 
 #### 10.2 前処理（`dataset_preprocess`。統計エンジン）
 
+**内部標準**（r2 の 3）: 正規化の係数は内部標準を除いた特徴から求める。内部標準は試料に一定量を足した物質で生体の量を表さず、
+係数に入れると足した量のばらつきが全特徴に移る。見分け方は定量の経路と同じで、先に当てはまった根拠を持つ: `quant_normalize`
+（`dataset_quant_apply` が内部標準として使った特徴）・`msdial_internal_standard`（MS-DIAL の正規化でほかのスポットの内部標準に
+割り当てたスポット。`.arf2` の `internal_standard_id`）・`isotope_label`（注釈の名前に同位体の標識 `(d7)`・`-d9`・`13C` など。
+長鎖塩基の `d18:1` は標識でない）。除いた内部標準は正規化の段の `internal_standards_excluded`（ID のリスト）で、**行列には残り**、
+比較が群で動かないかを確かめる（§11.2 の `internal_standards`）。除いたときは `matrix_id` が変わる（内部標準の無いデータは前と同じ）。
+`normalization_features` で挙げた特徴は内部標準でも除かない（内部標準で割る指定）。残った特徴が内部標準だけなら除かない。
+
 `dataset_preprocess` は前処理済みの行列を `ds.stat_matrices[matrix_id]` に登録し `matrix_id` を返す。
 **同じデータ・除外・群・設定なら同じ `matrix_id`**。工程は **選択 → ドリフト補正 → 品質の足切り → 正規化 → log2 → 反復のまとめ**
 （個体ごとの行列）。0 以下・非有限は欠測（pseudocount も clip も使わない）。補完は `dataset_pca` が PCA のためだけに行う
@@ -201,7 +209,7 @@ ARF サンプルとは `FileID` で、欠ければ正規化した `FileName` で
 | `detection_min_rate` / `detection_by` | 0.5 / `group` | gap-fill を除いた検出率の下限（`group` は群ごと、`all` は全体）。検出状態が無いデータでは評価できない旨が steps に出る |
 | `max_qc_rsd` / `max_d_ratio` | 0.30 / 0.5 | QC の RSD の上限・D-ratio の上限 |
 | `normalize` | `auto` | `auto`（換算済みか QC が無ければ正規化しない。それ以外は `pqn`）/ `none` / `tic` / `median` / `pqn`。`auto` が QC の無さで正規化しないときは正規化の段が `status: skipped`・`reason: "no_qc"`、`warnings` に `normalize_auto_no_qc`。PQN の参照スペクトルは QC があれば QC の、QC が無いデータで `pqn` を明示すると**生体試料（全群）**の特徴ごとの中央値で、正規化の段の `reference` は `qc` / `sample`。`sample` のときは `reference_definition: "median_of_samples_all_groups"` と注意 `pqn_reference_is_samples`（群の間で全体の組成が大きく違うと、係数がその差の一部を吸収しうる） |
-| `normalization_features` / `normalization_exclude_features` | なし | 正規化の係数を求める特徴を絞る・除く（特徴 ID のリスト）。既定は足切りの後に残った特徴すべて。**係数から外した特徴も行列に残り**、同じ係数で割られる。`normalization_features` の特徴は足切りで落ちていても係数に使う（値はドリフト補正の後）。正規化の段に `factor_features`（係数に使った数）・`factor_feature_basis`（`features` / `kept_features`）・`excluded_from_factors`・`factor_features_filtered_out`（足切りで落ちていた特徴）。無い ID・係数の特徴が 1 つも残らない指定は `PREPROCESS_CONFIG_INVALID`（陽陰を統合したデータセットで一部の極性だけが空になる指定は断らない。下の「陽陰を統合したデータセット」）。空のリストは指定なしと同じ（`normalization_features=[]` は `warnings` に `normalization_features_empty`）。効かないとき（`normalize="none"`、`auto` が換算済み・QC 無しで正規化しない）は使わず、`warnings` に `normalization_features_ignored`（`reason`: `"method_none"` / `"quant_normalized"` / `"no_qc"`。`auto` のときは正規化の段に `factor_features_ignored: true`）。行列と `matrix_id` は指定なしと同じ |
+| `normalization_features` / `normalization_exclude_features` | なし | 正規化の係数を求める特徴を絞る・除く（特徴 ID のリスト）。既定は足切りの後に残った特徴から**内部標準を除いたもの**（下の「内部標準」）。**係数から外した特徴も行列に残り**、同じ係数で割られる。`normalization_features` の特徴は足切りで落ちていても係数に使う（値はドリフト補正の後）。正規化の段に `factor_features`（係数に使った数）・`factor_feature_basis`（`features` / `kept_features`）・`excluded_from_factors`・`factor_features_filtered_out`（足切りで落ちていた特徴）。無い ID・係数の特徴が 1 つも残らない指定は `PREPROCESS_CONFIG_INVALID`（陽陰を統合したデータセットで一部の極性だけが空になる指定は断らない。下の「陽陰を統合したデータセット」）。空のリストは指定なしと同じ（`normalization_features=[]` は `warnings` に `normalization_features_empty`）。効かないとき（`normalize="none"`、`auto` が換算済み・QC 無しで正規化しない）は使わず、`warnings` に `normalization_features_ignored`（`reason`: `"method_none"` / `"quant_normalized"` / `"no_qc"`。`auto` のときは正規化の段に `factor_features_ignored: true`）。行列と `matrix_id` は指定なしと同じ |
 | `collapse_replicates` | true | 同じ個体（`subject_id`）の反復注入を 1 個体にまとめる |
 | `injection_columns` | `[]` | 個体のまとめの鍵から外す試料の表の列（取得日・注入番号など注入ごとに違う列。技術反復が別の個体に割れるのを防ぐ） |
 | `group_levels` / `group_factors` | なし | 試料名（と試料の表の群）の因子トークンで群を解く。解いた群は行列の設定に記録される |
@@ -238,6 +246,7 @@ subject_source, groups: {群: 個体数}, quant, steps, warnings, record, next}`
     に極性）。正規化の段は方法・参照・`factor_samples` を上に、`by_polarity` に極性ごとの `factors`・`factors_set_to_one`・
     `unscaled_samples`・係数の特徴の記録。
   - `normalization_features` / `normalization_exclude_features` は極性ごとにその極性の特徴だけを使う（ほかの極性の特徴では割らない）。
+    内部標準も極性ごとに除く（極性ごとの段の `internal_standards_excluded`）。
     ある極性に挙げた特徴が 1 つも無ければ、その極性は残った特徴すべてから求め
     （`factor_features_fallback: "no_listed_feature_in_polarity"`）、注意 `normalization_features_not_in_polarity`（`polarities`）。
     除外（と `normalization_features`）でその極性の係数の特徴が残らなければ、同じく残った特徴すべてから求め（その極性に除外は当てない。
@@ -407,9 +416,10 @@ Class ID と試料名の両方から解く）:
 図の色分け・書き出しの `significant` 列だけ）。
 
 戻り値（要約。全行は `result_id` でセッションに保持し、直近の結果＝図・書き出しの既定になる）:
-`{status, confounding, result_id, matrix_id, matrix_source, rule_hash, test, p_adjust_method, effect_size_definition: {name},
-ci_level, verdict_rule: {q_threshold, equivalence_fc, equivalence_log2}, bh_population: {name, n_by_contrast,
-q_interpretation, p_adjust_method}, subject_source, group_n, prior, contrasts, omnibus, factorial, warnings, top, f_top?,
+`{status, confounding, internal_standards, result_id, matrix_id, matrix_source, rule_hash, test, p_adjust_method,
+effect_size_definition: {name}, ci_level, verdict_rule: {q_threshold, equivalence_fc, equivalence_log2}, bh_population: {name,
+n_by_contrast, q_interpretation, p_adjust_method}, subject_source, group_n, prior, contrasts, normalization_sensitivity, omnibus,
+factorial, warnings, top, f_top?,
 output?, record, next, notes?}`。
 
 - `rule_hash` は結果の spec（analysis-spec v2 に写して正規化したもの）の hash、`result_id` はそれと `matrix_id`・`log2fc_threshold`
@@ -421,6 +431,22 @@ output?, record, next, notes?}`。
   `STATISTIC_CONFOUNDED`（`details.contrasts` に完全交絡の対比）。`confounded` は `true`（その対比の群だけで見て完全交絡）/
   `false`（部分交絡・交絡なし・単一バッチ）/ `null`（バッチ情報が無く「評価不可」。「交絡あり」でも「なし」でもない。TSV では空欄）。
   部分的な交絡は警告に出る。
+- `internal_standards`（**交絡の次**。r2 の 3）: 内部標準（§10.2 の「内部標準」）を見分けた数 `n_identified`・根拠ごとの数
+  `by_basis`・行列に残った数 `n_in_matrix`・正規化の係数から除いた数 `excluded_from_normalization_factors`・群で動いた行の数
+  `n_moved`（量の判定が `changed` か、検出の比較が `changed`）と、内部標準の行の TSV `rows`（`contrast_id feature_id name verdict
+  log2fc ci_low ci_high q presence_verdict`。動いた行が先、20 行まで〔超えれば `rows_truncated`〕）。動いた行があれば `warning`
+  （内部標準は足した量が同じはずなので、正規化・抽出・注入のどれかが群で偏った疑い。差を結論にする前に見る）。見分けられなければ
+  `{n_identified: 0, note}`（正規化を内部標準で確かめていない）、行列から落ちていれば `note`。
+- `normalization_sensitivity`（r2 の 3）: 同じ前処理（選択・ドリフト補正・足切りは同じ）で**正規化だけ替えた**同じ対比。
+  `used`（使った正規化）・`methods`（計算できた方法。先頭が使った方法、ほかは `none` / `tic` / `pqn` のうち使わなかったもの）・
+  `not_computed?`（作れなかった方法 → 理由）・`by_contrast`（対比 ID → 方法 → `{n_up, n_down, n_log2fc_positive,
+  n_log2fc_negative, median_log2fc, majority}`。`n_up` / `n_down` は `changed` の向き、`majority` はその多数派 `up` / `down` / `tie`。
+  使った方法以外には、使った方法と比べた `n_reversed`〔up と down が入れ替わる〕・`n_lost`〔使った方法では changed、こちらでは
+  changed でない〕・`n_gained`〔その逆〕）・`n_flipped`（判定が入れ替わる特徴 × 対比の数。`unchanged` と `inconclusive` の入れ替わりは
+  数えない）・`flipped`（入れ替わる行の TSV。`contrast_id feature_id name id_evidence kind call_<方法>… log2fc_<方法>… q_<使った方法>`。
+  `kind` は `reversed` → `lost` → `gained` の順、20 行まで〔超えれば `flipped_truncated`〕。`call` は changed なら向き `up` / `down`、
+  ほかは判定）。全行は記録の表 `sensitivity`。どれかの対比で `majority` が方法で入れ替わるか `n_reversed` が 1 以上なら、`warnings` に
+  `normalization_sensitive`（`contrasts`）。差の向きを結論にするなら、正規化しだいであることを書く。
 - `contrasts[]`: `{contrast_id, reference, test, confounded, batch_status, n_tested, n_not_tested, verdicts: {changed,
   unchanged, inconclusive}, verdict_reasons, large_changes, presence: {available, n_q_below, n_presence_only, n_presence_only_q_below}}`。
   `verdict_reasons` は判定の理由（`verdict_reason`）ごとの件数（多い順。何件が `quantity_not_judgeable` か）。`presence` は検出の有無
@@ -518,6 +544,8 @@ test が高い）。
 1. **交絡（群⟂バッチ）**: `confounding` と対比の `confounded`（§11.2）。判定は実際に比べた群（QC・ブランクを除く）で行う。
 2. **小 n・検定不能**: `warnings` と判定 `inconclusive`（`verdict_reason`）。`inconclusive` を `unchanged` と読まない。
 3. **正規化の状態**: 前処理の `steps[]`（§10.2・§10.3）。正規化しなかった行列の log2FC は測定量の差を含みうる。
+4. **内部標準と正規化の感度**: `internal_standards`（群で動けば `warning`）と `normalization_sensitivity`（向きが正規化しだいなら
+   `warnings` の `normalization_sensitive`）。
 
 #### 11.4 `dataset_export_differential` — 差次的結果のエクスポート契約
 
@@ -797,6 +825,10 @@ false）。どちらも N.D. パネルとして残し、エラーにしない。
 
 `poor` でも差は出し、各段の事実に「品質 Q1 が poor のため参考」と付く（完全交絡のときだけ比較を回さない）。
 
+比較を回した概観は、品質の段の最後に内部標準の事実（見分けた数・根拠・正規化の係数から除いた数・群で動いた行。見分けられなければ
+そう書く）と、正規化を替えた同じ対比の `changed` の向きの事実（方法ごとの ↑/↓ の件数と、向きが正規化しだいの対比）を足す（§11.2 の
+`internal_standards` / `normalization_sensitivity` と同じ計算。事実のデータに全量、記録に表 `sensitivity`）。
+
 - **陽陰を統合したデータセット**は、失敗した QC 注入とドリフトの兆候を**極性ごと**に見る（極性ごとの特徴の総量と、その極性の測定の
   注入順・バッチ。強度の大きい極性がもう一方の失敗やドリフトを隠さない）。失敗した注入はどれかの極性で失敗したもの（データの
   `by_polarity` に内訳）、ドリフトの兆候の行は `polarity` 付き。
@@ -899,6 +931,7 @@ ci_high verdict_total clr_log2fc verdict_clr` の TSV（`changed` と `unchanged
 |---|---|---|---|
 | `preprocess` | `features` | 読み込んだ全特徴 | `feature_id name id_evidence kept dropped_by n_units n_values n_detected n_gap_filled n_missing`。`dropped_by` は落とした段（`excluded`＝除外の指定、ほかは足切りの名前 `blank_ratio` / `detection` / `qc_rsd` / `d_ratio`、`other`）。数は残した特徴の個体（反復をまとめた単位）ごとで、`n_values` が値のある個体、`n_detected` が検出された個体、`n_gap_filled` が値はあるが検出されていない個体（gap-fill の埋め値）、`n_missing` が欠測。前提に `matrix_id`・`n_units`・`n_qc`・`detection_available`・`normalization` |
 | `compare`・`overview`・`analysis_run`（v2 の compare） | `rows`（`analysis_run` は解析 ID） | 全特徴 × 全対比 | `contrast_id feature_id name ontology inchikey id_evidence annotation_source msms_assigned msi_level reference test status reason effect_kind n_reference n_test n_units_reference n_units_test detected_reference detected_test gap_filled_reference gap_filled_test quantity_judgeable constant_in_group confounded mean_reference mean_test log2fc se ci_low ci_high ci_unavailable_reason statistic df p in_bh_population q presence_p presence_q presence_verdict verdict verdict_reason`。`n_*` は値のある個体、`n_units_*` は群の個体、`detected_*` は検出された個体、`gap_filled_*` は値はあるが検出されていない個体の数（検出状態が無ければ空欄）。`in_bh_population` はその行の p が補正の母集団に入ったか（入った行だけが q を持つ）。前提に `test`・`effect_size`・`ci_level`・`p_adjust_method`・`bh_population`（名前）・`bh_population_n_by_contrast`（対比ごとの母集団の数）・`n_not_judgeable_by_contrast`・`detection_available`・`min_detected_fraction`・`verdict_rule`・`subject_source`・`normalization`（正規化の段: `status`・`method`・`requested`・`reference`・係数の特徴）・`drift` |
+| `compare`・`overview` | `sensitivity` | 全特徴 × 全対比 | `contrast_id feature_id name id_evidence kind call_<方法>… log2fc_<方法>… q_<方法>…`（方法は前提の `methods`。先頭が使った正規化）。`kind` は判定の入れ替わり（`reversed` / `lost` / `gained`、無ければ空欄）。前提に `used`・`methods`・`not_computed` |
 | 同上（F があるとき） | `ftests`（`analysis_run` は `<解析 ID>.ftests`） | omnibus と要因の効果 × 特徴 | `kind effect feature_id name id_evidence f df1 df2 f_p f_q`。`kind` は `omnibus` / `factorial`。`df2` が `inf` なのは事前分布の自由度が ∞ のとき（χ²(df1)/df1 の極限）、空欄は F を計算していない行 |
 | `pca` | `scores` / `loadings` | 個体（`set` = `fit`）と投影した QC（`qc_projected`）/ 軸に使った特徴 | `unit_id set group PC1 …` / `feature_id name id_evidence PC1 …`。前提に `scaling`・`imputation`・`explained_variance_ratio` |
 | `analysis_run` | `result`（JSON）と解析 ID ごとの表 | 結果の全量 / 解析の全行 | v2 の compare は上の `rows` と同じ列、composition は `<解析 ID>.clr` / `<解析 ID>.absolute`（`contrast_id feature_id` ＋比較の行の欄。`feature_id` はクラス）。v1 は `feature_id name id_evidence` ＋ v1 の行の欄（`reanalysis.md` §2。外部の行列は同定の列が空欄）。pca・plsda・correlate・集約の全量は `result` |

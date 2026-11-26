@@ -79,6 +79,9 @@ class StudyData:
     #: （`run_of` の形。None はその試料の測定が分からない）。ここに無い極性は `samples` の値（統合した
     #: データセットの試料の表＝陽イオンの測定）を使う（`polarity_samples`）。
     polarity_runs: dict[str, list] = field(default_factory=dict)
+    #: 内部標準の特徴 ID → 見分けた根拠（`internal_standards_of`）。前処理は正規化の係数から外し、比較は群で
+    #: 動かないかを確かめる。外から作った行列は空。
+    internal_standards: dict[str, str] = field(default_factory=dict)
 
 
 #: 統合したデータセットの試料の表（`samples`）がどの極性の測定か（`quant.merge` は陽イオンの側を土台にする）。
@@ -170,6 +173,48 @@ def quant_state_of(ds) -> QuantState | None:
         return None
     return QuantState(normalized=bool(raw.get("normalized", False)),
                       method=raw.get("method"), unit=raw.get("unit"))
+
+
+#: 内部標準を見分けた根拠（`internal_standards_of`。先に当てはまったもの）。
+INTERNAL_STANDARD_BASES = ("quant_normalize", "msdial_internal_standard", "isotope_label")
+
+
+def internal_standards_of(ds) -> dict[str, str]:
+    """内部標準の特徴 ID → 見分けた根拠（`INTERNAL_STANDARD_BASES`）。
+
+    - `quant_normalize`: 定量の換算（`dataset_quant_apply`）が内部標準として使った特徴（`quant_state` の
+      `internal_standard_ids`。付加体の選別〔`quant/select.py`〕が内部標準の行を見分けるのと同じ）。
+    - `msdial_internal_standard`: MS-DIAL の正規化で、ほかのスポットの内部標準に割り当てられたスポット
+      （`.arf2` の `internal_standard_id`。自分自身を指すだけの割り当ては数えない）。
+    - `isotope_label`: 注釈の名前に同位体の標識（`(d7)`・`-d9`・`13C` など。`pathway.msp_lipid.has_isotope_label`。
+      パスウェイの受け渡しと MS/MS の規則が内部標準を見分けるのと同じ）。
+    """
+    from metabolomix.pathway.msp_lipid import has_isotope_label
+
+    ids = [str(f) for f in getattr(ds, "feature_ids", None) or []]
+    known = set(ids)
+    metadata = getattr(ds, "feature_metadata", None) or {}
+    annotations = getattr(ds, "feature_annotations", None) or {}
+    out: dict[str, str] = {}
+    state = getattr(ds, "quant_state", None)
+    if isinstance(state, dict) and state.get("normalized"):
+        for fid in state.get("internal_standard_ids") or []:
+            if str(fid) in known:
+                out.setdefault(str(fid), "quant_normalize")
+    for fid in ids:
+        meta = metadata.get(fid) or {}
+        istd = meta.get("internal_standard_id")
+        if istd is None or isinstance(istd, bool):
+            continue
+        origin = meta.get("origin") or {}
+        target = f"{origin['polarity']}:{istd}" if origin.get("polarity") else str(istd)
+        if target != fid and target in known:
+            out.setdefault(target, "msdial_internal_standard")
+    for fid in ids:
+        names = ((metadata.get(fid) or {}).get("name"), (annotations.get(fid) or {}).get("name"))
+        if any(isinstance(n, str) and has_isotope_label(n) for n in names):
+            out.setdefault(fid, "isotope_label")
+    return {fid: out[fid] for fid in ids if fid in out}
 
 
 def cell_states(values, detected) -> np.ndarray:
@@ -467,6 +512,8 @@ def from_dataset(ds, *, exclude_samples=(), exclude_features=(),
         feature_formulas = {f: v for f, v in feature_formulas.items() if f not in drop}
         annotated = frozenset(f for f in annotated if f not in drop)
         feature_polarity = {f: p for f, p in feature_polarity.items() if f not in drop}
+    kept_ids = set(feature_ids)
+    standards = {f: why for f, why in internal_standards_of(ds).items() if f in kept_ids}
     # 残った特徴の極性の測定だけ（陽イオンは試料の表そのもの）
     polarity_runs = (_polarity_runs(ds, feature_polarity.values(), [str(n) for n in display])
                      if feature_polarity else {})
@@ -476,7 +523,7 @@ def from_dataset(ds, *, exclude_samples=(), exclude_features=(),
                      feature_classes=classes, annotated_features=annotated,
                      feature_names=feature_names, feature_formulas=feature_formulas,
                      batch_candidates=batch_candidates, feature_polarity=feature_polarity,
-                     polarity_runs=polarity_runs)
+                     polarity_runs=polarity_runs, internal_standards=standards)
 
 
 def merge_feature_columns(study: StudyData, groups: list[list[str]]) -> StudyData:
@@ -507,6 +554,7 @@ def merge_feature_columns(study: StudyData, groups: list[list[str]]) -> StudyDat
     names = dict(study.feature_names)
     formulas = dict(study.feature_formulas)
     annotated = set(study.annotated_features)
+    standards = dict(study.internal_standards)
     merges = tuple(study.feature_merges) + tuple(tuple(p) for p in plans)
     for present in plans:
         cols = [position[f] for f in present]
@@ -530,6 +578,9 @@ def merge_feature_columns(study: StudyData, groups: list[list[str]]) -> StudyDat
                         own.pop(head, None)
         if any(f in annotated for f in present):
             annotated.add(head)
+        standard = next((standards[f] for f in present if f in standards), None)
+        if standard is not None:
+            standards[head] = standard
         for f in present[1:]:
             classes.pop(f, None)
             names.pop(f, None)
@@ -539,6 +590,8 @@ def merge_feature_columns(study: StudyData, groups: list[list[str]]) -> StudyDat
     kept_ids = [study.feature_ids[i] for i in keep]
     # 統合したデータセットの極性は、まとめた列の先頭の特徴のもの
     polarity = {f: study.feature_polarity[f] for f in kept_ids if f in study.feature_polarity}
+    kept_set = set(kept_ids)
+    standards = {f: why for f, why in standards.items() if f in kept_set}
     return replace(study, values=values[:, keep],
                    detected=None if det is None else det[:, keep],
                    feature_ids=kept_ids,

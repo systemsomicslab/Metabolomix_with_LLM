@@ -853,7 +853,7 @@ def test_record_table_has_all_rows_and_columns(ds, tmp_path):
 
     mx = _pre()["matrix_id"]
     out = _cmp(reference_group="C", test_group="T", matrix_id=mx, top_n=1)
-    assert out["record"]["written"] is True and out["record"]["tables"] == {"rows": 10}
+    assert out["record"]["written"] is True and out["record"]["tables"] == {"rows": 10, "sensitivity": 10}
     got, rows = _table(out)
     assert got["rows"].splitlines()[0].split("\t") == list(compare_table.COLUMNS)
     assert got["n_rows"] == 10 and got["truncated"] is False and got["step"] == "compare"
@@ -891,7 +891,7 @@ def test_record_table_has_all_rows_and_columns(ds, tmp_path):
 def test_record_table_has_ftests_for_multi_group(tmp_path):
     _install(_ds(groups=("C", "T", "U")), tmp_path)
     out = _cmp(groups=["C", "T", "U"], matrix_id=_pre()["matrix_id"])
-    assert out["record"]["tables"] == {"rows": 20, "ftests": 10}
+    assert out["record"]["tables"] == {"rows": 20, "ftests": 10, "sensitivity": 20}
     _got, rows = _table(out, "ftests")
     assert {r["kind"] for r in rows} == {"omnibus"} and {r["effect"] for r in rows} == {""}
     assert all(r["df1"] == "2" for r in rows)

@@ -66,9 +66,57 @@
    "HC": 3,
    "RA": 3
   },
+  "internal_standards": {
+   "n_identified": 0,
+   "note": "内部標準を見分けられなかった（定量の換算の記録・MS-DIAL の内部標準の割り当て・名前の同位体の標識のどれも無い）。正規化を内部標準で確かめていない。"
+  },
   "matrix_id": "mx_X",
   "matrix_source": "matrix_id",
   "next": "全行は記録の表（read_report(analysis_id=record.record_id, table=\"rows\")）にあり、result_id でも保持した（直近の結果として書き出し・図の既定になる）。対比が複数の結果はdataset_export_differential・dataset_export_evidence_bundle・dataset_plot(kind=volcano)・dataset_feature_search には contrast_id を渡して対比を選ぶ（交互作用の対比は 2 群の形にならない）",
+  "normalization_sensitivity": {
+   "by_contrast": {
+    "RA_vs_HC": {
+     "none": {
+      "majority": "up",
+      "median_log2fc": 0.003629,
+      "n_down": 0,
+      "n_gained": 0,
+      "n_log2fc_negative": 0,
+      "n_log2fc_positive": 3,
+      "n_lost": 0,
+      "n_reversed": 0,
+      "n_up": 1
+     },
+     "pqn": {
+      "majority": "up",
+      "median_log2fc": -0.096077,
+      "n_down": 0,
+      "n_log2fc_negative": 2,
+      "n_log2fc_positive": 1,
+      "n_up": 1
+     },
+     "tic": {
+      "majority": "tie",
+      "median_log2fc": -0.118544,
+      "n_down": 1,
+      "n_gained": 1,
+      "n_log2fc_negative": 2,
+      "n_log2fc_positive": 1,
+      "n_lost": 0,
+      "n_reversed": 0,
+      "n_up": 1
+     }
+    }
+   },
+   "flipped": "contrast_id\tfeature_id\tname\tid_evidence\tkind\tcall_pqn\tcall_none\tcall_tic\tlog2fc_pqn\tlog2fc_none\tlog2fc_tic\tq_pqn\nRA_vs_HC\t3\t\tunannotated\tgained\tunchanged\tunchanged\tdown\t-0.09608\t0.003629\t-0.1185\t0.2143",
+   "methods": [
+    "pqn",
+    "none",
+    "tic"
+   ],
+   "n_flipped": 1,
+   "used": "pqn"
+  },
   "omnibus": null,
   "p_adjust_method": "bh",
   "prior": {

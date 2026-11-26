@@ -222,7 +222,7 @@ def _replicate_block_fact(found: dict) -> str:
 def quality_facts(*, rsd: dict, failed: dict, detection: dict, drift: list[dict], confounding: dict,
                   replicate_warnings: list, verdict: str, reasons: list[str], n_qc: int, n_blank: int,
                   drift_note: str | None, pca_id: str | None, drift_rerunnable: bool = True,
-                  replicate_blocks: dict | None = None) -> dict:
+                  replicate_blocks: dict | None = None, normalization: dict | None = None) -> dict:
     """品質の段。判定（ok / caution / poor / not_evaluable）と理由のコードを最初の事実に置く。
 
     `drift_rerunnable` は drift_note の補正を dataset_preprocess(drift_mode="on") で当てられるか（統合した
@@ -237,7 +237,10 @@ def quality_facts(*, rsd: dict, failed: dict, detection: dict, drift: list[dict]
     統合し直してできたハンドルに当たる。
 
     `replicate_blocks`（`quality.replicate_blocks` の戻り値）が `found` なら、群ごとのまとまりの候補を挙げた事実を足し
-    （データに戻り値そのもの）、`next` に subject_id の入れ方を足す（名前からの反復の注意と同じ 1 つ。subject_id は入れない）。"""
+    （データに戻り値そのもの）、`next` に subject_id の入れ方を足す（名前からの反復の注意と同じ 1 つ。subject_id は入れない）。
+
+    `normalization`（比較を回したときの `normalization_summary.evaluate` の戻り値）があれば、最後に内部標準の事実と、正規化を
+    替えた同じ対比の向きの事実を足す（r2 の 3）。"""
     f = _Facts("Q")
     f.add(f"判定 {verdict}" + (f"（{', '.join(reasons)}）" if reasons else "")
           + f"。QC {n_qc} 本・ブランク {n_blank} 本"
@@ -296,6 +299,8 @@ def quality_facts(*, rsd: dict, failed: dict, detection: dict, drift: list[dict]
         f.add(_replicate_block_fact(replicate_blocks), replicate_blocks=replicate_blocks)
     if drift_note:
         f.add(drift_note, drift="off_undecided")
+    if normalization is not None:
+        _normalization_facts(f, normalization)
     nxt = [f'dataset_plot(kind="pca", result_id="{pca_id}", color_by="batch")'] if pca_id else []
     order_next = _order_next(drift, drift_unsure=bool(drift_unsure), sheet_order_biased=may_file and inj == "biased")
     remerge = [x for x in order_next if "dataset_merge_polarities" in x]
@@ -308,6 +313,32 @@ def quality_facts(*, rsd: dict, failed: dict, detection: dict, drift: list[dict]
     if replicate_warnings or blocks_found:
         nxt.append("dataset_set_sample_metadata（subject_id を入れて反復をまとめる）")
     return {"verdict": verdict, "facts": f.items, "next": " / ".join(nxt) or "なし"}
+
+
+def _normalization_facts(f: "_Facts", checked: dict) -> None:
+    """内部標準の事実と、正規化を替えた同じ対比の changed の向きの事実（`normalization_summary.evaluate` から）。"""
+    std = checked["internal_standards"]
+    if not std.get("n_identified"):
+        f.add(std["note"], internal_standards=std)
+    else:
+        basis = ", ".join(f"{k} {v}" for k, v in std["by_basis"].items())
+        text = (f"内部標準 {std['n_identified']} 件（{basis}）・行列に {std['n_in_matrix']} 件・正規化の係数から"
+                f"除いた {std['excluded_from_normalization_factors']} 件")
+        if std.get("n_moved"):
+            text += f"。群で動いた内部標準の行 {std['n_moved']}（正規化・抽出・注入のどれかが群で偏った疑い）"
+        elif std["n_in_matrix"]:
+            text += "。群で動いた内部標準は無い"
+        f.add(text, internal_standards=std)
+    sens = checked["sensitivity"]
+    parts = [f"{cid}: " + "・".join(f"{m} ↑{c['n_up']}/↓{c['n_down']}" for m, c in entry.items())
+             for cid, entry in sens["by_contrast"].items()]
+    text = f"正規化を替えた同じ対比の changed の向き（使ったのは {sens['used']}）: " + "; ".join(parts[:6])
+    if len(parts) > 6:
+        text += f" ほか {len(parts) - 6} 対"
+    warning = checked["warning"]
+    if warning:
+        text += f"。正規化しだいで向きが揺れる対比: {', '.join(warning['contrasts'][:6])}"
+    f.add(text, normalization_sensitivity=sens, **({"warning": warning} if warning else {}))
 
 
 # --- 全体 ----------------------------------------------------------------------------------

@@ -74,7 +74,11 @@ QC/blank/unknown/standard・`include=false` を比較群に混ぜない。
   `drift_not_applied_by_default`）、行列を登録して前処理の記録も 1 件書く。
 - 手順 20: `run_spec_v2` が登録済みの行列で比較する（交絡は `compare` が対比ごとにも調べ、既定では止めずに印を付ける）。
 - 手順 21: 結果を `ds.results[result_id]` と `ds.last_differential` に置く（記録に `p_adjust_method`）。
-- 手順 22〜24: 全行の表 `rows`（と F 検定の表 `ftests`。前提の行に正規化・補正の母集団）を手順 23 が作り、手順 24 が記録と
+- 手順 22〜25: 正規化の確かめ（r2 の 3）。内部標準（`from_dataset` が `internal_standards_of()` で見分け、前処理が係数から外したもの）
+  の行が群で動いたかを手順 23 が、同じ前処理で正規化だけ替えた（選択・ドリフト補正・足切りは 1 回。手順 25）同じ対比を手順 24 が
+  調べる。戻り値の `internal_standards`（交絡の次）・`normalization_sensitivity`・注意 `normalization_sensitive` と記録の表
+  `sensitivity` になる。
+- 手順 26〜28: 全行の表 `rows`（と F 検定の表 `ftests`。前提の行に正規化・補正の母集団）を手順 27 が作り、手順 28 が記録と
   一緒に、親を行列の前処理の記録にして `reports/stats/` へ追記する（表を先に書く。書けなくても比較は成功）。戻り値の `top` /
   `presence_top` / `f_top` の名前（`display_name`）と `id_evidence` は表と同じ `identity_of`（中身は `analysis/identity_evidence.py`）で
   引く。表は `read_report(analysis_id=<record_id>, table=...)` が `stats_records.read_table()` で読み戻す。
@@ -100,9 +104,13 @@ QC/blank/unknown/standard・`include=false` を比較群に混ぜない。
 19. └─ metabolomix/tools/_matrix_store.py  register_default()
 20. └─ metabolomix/analysis/stats/spec_v2.py  run_spec_v2()
 21. └─ metabolomix/analysis/stats_results.py  register_compare()
-22. └─ metabolomix/tools/stats_tools.py  _write_compare_record()
-23.    └─ metabolomix/analysis/compare_table.py  record_tables()
-24.    └─ metabolomix/analysis/stats_records.py  write_stats_record()
+22. └─ metabolomix/analysis/normalization_summary.py  evaluate()
+23.    └─ metabolomix/analysis/stats/normalization_check.py  internal_standard_check()
+24.    └─ metabolomix/analysis/stats/normalization_check.py  sensitivity()
+25.       └─ metabolomix/analysis/stats/preprocess.py  normalization_variants()
+26. └─ metabolomix/tools/stats_tools.py  _write_compare_record()
+27.    └─ metabolomix/analysis/compare_table.py  record_tables()
+28.    └─ metabolomix/analysis/stats_records.py  write_stats_record()
 
 ## dataset_pca
 
@@ -144,6 +152,9 @@ QC/blank/unknown/standard・`include=false` を比較群に混ぜない。
   数え、MS-DIAL の脂質クラスが決まった特徴はそのクラスへ移して `lipid_class_relabel` に数える。手順 23 の `class_facts()` が
   どちらも段の最後の事実にする）
 
+比較を回したら、`analysis/normalization_summary.py` の `evaluate()` が `dataset_compare` と同じ正規化の確かめ（内部標準の行と、
+`analysis/stats/preprocess.py` の `normalization_variants()` で正規化だけ替えた同じ対比）を計算し、手順 21 の `quality_facts()` が
+品質の段の最後の事実にする（記録の隣に表 `sensitivity`）。
 比較と PCA は `make_current=False` で `ds.results` に置き、直近（`last_differential` / `last_pca`）は動かさない。事実の組み立ては
 `analysis/overview.py`（手順 6・11・19・21〜24）。概観は `ds.results[ovw_…]`（`kind="overview"`、手順 25）と `reports/stats/`
 （step=overview、親は前処理の記録、手順 26。比較を回したら中の比較の全行の表 `rows` / `ftests` を `compare_table.record_tables()`

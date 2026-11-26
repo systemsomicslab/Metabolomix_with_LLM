@@ -19,6 +19,7 @@ from metabolomix.analysis.result_state import dataset_fingerprint
 from metabolomix.analysis.stats import pca as stats_pca
 from metabolomix.analysis.stats import quality, spec_v2
 from metabolomix.analysis.stats.composition import composition
+from metabolomix.analysis import normalization_summary
 from metabolomix.analysis.stats.confounding import confounding_report
 from metabolomix.analysis.stats.data import from_dataset, polarity_samples
 from metabolomix.analysis.stats.preprocess import runs_remedy
@@ -310,13 +311,17 @@ def build_overview_payload(holder, *, top_n: int = 5, embedded: bool = False, to
             record = _compare(ds, study, prepared, config, inputs, comps)
         except DomainError as exc:
             omitted = f"{exc.code}: {exc.message}"
+    # 正規化の確かめ（r2 の 3）: 内部標準が群で動くか、ほかの正規化で同じ対比がどう変わるか（品質の段の事実）
+    checked = (normalization_summary.evaluate(ds, study, record["spec"], prepared, record["engine"]["rows"])
+               if record is not None else None)
 
     q_note = None if verdict != "poor" else "品質 Q1 が poor のため参考"
     q_sec = overview.quality_facts(rsd=rsd, failed=failed, detection=detection,
                                    drift=drift, confounding=conf, replicate_warnings=replicates,
                                    verdict=verdict, reasons=reasons, n_qc=len(prepared.qc_ids),
                                    n_blank=n_blank, drift_note=drift_note, drift_rerunnable=drift_rerunnable,
-                                   pca_id=pca_rec["result_id"] if pca_rec else None, replicate_blocks=blocks)
+                                   pca_id=pca_rec["result_id"] if pca_rec else None, replicate_blocks=blocks,
+                                   normalization=checked)
     g_sec = overview.global_facts(pca_result=pca_result, labels=labels, record=record, plan=plan,
                                   omitted=omitted, quality_note=q_note, exploratory=exploratory)
 
@@ -365,7 +370,8 @@ def build_overview_payload(holder, *, top_n: int = 5, embedded: bool = False, to
     reg = overview.register_overview(ds, result_id=oid, matrix_id=prepared.matrix_id, sections=sections,
                                      parents=[prepared.matrix_id, ids["compare"], ids["pca"]],
                                      settings=json_safe(settings))
-    tables = (compare_table.record_tables(ds, record["engine"], steps=prepared.steps) if record else [])
+    tables = ([*compare_table.record_tables(ds, record["engine"], steps=prepared.steps), checked["table"]]
+              if record else [])
     written = _write_record(holder, entry, oid, prepared.matrix_id, json_safe(settings),
                             json_safe(round_floats(reg["facts"])), tables)
     payload = {
