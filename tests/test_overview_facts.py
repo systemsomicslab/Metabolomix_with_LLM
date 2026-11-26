@@ -71,7 +71,7 @@ def test_species_facts_counts_verdicts_and_directions():
     assert first["id"] == "S1" and first["data"]["up"] == 3 and first["data"]["down"] == 1
     assert "仮の向き" in first["text"]
     header = sec["top"].splitlines()[0].split("\t")
-    assert header == ["contrast_id", "feature_id", "name", "id_level", "log2fc", "ci_low", "ci_high", "q"]
+    assert header == ["contrast_id", "feature_id", "name", "id_evidence", "log2fc", "ci_low", "ci_high", "q"]
     assert len(sec["top"].splitlines()) == 5          # f0〜f2 と仕込んだ f8
     assert f'result_id="{rec["result_id"]}"' in sec["next"]
 
@@ -122,7 +122,7 @@ def test_multi_group_pair_table_counts_only_f_significant():
     pairs = sec["facts"][1]["data"]["pairs"]
     sig_rows = [r for r in rec["engine"]["rows"] if r["feature_id"] in sig]
     assert sum(v[0] for v in pairs.values()) == sum(r["verdict"] == "changed" for r in sig_rows)
-    assert sec["top"].splitlines()[0] == "feature_id\tname\tid_level\tf_q"
+    assert sec["top"].splitlines()[0] == "feature_id\tname\tid_evidence\tf_q"
 
 
 def test_class_facts_omitted_before_select():

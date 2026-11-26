@@ -36,7 +36,7 @@ LEVEL_TEXT = {"msms_low_score": "MS/MS の一致が弱い", "ms1_only": "MS1 の
 
 _MARKER = re.compile(r"^\s*(low score|no MS2|w/o MS2)\s*:\s*", re.IGNORECASE)
 _MARKER_LEVEL = {"low score": "msms_low_score", "no ms2": "ms1_only", "w/o ms2": "ms1_only"}
-#: 判定し直しの結果の置き場（DatasetState の属性）。
+#: 判定し直しの結果の置き場（DatasetState の属性 `identity_requalified`）。
 _REQUALIFIED_ATTR = "identity_requalified"
 
 
@@ -94,7 +94,11 @@ def feature_evidence(ds, fid, *, curated: dict | None = None) -> dict:
     annotation = (getattr(ds, "feature_annotations", None) or {}).get(fid) or {}
     marker, sml_name = split_marker(annotation.get("name"))
     _, sme_name = split_marker(meta.get("name"))
-    name = sme_name or sml_name
+    candidates = (getattr(ds, "feature_candidates", None) or {}).get(fid) or []
+    # 名前は最良証拠（feature_metadata）→ SML → SME の 1 位の順（SME の名前には印が付かない）
+    top = min(candidates, key=lambda c: (c.get("rank") is None, c.get("rank") or 0)) if candidates else {}
+    _, candidate_name = split_marker(top.get("chemical_name"))
+    name = sme_name or sml_name or candidate_name
     requalified = (getattr(ds, _REQUALIFIED_ATTR, None) or {}).get(key)
     if requalified is not None:
         level = "msms_matched" if requalified["verdict"] == "qualified" else "msms_low_score"
@@ -106,7 +110,7 @@ def feature_evidence(ds, fid, *, curated: dict | None = None) -> dict:
         return {"level": flagged, "name": name, "source": "msdial_flags"}
     if marker is not None:
         return {"level": marker, "name": name, "source": "msdial_marker"}
-    if (getattr(ds, "feature_candidates", None) or {}).get(fid):
+    if candidates:
         return {"level": "msms_matched", "name": name, "source": "sme"}
     if not name:
         return {"level": "unannotated", "name": None, "source": "none"}
@@ -118,23 +122,26 @@ def id_evidence(ds, fid, *, curated: dict | None = None) -> str:
     return feature_evidence(ds, fid, curated=curated)["level"]
 
 
-def _fmt(value, spec: str) -> str:
+def _fmt(value, spec: str) -> str | None:
     try:
-        return format(float(value), spec)
+        number = float(value)
     except (TypeError, ValueError):
-        return "?"
+        return None
+    return format(number, spec) if number == number else None
 
 
 def display_name(ds, fid, *, curated: dict | None = None) -> str:
     """表に出す名前。`msms_matched` と `curated` は名前そのもの、それに届かない名前は
-    `m/z@RT（候補 X、MS1 のみ）`（RT は分）。名前が無ければ空。"""
+    `m/z@RT（候補 X、MS1 のみ）`（RT は分。m/z か RT が無ければ `候補 X（MS1 のみ）`）。名前が無ければ空。"""
     evidence = feature_evidence(ds, fid, curated=curated)
     name = evidence["name"] or ""
     if evidence["level"] in ("msms_matched", "curated") or not name:
         return name
     meta = (getattr(ds, "feature_metadata", None) or {}).get(fid) or {}
-    where = f"{_fmt(meta.get('mz'), '.4f')}@{_fmt(meta.get('rt'), '.2f')}"
-    return f"{where}（候補 {name}、{LEVEL_TEXT[evidence['level']]}）"
+    mz, rt = _fmt(meta.get("mz"), ".4f"), _fmt(meta.get("rt"), ".2f")
+    if mz is None or rt is None:
+        return f"候補 {name}（{LEVEL_TEXT[evidence['level']]}）"
+    return f"{mz}@{rt}（候補 {name}、{LEVEL_TEXT[evidence['level']]}）"
 
 
 def level_counts(ds, feature_ids=None) -> dict[str, int]:

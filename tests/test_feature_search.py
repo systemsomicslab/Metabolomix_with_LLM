@@ -605,7 +605,7 @@ def test_candidate_rows_have_keys_and_order():
     out = match_target(ds, _target(rt_min=1.2), max_results=20)
     assert list(out["candidates"][0]) == [
         "target_id", "feature_id", "adduct", "adduct_tier", "theoretical_mz", "mz", "ppm",
-        "rt", "delta_rt", "evidence", "sme_rank", "annotated_name", "annotated_inchikey",
+        "rt", "delta_rt", "evidence", "id_evidence", "sme_rank", "annotated_name", "annotated_inchikey",
         "qualified", "reasons"]
     # qualified が先、層の昇順、|ppm| の昇順
     assert [r["feature_id"] for r in out["candidates"]] == ["near", "far", "na", "late"]
@@ -765,7 +765,7 @@ def test_window_and_filters_are_anded_and_inclusive():
     assert [r["feature_id"] for r in rows] == ["1", "4"]                     # m/z 昇順
     rows, _ = _window(ds, min_rt=3.5)                                        # 片側だけでも条件
     assert [r["feature_id"] for r in rows] == ["4"]
-    assert list(rows[0]) == ["feature_id", "mz", "rt", "evidence", "name", "inchikey",
+    assert list(rows[0]) == ["feature_id", "mz", "rt", "evidence", "id_evidence", "name", "inchikey",
                              "adduct", "n_sme", "ontology", "n_detected", "normalized",
                              "msi_level", "inchikey_ambiguity"]
 
@@ -781,7 +781,7 @@ def test_window_evidence_name_inchikey_adduct_and_truncation():
     rows, truncated = _window(ds, min_mz=0)
     by = {r["feature_id"]: r for r in rows}
     assert by["1"] == {"feature_id": "1", "mz": 100.0, "rt": 1.0, "evidence": "sme",
-                       "name": "Alpha", "inchikey": GABA_KEY, "adduct": "[M+H]1+", "n_sme": 2,
+                       "id_evidence": "msms_matched", "name": "Alpha", "inchikey": GABA_KEY, "adduct": "[M+H]1+", "n_sme": 2,
                        "ontology": None, "n_detected": None, "normalized": None,
                        "msi_level": None, "inchikey_ambiguity": None}
     assert by["2"]["evidence"] == "sml" and by["2"]["name"] == "Beta"
@@ -790,7 +790,7 @@ def test_window_evidence_name_inchikey_adduct_and_truncation():
     assert by["3"]["evidence"] == "sml" and by["3"]["name"] is None
     assert by["3"]["inchikey"] == f"{OTHER_KEY};{THIRD_KEY}"
     assert by["4"] == {"feature_id": "4", "mz": 400.0, "rt": 4.0, "evidence": "none",
-                       "name": None, "inchikey": None, "adduct": None, "n_sme": 0,
+                       "id_evidence": "unannotated", "name": None, "inchikey": None, "adduct": None, "n_sme": 0,
                        "ontology": None, "n_detected": None, "normalized": None,
                        "msi_level": None, "inchikey_ambiguity": None}
     rows, truncated = _window(ds, min_mz=0, max_results=3)

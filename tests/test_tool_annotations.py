@@ -82,7 +82,8 @@ EXPECTED_ANNOTATIONS = {
     "dataset_quant_apply": LOCAL_WRITE_APPEND,
     "dataset_merge_polarities": LOCAL_WRITE_APPEND,
     "dataset_select_features": LOCAL_WRITE_APPEND,
-    "library_msms_qualify": READ_ONLY,
+    # spot_id で判定すると、その特徴の同定の証拠の水準をデータセットに置き換える（同じ規則なら同じ状態＝冪等）
+    "library_msms_qualify": LOCAL_WRITE,
     "dataset_homolog_check": READ_ONLY,
     "dataset_feature_relations": READ_ONLY,
     "dataset_mass_accuracy": READ_ONLY,

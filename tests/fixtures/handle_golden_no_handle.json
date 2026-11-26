@@ -80,7 +80,7 @@
   "status": "success",
   "subject_source": "injection",
   "test": "moderated_t",
-  "top": "contrast_id\tfeature_id\tname\tid_level\tdetected_ref\tdetected_test\tlog2fc\tci_low\tci_high\tq\tverdict\nRA_vs_HC\t1\tCholine\tmsms\t\t\t0.8361\t0.6745\t0.9976\t2.89e-07\tchanged",
+  "top": "contrast_id\tfeature_id\tname\tid_evidence\tdetected_ref\tdetected_test\tlog2fc\tci_low\tci_high\tq\tverdict\nRA_vs_HC\t1\tCholine\tmsms_matched\t\t\t0.8361\t0.6745\t0.9976\t2.89e-07\tchanged",
   "verdict_rule": {
    "equivalence_fc": 1.2,
    "equivalence_log2": 0.263034,
@@ -183,7 +183,7 @@
   "warnings": []
  },
  "search_targets": {
-  "candidates": "target_id\tfeature_id\tadduct\tadduct_tier\ttheoretical_mz\tmz\tppm\trt\tdelta_rt\tevidence\tsme_rank\tannotated_name\tannotated_inchikey\tqualified\treasons\tmerged_from\nt1\t1\t[M]+\t1\t104.107\t104.107\t0.0\t1.2\t0.0\tsme_match\t1\tCholine\tOEYIOHPDSNJKLS-UHFFFAOYSA-N\ttrue\t\t",
+  "candidates": "target_id\tfeature_id\tadduct\tadduct_tier\ttheoretical_mz\tmz\tppm\trt\tdelta_rt\tevidence\tid_evidence\tsme_rank\tannotated_name\tannotated_inchikey\tqualified\treasons\tmerged_from\nt1\t1\t[M]+\t1\t104.107\t104.107\t0.0\t1.2\t0.0\tsme_match\tmsms_matched\t1\tCholine\tOEYIOHPDSNJKLS-UHFFFAOYSA-N\ttrue\t\t",
   "merge_split": {
    "alignment_qc_sha256": null,
    "bh_population": {},
@@ -296,7 +296,7 @@
   ]
  },
  "search_window": {
-  "features": "feature_id\tmz\trt\tevidence\tname\tinchikey\tadduct\tn_sme\tontology\tn_detected\tnormalized\tmsi_level\tinchikey_ambiguity\n1\t104.107\t1.2\tsme\tCholine\tOEYIOHPDSNJKLS-UHFFFAOYSA-N\t[M]1+\t1\t\t\t\t\t\n2\t184.0733\t1.25\tnone\t\t\t\t0\t\t\t\t\t\n3\t500.2\t5.0\tnone\t\t\t\t0\t\t\t\t\t",
+  "features": "feature_id\tmz\trt\tevidence\tid_evidence\tname\tinchikey\tadduct\tn_sme\tontology\tn_detected\tnormalized\tmsi_level\tinchikey_ambiguity\n1\t104.107\t1.2\tsme\tmsms_matched\tCholine\tOEYIOHPDSNJKLS-UHFFFAOYSA-N\t[M]1+\t1\t\t\t\t\t\n2\t184.0733\t1.25\tnone\tunannotated\t\t\t\t0\t\t\t\t\t\n3\t500.2\t5.0\tnone\tunannotated\t\t\t\t0\t\t\t\t\t",
   "merge_split": {
    "alignment_qc_sha256": null,
    "bh_population": {},

@@ -432,19 +432,22 @@ output?, record, next, notes?}`。
   向きと log2fc を持たないので対比の行とは別の欄。
 - `top`: 対比ごとに `changed` の上位（q の小さい順。`top_n` 既定 10、50 を超える値は断らず 50 に下げて `notes` に書く。そのとき
   50 行で切った対比があれば `top_truncated: true` と `top_n_more`〔対比 → 載せなかった changed の行数〕、`f_top` で切った効果が
-  あれば `f_top_n_more`〔効果 → 行数〕）の TSV（`contrast_id feature_id name id_level detected_ref detected_test log2fc ci_low ci_high q
+  あれば `f_top_n_more`〔効果 → 行数〕）の TSV（`contrast_id feature_id name id_evidence detected_ref detected_test log2fc ci_low ci_high q
   verdict`。`detected_*` は群ごとの検出〔検出した単位 / 群の単位。例 `6/6`〕で、検出状態が無ければ空）。`presence_top` は量を判定できない
-  行のうち `presence_verdict = changed` の上位（`presence_q` の小さい順。`contrast_id feature_id name id_level detected_ref detected_test
+  行のうち `presence_verdict = changed` の上位（`presence_q` の小さい順。`contrast_id feature_id name id_evidence detected_ref detected_test
   presence_p presence_q`。倍率と q は持たない。該当が無ければ欄ごと無い。`top_n` で切れば `presence_top_n_more`）。`name` は
-  `feature_metadata`、無ければ MS1 注釈（`feature_annotations`）の名前、無ければ空文字。`id_level` は `msms` / `ms1` / `none`。
-  `f_top` は omnibus・要因の効果ごとに `f_q ≤ q_threshold` の上位の TSV（`effect feature_id name id_level f df1 df2 f_q`。`effect` は
+  表に出す名前: MS/MS がライブラリと一致した同定（`msms_matched`）は名前そのもの、それに届かない名前は
+  `m/z@RT（候補 X、MS1 のみ）` / `m/z@RT（候補 X、MS/MS の一致が弱い）`（RT は分。確かな同定と読ませない）、名前が無ければ空文字。
+  `id_evidence` は同定の証拠の水準（`msms_matched` / `msms_low_score` / `ms1_only` / `unannotated`。`identity.md` §12.7）。
+  `f_top` は omnibus・要因の効果ごとに `f_q ≤ q_threshold` の上位の TSV（`effect feature_id name id_evidence f df1 df2 f_q`。`effect` は
   `omnibus` か効果の名前）で、F が無い・該当が無ければ欄ごと無い。**全行は `output_path` か `result_id` からの書き出しで取る**。
 - `output`（`output_path` を渡したときだけ）: `{written, path, n_rows, ftests_path, n_ftest_rows}`。`output_path` に**全特徴 ×
-  全対比の全列**の TSV を書く（列は `contrast_id feature_id` ＋同定の列 `name ontology inchikey id_level annotation_source
-  msms_assigned msi_level` ＋比較の行の全欄 `reference test status reason n_reference n_test detected_reference detected_test
+  全対比の全列**の TSV を書く（列は `contrast_id feature_id` ＋同定の列 `name ontology inchikey id_evidence annotation_source
+  msms_assigned msi_level`〔`name` は MS-DIAL の確からしさの印を外した名前。いつも `id_evidence` と組で読む〕＋比較の行の全欄
+  `reference test status reason effect_kind n_reference n_test n_units_reference n_units_test detected_reference detected_test
   quantity_judgeable constant_in_group confounded mean_reference mean_test log2fc se ci_low ci_high ci_unavailable_reason statistic
-  df p q presence_p presence_q verdict verdict_reason`。数は有効 10 桁、真偽は `true` / `false`、無い値は空欄、一覧は `,` で結ぶ。
-  メタ行は無い）。omnibus・要因の F があれば `<stem>.ftests<拡張子>` にも書く（`kind effect feature_id name id_level f df1 df2
+  df p q presence_p presence_q presence_verdict verdict verdict_reason`。数は有効 10 桁、真偽は `true` / `false`、無い値は空欄、一覧は `,` で結ぶ。
+  メタ行は無い）。omnibus・要因の F があれば `<stem>.ftests<拡張子>` にも書く（`kind effect feature_id name id_evidence f df1 df2
   f_p f_q`。`kind` は `omnibus` / `factorial`）。`df2`（F の分母の自由度＝`df_prior + df_residual`）が `inf` なのは `df_prior` が ∞
   のとき（F の参照分布は χ²(df1)/df1 の極限。`f_top` も同じ）。空欄は F を計算していない行。`msi_level` は解析フォルダの
   データセットだけ（mzTab-M では空欄）。**差次的エクスポート（`dataset_export_differential`。§11.4 の契約の列）とは別物**。
@@ -607,8 +610,8 @@ volcano の `up` / `down`（§11.2.1）が使う（volcano は比較の補正の
 `dataset_plot(kind="group_intensity" | "species" | "species_pca")` は §11.5〜11.7 の payload 契約（`lipidmix.group_intensity.v1`・
 `lipidmix.species_intensity.v1`・`lipidmix.species_pca.v1`）を `load_dataset` のハンドル（`DatasetState`）から作る。`items` は特徴 ID も
 受ける。`value` は `"share"` / `"intensity"`（`"intensity"` の payload の `value` は `"height"`）。`ncols` は無い。値は `feature_matrix`、
-gap-filled の印は `detected_mask`、群と役割は試料の対応表、MS/MS の裏付けは `.arf` のセルの MS/MS の有無（`.arf2` の `has_msms` では
-ない）と `.arf2` の Name の接頭辞、人の判断は `load_dataset` が読んだ `.arf2` のキュレーション、除外は `dataset_exclude`（試料は描かず、
+gap-filled の印は `detected_mask`、群と役割は試料の対応表、MS/MS の裏付けは同定の証拠の水準が `msms_matched`（MS/MS がライブラリと
+閾値を超えて一致。MS/MS があるだけの `msms_low_score` は数えない。`identity.md` §12.7）、人の判断は `load_dataset` が読んだ `.arf2` のキュレーション、除外は `dataset_exclude`（試料は描かず、
 特徴はクラスにも名前にも入れない）。`species_pca` の payload は `points`（`fitted` が False の点は投影だけ）・`explained_variance_ratio`・
 `pc1_r_top` / `pc1_r_bottom`・`result_id` などで、ローディングの全行は `ds.results[result_id]`。図は `ds.figures[kind]` に置かれ、
 `save_figure(kind=...)` が dpi 300 の PNG と SVG を書く（試料の情報の更新後は作り直しを求められる）。
@@ -709,7 +712,7 @@ false）。どちらも N.D. パネルとして残し、エラーにしない。
 | `groups[]` | `label` と `samples`（解決した試料名。指定順。`dataset_exclude` した試料は含まない） |
 | `low_reliability_samples` | 白抜きで描き、平均・SD から外した試料 |
 | `zero_denominator_samples` | 分母（分母スポットの高さの合計）が 0 で割合を計算できなかった試料。その試料の `share` は null で描かない |
-| `spots[]` | パネルごとに `spot_id` / `name` / `label`（表示名）/ `ontology` / `item`（展開元の項目）/ `adduct` / `mz` / `rt` / `msms`（MS/MS の裏付けの有無）と `groups[]` |
+| `spots[]` | パネルごとに `spot_id` / `name` / `label`（表示名）/ `ontology` / `item`（展開元の項目）/ `adduct` / `mz` / `rt` / `msms`（MS/MS の裏付けの有無＝`id_evidence` が `msms_matched`）/ `id_evidence`（同定の証拠の水準）と `groups[]` |
 | `spots[].groups[].samples[]` | `sample` / `height`（`unit` で表した定量値。行が無ければ 0）/ `share`（分母に対する %。`height` 指定時と分母 0 の試料は null）/ `gap_filled` / `low_reliability`。`height` と `share` は有効数字 6 桁に丸めて返す（平均・SD は丸める前の値で計算する） |
 | `spots[].groups[].mean` / `sd` / `n_in_stats` | `stat` の定義での平均・SD と、その計算に使った試料数（低信頼でなく、`share` なら計算できた試料、`height` なら高さ > 0 の試料）。n = 1 なら SD は null、0 なら平均も null |
 | `excluded` | 除いたスポットの `#<spot_id> <name>`。理由ごとに `internal_standard` / `manual` / `curation` / `auto_likely_wrong` / `standard_only` / `non_lipid`（§11.5 と同じ）と、`require_msms=True` で MS/MS の裏付けがなく除いた `no_msms` |
@@ -857,8 +860,8 @@ ci_high verdict_total clr_log2fc verdict_clr` の TSV（`changed` と `unchanged
 
 **分子種（S）** — `changed`（上昇・下降の内訳つき）/ `unchanged` / `inconclusive` の数。**`inconclusive` は「変わっていない」では
 ない**（同等性の幅に収まった `unchanged` だけが変わっていない）。出方（検出の有無）だけに差があり強度の判定は `inconclusive` の特徴の
-数も別に出す（検出の情報が無いデータでは `null`）。2 群は上位の TSV（`contrast_id feature_id name id_level log2fc ci_low ci_high q`）、
-多群は F で差のある特徴の中の対ごとの数（`pair n_changed n_up n_down`）と上位（`feature_id name id_level f_q`）。
+数も別に出す（検出の情報が無いデータでは `null`）。2 群は上位の TSV（`contrast_id feature_id name id_evidence log2fc ci_low ci_high q`）、
+多群は F で差のある特徴の中の対ごとの数（`pair n_changed n_up n_down`）と上位（`feature_id name id_evidence f_q`）。
 
 **群と向き**:
 - 群が 1 つ以下・群とバッチの完全交絡では比較を回さない（`omitted` に理由）。完全交絡は全群をまとめた表で見る: 多群でまとめた表が

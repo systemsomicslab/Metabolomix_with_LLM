@@ -68,8 +68,10 @@ def loaded(tmp_path):
     write_arf(folder / f"{STEM}_PeakProperties.arf",
               [_group(h, gap=gap, msms=msms) for h, _n, _o, _a, msms, gap in SPOTS])
     arf2 = write_arf2(folder / f"{STEM}.arf2", [
+        # MS-DIAL は `no MS2:` の注釈を MS/MS で照合しない（代表の is_spectrum_match〔Key 16〕が偽）
         arf2_spot_raw(spot_id=i, name=name, ontology=onto, adduct=adduct, mz=700.0, rt=3.0,
-                      matches=[match_result()] if msms else [])
+                      matches=([match_result({16: False} if name.startswith("no MS2:") else None)]
+                               if msms else []))
         for i, (_h, name, onto, adduct, msms, _g) in enumerate(SPOTS)])
     body = json.loads(handle_tools.load_dataset(directory=str(folder)))
     assert body["status"] == "success", body
@@ -370,6 +372,8 @@ def test_require_msms_without_the_evidence_column_is_explained(loaded):
     ds = loaded["ds"]
     for meta in ds.feature_metadata.values():
         meta.pop("msms_assigned", None)
+    for annotation in ds.feature_annotations.values():      # MS-DIAL の判定の欄も無いデータセット
+        annotation["spectrum_matched"] = None
     err = _error(plot_tools.dataset_plot(kind="species", items=["PG"], groups=["ctrl"], require_msms=True))
     assert err["code"] == "DATASET_BAD_REQUEST" and "require_msms" in err["message"]
     assert _species(items=["PG"], groups=["ctrl"])["spots"]        # 要求しなければ描ける

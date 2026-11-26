@@ -71,7 +71,7 @@
 
 1 特徴（`feature_id` = `dataset_feature_search` の特徴 ID = `.arf2` の MasterAlignmentID。イオンモビリティでは連番にならない）の試料別クロマトグラム。`.EIC.aef` はデータセットが覚えているパス（`artifact_paths` の `eic`）から読む。`.EIC.aef` の無いデータセット（mzTab-M だけから読んだもの）は `COMPANION_ARTIFACT_MISSING`。
 
-既定（`output="image"`）は PNG と 1 行の説明。`output="payload"`（または env `LIPIDMIX_PLOT_OUTPUT=payload`）はクライアント中立の構造化 JSON `plot_schema="lipidmix.eic.v1"` で、主要フィールドは `axes`、スポットの `rt`/`mz`、各試料の `series[].x` / `series[].y` / `file_id` / `peak_left` / `peak_top` / `peak_right`。`output_path` を渡さない描画はファイルを作らない。図は `ds.figures["eic"]` に置かれる。
+既定（`output="image"`）は PNG と 1 行の説明。`output="payload"`（または env `LIPIDMIX_PLOT_OUTPUT=payload`）はクライアント中立の構造化 JSON `plot_schema="lipidmix.eic.v1"` で、主要フィールドは `axes`、スポットの `rt`/`mz`、各試料の `series[].x` / `series[].y` / `file_id` / `peak_left` / `peak_top` / `peak_right`、特徴の同定の証拠の水準 `id_evidence`（`identity.md` §12.7。説明の 1 行の名前は、MS/MS の一致に届かなければ `m/z@RT（候補 X、MS1 のみ）` の形）。`output_path` を渡さない描画はファイルを作らない。図は `ds.figures["eic"]` に置かれる。
 
 ### 8.6 `dataset_plot(kind="eic_compounds")` の描画契約
 
@@ -79,7 +79,7 @@
 
 - **1呼び出し1サンプル**。`file_id` は必須。複数サンプルはサンプルごとに呼ぶ。1物質×全サンプルは `dataset_plot(kind="eic")`。
 - 物質は ARF2 の同定情報（データセットの `feature_metadata` の名前・クラス）から選ぶ。`names` は `Name` への大小無視の部分一致、`ontologies` は `Ontology` への大小無視の完全一致で、両者は和集合。
-- 単一の `spot` フィールドは持たない。代わりに `sample`（`file_id` / `sample_name` / `class_id`）を持ち、スポット固有の情報は `series[]` の `spot_id` / `name` / `ontology` / `adduct` / `mz` / `rt` に入る。`series` はRT昇順。
+- 単一の `spot` フィールドは持たない。代わりに `sample`（`file_id` / `sample_name` / `class_id`）を持ち、スポット固有の情報は `series[]` の `spot_id` / `name` / `ontology` / `adduct` / `mz` / `rt` / `id_evidence`（同定の証拠の水準）に入る。`series` はRT昇順。`label`（凡例）は、MS/MS の一致に届かない名前に `（MS1 のみ）` / `（MS/MS の一致が弱い）` を添える。
 - 各系列の `annotation` は `{text: "<脂質名> / <peak_top>", x, y}`。`x`/`y` はピーク頂点に最も近いデータ点の座標で、`y` は正規化後の値。
 - **`selection.dropped[]` を必ず読む。** `spot_id`（= ARF2 `AlignmentID`）で引いた EIC スポットは `rt`/`mz` の一致（±0.02 min / ±0.01 Da）を検証し、通らなかった物質は描かない。除外理由は `rt_mismatch` / `mz_mismatch`（ID対応の崩れ）、`spot_out_of_range`、`file_id_absent`（その試料にトレースが無い）、`below_top_n`（`top_n` 件からあふれた。既定 8 件）の5種。**図に無い＝試料に無い、ではない。** m/z を欠く古い EIC（7.1 節）では照合の前に ARF2 の m/z で補うので m/z 照合は自明に通り、取り違えの検出は RT 照合だけが担う（`caveats` にその旨が出る）。`dropped[]` は除外された物質を毎回すべて挙げる。
 - `caveats[]` は `dropped[]` を理由ごとに1行へ要約したもの（例: `"below_top_n で 276 件を除外しました（詳細は selection.dropped）。"`）。`rt_mismatch` / `mz_mismatch` は最大10件まで物質名を挙げ、超過分は件数のみ。網羅的な一覧は `selection.dropped[]`。

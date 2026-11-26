@@ -429,16 +429,18 @@ def _detection_line(ds) -> str:
 
 
 def _identification_line(ds) -> str:
-    """同定の出所内訳。MS1 注釈と MS/MS 裏付けを入口で区別する。
+    """同定の証拠の水準の内訳（`identity_evidence.level_counts`。MS-DIAL の判定から決める）。
 
-    MCP サーバ指示の「`analytical_checks.msms.band` の PASS と FLAG_ONLY を
-    同一視するな」と同じ趣旨。SML 由来の注釈は m/z 照合だけで付く。
+    SME があるだけでは MS/MS が一致したとは言えない（MS-DIAL の `low score:` の注釈も SME を持つ）。
+    解析フォルダの経路と mzTab-M の経路で同じ行。
     """
-    by = (ds.inchikey_coverage or {}).get("identified_by") or {}
-    return (f"- 同定: MS/MS 証拠あり {by.get('sme', 0)} 件 / "
-            f"MS1 注釈のみ {by.get('sml_only', 0)} 件 / "
-            f"同定なし {by.get('none', 0)} 件"
-            "（MS1 注釈は m/z 照合のみ。MS/MS 裏付けと同一視しないこと）")
+    from metabolomix.analysis import identity_evidence
+
+    counts = identity_evidence.level_counts(ds)
+    return (f"- 同定の水準: MS/MS 一致 {counts['msms_matched']} 件 / "
+            f"MS/MS の一致が弱い {counts['msms_low_score']} 件 / "
+            f"MS1 のみ {counts['ms1_only']} 件 / 同定なし {counts['unannotated']} 件"
+            "（MS-DIAL の判定。一致に届かない名前は候補で、確かな同定と読まない）")
 
 
 def _summary_text(ds, filename: str) -> str:
@@ -475,23 +477,12 @@ def _folder_summary_text(ds, filename: str) -> str:
         f"- サンプル数: {len(ds.sample_names)}",
         f"- 定量種別: {ds.quantification_measure}（.arf の試料ごとの値）",
         f"- InChIKey 付き: {with_inchikey}/{n_features} 件",
-        _folder_identification_line(ds),
+        _identification_line(ds),
         _folder_detection_line(ds),
     ]
     if ds.load_notes:
         lines.append(f"- 読み込みの注記 {len(ds.load_notes)} 件: " + "; ".join(ds.load_notes[:3]))
     return "\n".join(lines)
-
-
-def _folder_identification_line(ds) -> str:
-    """同定の出所内訳（mzTab-M の SME / SML / なしと同じ 3 つに写したもの）。"""
-    sme = {fid for fid, candidates in ds.feature_candidates.items() if candidates}
-    sml_only = {fid for fid, annotation in ds.feature_annotations.items()
-                if fid not in sme and (annotation or {}).get("name")}
-    return (f"- 同定: MS/MS 証拠あり {len(sme)} 件 / "
-            f"MS1 注釈のみ {len(sml_only)} 件 / "
-            f"同定なし {len(ds.feature_ids) - len(sme) - len(sml_only)} 件"
-            "（MS1 注釈は m/z 照合のみ。MS/MS 裏付けと同一視しないこと）")
 
 
 def _folder_detection_line(ds) -> str:

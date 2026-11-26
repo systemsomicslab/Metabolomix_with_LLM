@@ -15,6 +15,7 @@ from __future__ import annotations
 import json
 import math
 
+from metabolomix.analysis import identity_evidence
 from metabolomix.analysis.result_state import dataset_fingerprint
 from metabolomix.analysis.stats.data import SAMPLE_TABLE_POLARITY
 from metabolomix.analysis.stats.preprocess import REMERGE_LOSS, runs_remedy
@@ -23,7 +24,7 @@ from metabolomix.analysis.stats_results import contrast_id_for, sample_ids_by_na
 from metabolomix.core.atomic_io import canonical_hash
 
 __all__ = ["OVERVIEW_SCHEMA", "MAX_PAIRWISE_GROUPS", "group_plan", "group_comparisons", "chain_state",
-           "id_level", "quality_facts", "global_facts", "class_facts", "species_facts",
+           "quality_facts", "global_facts", "class_facts", "species_facts",
            "overview_id", "register_overview"]
 
 OVERVIEW_SCHEMA = "lipidmix.overview.v1"
@@ -123,17 +124,10 @@ def chain_state(ds, *, curation_judgments: int | None) -> dict:
     return state
 
 
-def id_level(ds, fid: str) -> str:
-    """同定の証拠の水準: `msms`（MS/MS の候補あり）/ `ms1`（MS1 注釈のみ）/ `none`（load_dataset の要約と同じ 3 分類）。"""
-    if (getattr(ds, "feature_candidates", None) or {}).get(fid):
-        return "msms"
-    if ((getattr(ds, "feature_annotations", None) or {}).get(fid) or {}).get("name"):
-        return "ms1"
-    return "none"
-
-
 def _name(ds, fid: str) -> str:
-    return str(((getattr(ds, "feature_metadata", None) or {}).get(fid) or {}).get("name") or "")
+    """表に出す名前。MS/MS がライブラリと一致した同定は名前そのもの、それに届かない名前は
+    `m/z@RT（候補 X、MS1 のみ）` の形（`identity_evidence.display_name`）。"""
+    return identity_evidence.display_name(ds, fid)
 
 
 # --- 品質 ----------------------------------------------------------------------------------
@@ -546,8 +540,9 @@ def species_facts(ds, *, record: dict | None, plan: dict, top_n: int, pairs_omit
         ranked = sorted((r for r in rows if r["verdict"] == "changed" and r["q"] is not None),
                         key=lambda r: (r["q"], r["feature_id"]))
         top = ranked[:top_n]
-        table = _tsv(["contrast_id", "feature_id", "name", "id_level", "log2fc", "ci_low", "ci_high", "q"],
-                     [[r["contrast_id"], r["feature_id"], _name(ds, r["feature_id"]), id_level(ds, r["feature_id"]),
+        table = _tsv(["contrast_id", "feature_id", "name", "id_evidence", "log2fc", "ci_low", "ci_high", "q"],
+                     [[r["contrast_id"], r["feature_id"], _name(ds, r["feature_id"]),
+                       identity_evidence.id_evidence(ds, r["feature_id"]),
                        _g(r["log2fc"]), _g(r["ci_low"]), _g(r["ci_high"]), _g(r["q"])] for r in top])
         ids = [r["feature_id"] for r in top]
         nxt = (f'dataset_plot(kind="volcano", result_id="{rid}", contrast_id="{cid}")'
@@ -573,8 +568,9 @@ def species_facts(ds, *, record: dict | None, plan: dict, top_n: int, pairs_omit
           pairs={row[0]: row[1:] for row in pair_rows}, pairs_omitted=pairs_omitted)
     ranked = sorted(sig.values(), key=lambda o: (o["f_q"], o["feature_id"]))
     top = ranked[:top_n]
-    table = _tsv(["feature_id", "name", "id_level", "f_q"],
-                 [[o["feature_id"], _name(ds, o["feature_id"]), id_level(ds, o["feature_id"]), _g(o["f_q"])]
+    table = _tsv(["feature_id", "name", "id_evidence", "f_q"],
+                 [[o["feature_id"], _name(ds, o["feature_id"]), identity_evidence.id_evidence(ds, o["feature_id"]),
+                   _g(o["f_q"])]
                   for o in top])
     ids = [o["feature_id"] for o in top]
     nxt = (f'dataset_feature_search(result_ids=["{rid}"], feature_ids={_j(ids[:5])})' if ids

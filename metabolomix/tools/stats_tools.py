@@ -203,13 +203,13 @@ def dataset_preprocess(
 
 #: 戻り値・記録の警告で、長い一覧を切るキー（エンジンの注意が持つ一覧）。
 _WARNING_LIST_KEYS = ("samples", "sample_ids", "unit_ids", "examples", "subjects")
-_TOP_COLUMNS = ["contrast_id", "feature_id", "name", "id_level", "detected_ref", "detected_test",
+_TOP_COLUMNS = ["contrast_id", "feature_id", "name", "id_evidence", "detected_ref", "detected_test",
                 "log2fc", "ci_low", "ci_high", "q", "verdict"]
 #: 量を判定できず、検出の比較が効果の行（presence_q の小さい順）の列。
-_PRESENCE_TOP_COLUMNS = ["contrast_id", "feature_id", "name", "id_level", "detected_ref", "detected_test",
+_PRESENCE_TOP_COLUMNS = ["contrast_id", "feature_id", "name", "id_evidence", "detected_ref", "detected_test",
                          "presence_p", "presence_q"]
 #: F 検定の上位（omnibus・要因の効果）の列。
-_F_TOP_COLUMNS = ["effect", "feature_id", "name", "id_level", "f", "df1", "df2", "f_q"]
+_F_TOP_COLUMNS = ["effect", "feature_id", "name", "id_evidence", "f", "df1", "df2", "f_q"]
 #: top の件数の上限（戻り値を肥大させない）。
 _TOP_N_MAX = 50
 
@@ -548,7 +548,8 @@ def _detected(row: dict, side: str) -> str:
 
 def _top_table(ds, rows, cids, limit: int) -> tuple[str, dict[str, int]]:
     """対比ごとに changed の上位（q の小さい順）を TSV（列名は 1 回）にする。無ければ空文字。
-    名前は `feature_metadata`、無ければ `feature_annotations`（MS1 注釈）から。`id_level` は msms / ms1 / none。
+    名前は `compare_table.identity_of` の `display_name`（MS/MS の一致に届かない名前は `m/z@RT（候補 X、MS1 のみ）`）、
+    `id_evidence` は同定の証拠の水準（msms_matched / msms_low_score / ms1_only / unannotated）。
     `detected_ref` / `detected_test` は群ごとの検出（検出した単位 / 群の単位）。
     2 つ目の戻り値は `limit` で載せきれなかった対比 → 行数（載せきれたら空）。"""
     lines, more = [], {}
@@ -560,7 +561,7 @@ def _top_table(ds, rows, cids, limit: int) -> tuple[str, dict[str, int]]:
             more[cid] = len(changed) - limit
         for r in changed[:limit]:
             ident = compare_table.identity_of(ds, r["feature_id"])
-            lines.append("\t".join([cid, str(r["feature_id"]), _clean(ident["name"]), ident["id_level"],
+            lines.append("\t".join([cid, str(r["feature_id"]), _clean(ident["display_name"]), ident["id_evidence"],
                                     _detected(r, "reference"), _detected(r, "test"),
                                     _fmt(r["log2fc"]), _fmt(r["ci_low"]), _fmt(r["ci_high"]),
                                     _fmt(r["q"], ".3g"), r["verdict"]]))
@@ -579,7 +580,7 @@ def _presence_top_table(ds, rows, cids, limit: int) -> tuple[str, dict[str, int]
             more[cid] = len(hits) - limit
         for r in hits[:limit]:
             ident = compare_table.identity_of(ds, r["feature_id"])
-            lines.append("\t".join([cid, str(r["feature_id"]), _clean(ident["name"]), ident["id_level"],
+            lines.append("\t".join([cid, str(r["feature_id"]), _clean(ident["display_name"]), ident["id_evidence"],
                                     _detected(r, "reference"), _detected(r, "test"),
                                     _fmt(r["presence_p"], ".3g"), _fmt(r["presence_q"], ".3g")]))
     return ("\n".join(["\t".join(_PRESENCE_TOP_COLUMNS), *lines]) if lines else ""), more
@@ -604,7 +605,7 @@ def _f_top_table(ds, engine: dict, limit: int) -> tuple[str, dict[str, int]]:
             more[effect] = len(hits) - limit
         for r in hits[:limit]:
             ident = compare_table.identity_of(ds, r["feature_id"])
-            lines.append("\t".join([effect, str(r["feature_id"]), _clean(ident["name"]), ident["id_level"],
+            lines.append("\t".join([effect, str(r["feature_id"]), _clean(ident["display_name"]), ident["id_evidence"],
                                     _fmt(r["f"]), _fmt(r["df1"]), _fmt(r["df2"]), _fmt(r["f_q"], ".3g")]))
     return ("\n".join(["\t".join(_F_TOP_COLUMNS), *lines]) if lines else ""), more
 

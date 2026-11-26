@@ -76,18 +76,24 @@ MS/MS を同定確度の根拠にするときの読み方（ツールの戻り�
 
 決め方（上から先に当てはまったもの）:
 
-1. キュレーションで置き換えた → `curated`。
-2. 名前が無い → `unannotated`。
-3. **MS-DIAL の判定の欄**（mzTab-M の SML の `opt_global_spectrum_matched` / `opt_global_ms2_presence`。`.arf2` は代表の
+1. キュレーションで置き換えた → `curated`（差の書き出しと根拠バンドルだけ）。
+2. `library_msms_qualify(spot_id=…)` で判定し直した → `qualified` は目標の名前で `msms_matched`、今の同定を目標にした
+   `not_qualified` は `msms_low_score`（戻り値の `identity_update`。別の物質を目標にした `not_qualified` と `not_evaluable` は変えない。
+   データセットを読み直すと消える）。
+3. 名前が無い → `unannotated`。
+4. **MS-DIAL の判定の欄**（mzTab-M の SML の `opt_global_spectrum_matched` / `opt_global_ms2_presence`。`.arf2` は代表の
    `is_spectrum_match` と MS/MS の有無から同じ欄を作る）: 一致が真 → `msms_matched`、一致が偽で MS/MS がある → `msms_low_score`、
    どちらも偽 → `ms1_only`。
-4. 名前の印: `low score:` → `msms_low_score`、`no MS2:` / `w/o MS2:` → `ms1_only`。
-5. 判定の欄も印も無く、SME の同定がある → `msms_matched`（判定の欄を持たない古い mzTab-M。脂質の弱い一致はここでは区別できない）。
-6. それ以外（名前だけ）→ `ms1_only`。
+5. 名前の印: `low score:` → `msms_low_score`、`no MS2:` / `w/o MS2:` → `ms1_only`。
+6. 判定の欄も印も無く、SME の同定がある → `msms_matched`（判定の欄を持たない古い mzTab-M。脂質の弱い一致はここでは区別できない）。
+7. それ以外（名前だけ）→ `ms1_only`。
 
 **脂質（研究室 MSP と LBM）の名前は、一致が弱くても MS/MS が無くても印を付けない**（r2 の MTBLS6965 で確認: 一致が偽の行が
 陽イオン 99・陰イオン 318 あり、どれも名前に印が無い）。印の無い名前を確かな名前と読まない。判定の欄を名前の印より先に読むのはこのため。
-差の書き出し（契約 v2 の `id_evidence` 列）と根拠バンドル（evidence-v4 の注釈の行）はこの水準を書く。
+名前を出す出力はどれもこの水準を並べる: `load_dataset` の要約（「同定の水準」の行）・`dataset_overview`（`counts.id_evidence` と
+上位の表）・`dataset_compare` の `top` / `presence_top` / `f_top` と全行の表・`dataset_feature_search`（窓と目標の行の `id_evidence`）・
+差の書き出し（契約 v2 の `id_evidence` 列）・根拠バンドル（evidence-v4 の注釈の行）。要約の表（概観と比較の上位）の `name` は、
+`msms_matched` に届かない名前を `m/z@RT（候補 X、MS1 のみ）` / `m/z@RT（候補 X、MS/MS の一致が弱い）` と書く。
 
 ## 13. mzTab-M 経路の同定は別トピック
 

@@ -124,7 +124,8 @@ def test_inchikey_matching_output_is_unchanged():
     assert canonical_hash(out) == PINNED_MATCH_HASH
 
 
-PINNED_MATCH_HASH = "114bf20c06306d0e2e79fdc6d938da8331c4590319dfcb3d7f863b615f7f11e4"
+# r2 の 12 で候補の行に id_evidence を足した（その列を除けば前の値 114bf20c… と同じ）
+PINNED_MATCH_HASH = "9f4f16e347287e8aa4954efc00ad32fdde7454f3af5be9c6c1d350358752f409"
 
 
 # ---------- 種の目標の照合 ----------

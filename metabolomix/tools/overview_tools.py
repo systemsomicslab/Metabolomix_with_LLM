@@ -13,7 +13,7 @@ import json
 
 from mcp.types import ToolAnnotations
 
-from metabolomix.analysis import overview, stats_records, stats_results
+from metabolomix.analysis import identity_evidence, overview, stats_records, stats_results
 from metabolomix.analysis.dataset_export import exploratory_reason
 from metabolomix.analysis.result_state import dataset_fingerprint
 from metabolomix.analysis.stats import pca as stats_pca
@@ -151,10 +151,9 @@ def _counts(ds, study, prepared) -> dict:
     for s in study.samples:
         if s.include:
             roles[s.role or "unknown"] = roles.get(s.role or "unknown", 0) + 1
-    levels = {"msms": 0, "ms1": 0, "none": 0}
-    for fid in ds.feature_ids:
-        levels[overview.id_level(ds, fid)] += 1
-    return {"samples_by_role": roles, "n_features": len(ds.feature_ids), "id_levels": levels}
+    # 同定の証拠の水準ごとの特徴の数（MS-DIAL の判定。名前だけで確かな同定と読まない）
+    levels = identity_evidence.level_counts(ds)
+    return {"samples_by_role": roles, "n_features": len(ds.feature_ids), "id_evidence": levels}
 
 
 def _compare(ds, study, prepared, config, inputs, comps):

@@ -125,9 +125,9 @@ def test_compare_summary_counts_reasons_and_lists_presence(tmp_path):
     assert out["bh_population"]["n_not_judgeable_by_contrast"] == {contrast["contrast_id"]: 1}
     assert "f3" not in out["top"]
     header, *lines = out["presence_top"].splitlines()
-    assert header.split("	") == ["contrast_id", "feature_id", "name", "id_level", "detected_ref",
+    assert header.split("\t") == ["contrast_id", "feature_id", "name", "id_evidence", "detected_ref",
                                    "detected_test", "presence_p", "presence_q"]
-    row = dict(zip(header.split("	"), lines[0].split("	")))
+    row = dict(zip(header.split("\t"), lines[0].split("\t")))
     assert row["feature_id"] == "f3" and row["detected_ref"] == "6/6" and row["detected_test"] == "0/6"
 
 
@@ -138,7 +138,7 @@ def test_export_and_bundle_blank_the_quantity_of_not_judgeable_rows(tmp_path):
     export_dataset_result(ds, ds.last_differential, path)
     lines = path.read_text(encoding="utf-8").splitlines()
     meta = [line for line in lines if line.startswith("#")]
-    body = [line.split("	") for line in lines if not line.startswith("#")]
+    body = [line.split("\t") for line in lines if not line.startswith("#")]
     assert body[0] == export_contract.EXPORT_COLUMNS
     rows = {r[0]: dict(zip(body[0], r)) for r in body[1:]}
     absent = rows["f3"]
@@ -156,7 +156,7 @@ def test_export_and_bundle_blank_the_quantity_of_not_judgeable_rows(tmp_path):
     bundle = tmp_path / "bundle"
     evidence_export.export_dataset_evidence(ds, ds.last_differential, bundle, polarity="positive")
     with (bundle / "features.tsv").open(encoding="utf-8", newline="") as stream:
-        features = {r["feature_id"]: r for r in csv.DictReader(stream, delimiter="	")}
+        features = {r["feature_id"]: r for r in csv.DictReader(stream, delimiter="\t")}
     assert features["f3"]["quantity_judgeable"] == "false" and features["f3"]["log2fc"] == ""
     assert (features["f3"]["detected_a"], features["f3"]["detected_b"]) == ("6", "0")
     manifest = json.loads((bundle / "manifest.json").read_text(encoding="utf-8"))

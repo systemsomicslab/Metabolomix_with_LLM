@@ -143,7 +143,7 @@ v2 の実験情報シートは、既知の列（と任意の `subject_id`）の�
 | `with_inchikey` | InChIKey が付いた特徴数（SME・SML 合算） |
 | `by_source` | `database_identifier` / `msp_library` / `inchi_derived` / `smiles_derived` / `none` の内訳。全特徴を 1 回ずつ数える |
 | `rdkit_available` | RDKit で構造から導出できる環境か。`False` なら `smiles` / `inchi` 経路は黙って落ちる |
-| `identified_by` | 同定の出所の内訳。`sme`（MS/MS 証拠あり）/ `sml_only`（MS1 注釈だけ）/ `none` |
+| `identified_by` | 同定の出所の内訳。`sme`（SME がある）/ `sml_only`（SML の注釈だけ）/ `none`。**SME があっても MS/MS が一致したとは限らない**（MS-DIAL の `low score:` の注釈も SME を持つ）。証拠の水準は `identity.md` §12.7 の `id_evidence`（`load_dataset` の要約の「同定の水準」の行） |
 | `msp_lookup` | MSP 表の使用状況。`status`（`used` / `no_msp` / `unavailable` / `not_applicable`）、`file`（MSP のファイル名だけ）、`resolved` / `conflicting_names` / `unmatched`（照合の試行回数: 特徴ごとの SME 最良証拠 1 件と、SML 行 × 参照特徴）。`conflicting_names` は同じ名前に別の InChIKey が MSP にあって付けなかった数 |
 
 **同名衝突の特徴単位の印**: `conflicting_names` は試行回数の合計で、どの特徴かは分からない。名前から InChIKey を引こうとして MSP に同じ名前の別の InChIKey があり（どれにも決めず）、構造（InChI / SMILES）からも RDKit で導けずに InChIKey が空のまま残った特徴には `inchikey_name_conflict: true` が付く（最良証拠は `feature_metadata[fid]`、SME 候補は候補ごと、SML の注釈は注釈ごと。曖昧な SML 注釈はどれかの行が衝突なら付く）。構造から導けた InChIKey（`inchi_derived` / `smiles_derived`）には付かない（`conflicting_names` には数える）。`dataset_feature_search` の窓の行は `inchikey_ambiguity` 列に `name_conflict` を出す（無ければ空）。印の付いた特徴の InChIKey が空なのは「未同定」ではなく「同名の物質が複数あって決めなかった」。差次的エクスポートの列は変えない（InChIKey の無い行として扱う）。

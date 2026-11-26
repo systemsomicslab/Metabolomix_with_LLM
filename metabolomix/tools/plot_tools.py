@@ -34,6 +34,7 @@ from metabolomix.core.mcp_errors import missing_state, mztab_error
 from metabolomix.core.serialization import json_payload
 from metabolomix.core.tool_helpers import is_stat_pca, stat_pca_rows
 from metabolomix.dataset.artifacts import artifact_path
+from metabolomix.analysis import identity_evidence
 from metabolomix.plots import eic as eic_plot
 from metabolomix.plots import pca_loadings as loadings_plot
 from metabolomix.plots import group_intensity as group_intensity_plot
@@ -361,7 +362,9 @@ def _eic(ds, req: _Request) -> dict:
                          "別の特徴のクロマトグラムを見ているかもしれません。")
     payload = eic_plot.build_eic_plot_payload(spot, path, title=req.title)
     payload["caveats"].extend(notes)
-    name = meta.get("name") or fid
+    # 同定の証拠の水準（MS-DIAL の判定）。MS/MS の一致に届かない名前は候補として書く
+    payload["id_evidence"] = identity_evidence.id_evidence(ds, fid)
+    name = identity_evidence.display_name(ds, fid) or fid
     caption = (f"EIC（feature {fid} {name}、m/z {spot['mz']:.4f}、RT {spot['rt']:.2f} min）: "
                f"{len(payload['series'])} 試料のクロマトグラム。")
     return _record("eic", payload, title=req.title, caption=caption)
@@ -398,6 +401,12 @@ def _eic_compounds(ds, req: _Request) -> dict:
             ontologies=req.ontologies, caveats=caveats, total_matched=total_matched)
     except ValueError as exc:
         raise _bad(str(exc)) from exc
+    # 同定の証拠の水準を系列に並べ、MS/MS の一致に届かない名前は凡例でも候補と分かるように書く
+    for item in payload["series"]:
+        level = identity_evidence.id_evidence(ds, str(item["spot_id"]))
+        item["id_evidence"] = level
+        if level in identity_evidence.LEVEL_TEXT:
+            item["label"] = f"{item['label']}（{identity_evidence.LEVEL_TEXT[level]}）"
     selection = payload["selection"]
     drawn = "、".join(item["label"] for item in payload["series"]) or "なし"
     sample = payload["sample"].get("sample_name") or f"FileID {file_id}"

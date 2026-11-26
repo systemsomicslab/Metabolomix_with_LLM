@@ -27,6 +27,7 @@ import re
 
 import numpy as np
 
+from metabolomix.analysis import identity_evidence
 from metabolomix.analysis.dataset_analysis import included_sample_indices
 from metabolomix.analysis.result_state import is_current
 from metabolomix.analysis.stats_results import as_two_group, contrast_ids, split_result_ref
@@ -410,7 +411,7 @@ EVIDENCE_LEVELS = ("sme_match", "sml_match", "unannotated")
 #: 候補行の列（この順で TSV にする）。
 CANDIDATE_COLUMNS = (
     "target_id", "feature_id", "adduct", "adduct_tier", "theoretical_mz", "mz", "ppm",
-    "rt", "delta_rt", "evidence", "sme_rank", "annotated_name", "annotated_inchikey",
+    "rt", "delta_rt", "evidence", "id_evidence", "sme_rank", "annotated_name", "annotated_inchikey",
     "qualified", "reasons",
 )
 
@@ -663,6 +664,9 @@ def match_target(ds, target: dict, *, max_results: int,
             "rt": rt,
             "delta_rt": delta_rt,
             "evidence": evidence,
+            # 特徴の同定の証拠の水準（MS-DIAL の判定）。`evidence` は目標と何で一致したか（SME / SML）で、
+            # SME で一致しても MS/MS の一致が弱い（msms_low_score）ことがある
+            "id_evidence": identity_evidence.id_evidence(ds, fid),
             "sme_rank": identity["sme_rank"],
             "annotated_name": identity["name"],
             "annotated_inchikey": identity["inchikey"],
@@ -851,7 +855,7 @@ def estimate_rt_offset(ds, targets: list[dict], *, mz_array: np.ndarray | None =
 #: 窓検索の行の列（この順で TSV にする）。`inchikey_ambiguity` は名前から InChIKey を引いたとき
 #: 研究室 MSP に同じ名前の別の InChIKey があり、構造からも導けず InChIKey が空のまま残った特徴の印
 #: （`name_conflict`。無ければ空）。
-WINDOW_COLUMNS = ("feature_id", "mz", "rt", "evidence", "name", "inchikey", "adduct", "n_sme",
+WINDOW_COLUMNS = ("feature_id", "mz", "rt", "evidence", "id_evidence", "name", "inchikey", "adduct", "n_sme",
                   "ontology", "n_detected", "normalized", "msi_level", "inchikey_ambiguity")
 
 #: 特徴ごとの統計の行の列。`detected_a/b` は注入単位の検出数（マスクから数え直す）、`detected_units_a/b`・
@@ -1020,6 +1024,9 @@ def search_window(ds, *, feature_ids: list[str] | None, min_mz, max_mz, min_rt, 
             "mz": float(mz) if _is_number(mz) else None,
             "rt": float(rt) if _is_number(rt) else None,
             **_window_identity(ds.feature_candidates.get(fid), annotation),
+            # 同定の証拠の水準（MS-DIAL の判定）。`evidence` は何が付いているか（SME / SML）だけで、SME があっても
+            # MS/MS の一致が弱い（msms_low_score）ことがある
+            "id_evidence": identity_evidence.id_evidence(ds, fid),
             "ontology": meta.get("ontology") or annotation.get("ontology") or None,
             "n_detected": None if counts is None else int(counts[index]),
             "normalized": ident.get("normalized"),

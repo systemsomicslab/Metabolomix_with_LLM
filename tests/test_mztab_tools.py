@@ -517,12 +517,12 @@ _SML_ONLY_MZTAB = textwrap.dedent("""\
 
 
 def test_the_load_summary_separates_evidence_from_ms1_annotation(tmp_path):
-    """LLM が MS1 注釈を MS/MS 裏付けと取り違えないよう、入口で分けて言う。"""
+    """LLM が MS1 注釈を MS/MS 裏付けと取り違えないよう、入口で同定の水準ごとに分けて言う。"""
     from metabolomix.tools.handle_tools import load_dataset
     p = tmp_path / "Height_sml.mzTab"
     p.write_text(_SML_ONLY_MZTAB, encoding="utf-8")
 
     text = load_dataset(mztab_path=str(p))
 
-    assert "MS/MS 証拠あり 0 件" in text
-    assert "MS1 注釈のみ 1 件" in text
+    assert "MS/MS 一致 0 件" in text and "MS/MS の一致が弱い 0 件" in text
+    assert "MS1 のみ 1 件" in text and "同定なし 1 件" in text

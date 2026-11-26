@@ -13,8 +13,9 @@
 無限大は `inf` と書く（F の `df2` は事前分布の自由度 `df_prior` が ∞ のとき ∞＝χ² の極限で、空欄の「計算していない」と
 区別する）。`confounded` は `true`（その対比が完全交絡）/ `false` / 空欄（バッチ不明で評価できない。交絡なしではない）。
 同定の列は `feature_metadata`（`.arf2` / mzTab-M SME）を先に、無ければ `feature_annotations`（SML。
-MS1 注釈）から取る。`id_level` は `msms` / `ms1` / `none`（`overview.id_level` と同じ 3 分類）、`msi_level`
-は道具が付けた MSI の水準（解析フォルダのデータセットだけが持つ。mzTab-M では空欄）。
+MS1 注釈）から取る。`name` は MS-DIAL の確からしさの印（`low score:` など）を外した名前で、`id_evidence` は同定の
+証拠の水準（`msms_matched` / `msms_low_score` / `ms1_only` / `unannotated`。`identity_evidence`）。名前を読むときは
+いつも水準と組で読む。`msi_level` は道具が付けた MSI の水準（解析フォルダのデータセットだけが持つ。mzTab-M では空欄）。
 MCP・セッションには依存しない（`ds` と比較の記録を受け取って書くだけ）。
 """
 from __future__ import annotations
@@ -22,13 +23,13 @@ from __future__ import annotations
 import math
 from pathlib import Path
 
-from metabolomix.analysis.overview import id_level
+from metabolomix.analysis import identity_evidence
 from metabolomix.core.atomic_io import atomic_write_bytes
 
 __all__ = ["COLUMNS", "FTEST_COLUMNS", "IDENTITY_COLUMNS", "ftests_path", "identity_of",
            "write_compare_tables"]
 
-IDENTITY_COLUMNS = ("name", "ontology", "inchikey", "id_level", "annotation_source",
+IDENTITY_COLUMNS = ("name", "ontology", "inchikey", "id_evidence", "annotation_source",
                     "msms_assigned", "msi_level")
 _STAT_COLUMNS = ("reference", "test", "status", "reason", "effect_kind", "n_reference", "n_test",
                  "n_units_reference", "n_units_test",
@@ -37,18 +38,21 @@ _STAT_COLUMNS = ("reference", "test", "status", "reason", "effect_kind", "n_refe
                  "ci_unavailable_reason", "statistic", "df", "p", "q", "presence_p", "presence_q",
                  "presence_verdict", "verdict", "verdict_reason")
 COLUMNS = ("contrast_id", "feature_id", *IDENTITY_COLUMNS, *_STAT_COLUMNS)
-FTEST_COLUMNS = ("kind", "effect", "feature_id", "name", "id_level", "f", "df1", "df2", "f_p", "f_q")
+FTEST_COLUMNS = ("kind", "effect", "feature_id", "name", "id_evidence", "f", "df1", "df2", "f_p", "f_q")
 
 
 def identity_of(ds, fid: str) -> dict:
-    """特徴 1 つの同定の列（`IDENTITY_COLUMNS` のキー）。"""
+    """特徴 1 つの同定の列（`IDENTITY_COLUMNS` のキー）と、表に出す名前 `display_name`
+    （`identity_evidence.display_name`。MS/MS の一致に届かない名前は `m/z@RT（候補 X、MS1 のみ）`）。"""
     meta = (getattr(ds, "feature_metadata", None) or {}).get(fid) or {}
     ann = (getattr(ds, "feature_annotations", None) or {}).get(fid) or {}
     ident = meta.get("identity") or {}
-    return {"name": meta.get("name") or ann.get("name") or "",
+    evidence = identity_evidence.feature_evidence(ds, fid)
+    return {"name": evidence["name"] or "",
             "ontology": meta.get("ontology") or ann.get("ontology") or "",
             "inchikey": meta.get("inchikey") or ann.get("inchikey") or "",
-            "id_level": id_level(ds, fid),
+            "id_evidence": evidence["level"],
+            "display_name": identity_evidence.display_name(ds, fid),
             "annotation_source": meta.get("annotation_source") or "",
             "msms_assigned": meta.get("msms_assigned"),
             "msi_level": ident.get("msi_level")}

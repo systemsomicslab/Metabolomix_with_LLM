@@ -283,6 +283,9 @@ class DatasetState:
         # （`sample_meta` の編集と同じ扱い）。前処理（`dataset_analysis`）が行列から外す。
         self.excluded_samples: dict[str, str] = {}
         self.excluded_features: dict[str, str] = {}
+        # identity_requalified: 特徴 ID -> `library_msms_qualify` で判定し直した同定（`analysis.identity_evidence.
+        # record_requalification`。`{verdict, rule_hash, name, inchikey}`）。同定の証拠の水準を MS-DIAL の判定より先に決める。
+        self.identity_requalified: dict[str, dict] = {}
         # quant_state: 定量の工程（metabolomix/quant）が置く受け渡し。統計側は normalized / method / unit と、統合した
         # データセットの polarity_runs / source_sample_names を読む（読み手の一覧は docs/output_format/quant.md §3）。
         self.quant_state: dict | None = None

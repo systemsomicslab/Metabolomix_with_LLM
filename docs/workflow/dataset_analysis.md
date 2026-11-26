@@ -73,8 +73,8 @@ QC/blank/unknown/standard・`include=false` を比較群に混ぜない。
 - 手順 20: `run_spec_v2` が登録済みの行列で比較する（交絡は `compare` が対比ごとにも調べ、既定では止めずに印を付ける）。
 - 手順 21: 結果を `ds.results[result_id]` と `ds.last_differential` に置く（記録に `p_adjust_method`）。
 - 手順 22: `output_path` があれば全行の TSV（と F 検定の TSV）を書く。手順 23・24 の記録は親を行列の前処理の記録にして
-  `reports/stats/` へ追記する（どちらも書けなくても比較は成功）。戻り値の `top` / `f_top` の名前と `id_level` は手順 22 と同じ
-  `identity_of` で引く。
+  `reports/stats/` へ追記する（どちらも書けなくても比較は成功）。戻り値の `top` / `presence_top` / `f_top` の名前（`display_name`）と
+  `id_evidence` は手順 22 と同じ `identity_of`（中身は `analysis/identity_evidence.py`）で引く。
 
 1. metabolomix/tools/stats_tools.py  dataset_compare()
 2. └─ metabolomix/tools/stats_tools.py  _design_and_comparisons()

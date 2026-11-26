@@ -524,7 +524,8 @@ def _bad_mz_tol_ppm(value) -> bool:
 
 # ---------- MS/MS の合否 ----------
 
-@mcp.tool(annotations=ToolAnnotations(readOnlyHint=True), structured_output=False)
+@mcp.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=True),
+          structured_output=False)
 def library_msms_qualify(rules: dict, spot_id: int | None = None,
                          precursor_mz: float | None = None, rt: float | None = None,
                          ion_mode: str | None = None, arf2_path: str | None = None,
@@ -542,6 +543,10 @@ def library_msms_qualify(rules: dict, spot_id: int | None = None,
     組成が前駆体の組成に含まれるか）は見ない。`rule_hash` は正規化した規則から作る。
     `target_rank` と `top1_is_target`（1 位が目標か）を返し、`spot_id` のスポットに MS-DIAL の注釈があれば `msdial_name`・
     `msdial_rank`・`top_differs_from_msdial` も返す。
+    `spot_id` で判定したとき、判定はデータセットの同定の証拠の水準を MS-DIAL の判定より先に決める（`identity_update`）:
+    `qualified` ならその特徴は目標の名前で `msms_matched`、今の同定を目標にした `not_qualified` なら `msms_low_score`
+    （別の物質を目標にした `not_qualified` と `not_evaluable` は変えない）。概観・比較の top・検索・書き出しがこの水準を読む。
+    データセットを読み直すと消える（同じ規則で呼び直せば同じ水準になる）。
 
     mz_tol_ppm: 前駆体の窓（MS-DIAL と同じく m/z 500 を超えたら ppm で広がる）に重ねる ppm の絞り込み（任意、0 より大きい数）。
         使った窓は `query`（`mz_tol`・`mz_window`・`mz_tol_ppm`）に出る。
@@ -621,14 +626,58 @@ def library_msms_qualify(rules: dict, spot_id: int | None = None,
         columns.append("passes_dbs_cutoffs")
     if "lipid_species" in normalized["target"]:
         columns += ["lipid_species", "species_route"]
+    identity_update = _requalify_identity(holder, spot_id, outcome, normalized, matched["scored"],
+                                          base["rule_hash"])
     return json_payload(round_floats({
         "status": "success", **library_tools.identified_by_lbm(holder, spot_id),
         **outcome, **base,
+        **({"identity_update": identity_update} if identity_update else {}),
         **matching.msdial_agreement(matched["scored"], annotation),
         **({"dbs_cutoffs": cutoffs} if cutoffs else {}),
         "n_candidates": matched["n_candidates"],
         "candidates": rows_table(rows, columns),
     }))
+
+
+def _requalify_identity(holder, spot_id, outcome: dict, rules: dict, scored: list, rule_hash: str) -> dict | None:
+    """`spot_id` の特徴の同定の証拠の水準を、この判定で置き換える（r2 の 12）。置き換えたら `{feature_id, id_evidence,
+    name, rule_hash}`、置き換えなければ None。
+
+    `qualified` は目標の名前で `msms_matched`。`not_qualified` は、目標が今の同定（InChIKey の先頭ブロックか脂質の種）と
+    同じときだけ `msms_low_score`（別の物質を目標にして合わなかったことは、今の同定の確からしさを変えない）。
+    """
+    from metabolomix.analysis import identity_evidence, msms_rules
+
+    ds = holder.dataset
+    fid = None if spot_id is None else str(spot_id)
+    if ds is None or fid is None or fid not in ds.feature_ids:
+        return None
+    verdict = outcome["verdict"]
+    if verdict == "not_evaluable":
+        return None
+    target = rules["target"]
+    if verdict == "qualified":
+        rank = outcome.get("target_rank")
+        record = scored[rank - 1][0] if rank else {}
+        name = record.get("name") or target.get("lipid_species")
+        inchikey = record.get("inchikey") or None
+    else:
+        current = identity_evidence.feature_evidence(ds, fid)
+        meta = ds.feature_metadata.get(fid) or {}
+        annotation = ds.feature_annotations.get(fid) or {}
+        if "lipid_species" in target:
+            same = (current["name"] is not None
+                    and msms_rules.record_lipid_species({"name": current["name"]})[0] == target["lipid_species"])
+        else:
+            key = meta.get("inchikey") or annotation.get("inchikey") or ""
+            same = bool(key) and key.strip()[:14].upper() == target["inchikey_block"]
+        if not same:
+            return None
+        name = inchikey = None
+    identity_evidence.record_requalification(ds, fid, verdict=verdict, rule_hash=rule_hash, name=name,
+                                             inchikey=inchikey)
+    evidence = identity_evidence.feature_evidence(ds, fid)
+    return {"feature_id": fid, "id_evidence": evidence["level"], "name": evidence["name"], "rule_hash": rule_hash}
 
 
 # ---------- 同族列 ----------

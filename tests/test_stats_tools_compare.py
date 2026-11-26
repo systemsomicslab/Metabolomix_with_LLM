@@ -78,15 +78,17 @@ def test_two_groups_default_moderated_t_summary_shape(ds):
     assert c["large_changes"] >= 3
     assert c["presence"]["available"] is True
     lines = out["top"].splitlines()
-    assert lines[0].split("\t") == ["contrast_id", "feature_id", "name", "id_level", "detected_ref",
+    assert lines[0].split("\t") == ["contrast_id", "feature_id", "name", "id_evidence", "detected_ref",
                                     "detected_test", "log2fc", "ci_low", "ci_high", "q", "verdict"]
     assert c["verdict_reasons"].get("q_below_threshold", 0) == c["verdicts"]["changed"]
     assert sum(c["verdict_reasons"].values()) == 10
     assert c["presence"]["n_presence_only"] == 0 and "presence_top" not in out
     assert 1 < len(lines) <= 11
     first = lines[1].split("\t")
-    assert first[0] == "T_vs_C" and first[-1] == "changed" and first[2].startswith("F")
-    assert first[3] == "none"                                  # 候補も注釈も無い合成データ
+    # 合成データの名前は判定の欄も SME も無い＝MS1 のみの候補（m/z と RT が無いので「候補 F0（MS1 のみ）」の形）
+    assert first[0] == "T_vs_C" and first[-1] == "changed" and first[2].startswith("候補 F")
+    assert first[2].endswith("（MS1 のみ）")
+    assert first[3] == "ms1_only"                              # 判定の欄も印も SME も無い、名前だけ
     assert out["record"]["written"] is True and "next" in out
     assert list(out)[:2] == ["status", "confounding"]          # 交絡は先頭（読み落とさせない）
     assert out["confounding"].keys() >= {"batch_table", "by_contrast", "warnings"}
@@ -819,7 +821,7 @@ def test_factorial_effects_returned_beside_contrasts(tmp_path):
     assert out["factorial"]["group"]["df1"] == 1 and out["factorial"]["group"]["n_tested"] == 10
     assert out["factorial"]["group"]["n_q_below"] >= 3
     lines = out["f_top"].splitlines()
-    assert lines[0].split("\t") == ["effect", "feature_id", "name", "id_level", "f", "df1", "df2", "f_q"]
+    assert lines[0].split("\t") == ["effect", "feature_id", "name", "id_evidence", "f", "df1", "df2", "f_q"]
     assert {line.split("\t")[0] for line in lines[1:]} >= {"group"}
     engine = session_state.session.dataset.last_differential["engine"]
     assert engine["factorial"]["effects"]["group:sex"]["factors"] == ["group", "sex"]
@@ -858,7 +860,7 @@ def test_output_path_writes_all_rows_and_columns(ds, tmp_path):
     for r in rows:
         e = engine[r["feature_id"]]
         assert r["contrast_id"] == "T_vs_C" and r["name"] == f"F{r['feature_id'][1:]}"
-        assert r["id_level"] == "none" and r["verdict"] == e["verdict"]
+        assert r["id_evidence"] == "ms1_only" and r["verdict"] == e["verdict"]
         assert float(r["log2fc"]) == pytest.approx(e["log2fc"], rel=1e-9)
         assert float(r["se"]) == pytest.approx(e["se"], rel=1e-9)
         assert float(r["df"]) == pytest.approx(e["df"], rel=1e-9)
