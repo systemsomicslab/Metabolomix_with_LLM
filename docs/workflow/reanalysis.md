@@ -175,7 +175,7 @@
 
 1. metabolomix/tools/reanalysis_tools.py  dataset_claim_evidence()
 2. ├─ metabolomix/analysis/claim_evidence.py  normalize_claim_spec()
-3. │  ├─ metabolomix/analysis/feature_search.py  normalize_targets()（種の目標に同位体の標識があれば `FEATURE_TARGET_INVALID`）
+3. │  ├─ metabolomix/analysis/feature_search.py  normalize_targets()（種の目標に同位体の標識があれば `FEATURE_TARGET_INVALID`。質量の窓はツールが渡す `analysis/mass_calibration.py` `calibration_of()` の較正）
 4. │  └─ metabolomix/analysis/msms_rules.py  normalize_rules()
 5. ├─ metabolomix/analysis/claim_evidence.py  build()
 6. │  ├─ metabolomix/analysis/alignment_qc.py  find_split_pairs()
@@ -183,7 +183,7 @@
 8. │  ├─ metabolomix/analysis/feature_search.py  match_target()
 9. │  ├─ metabolomix/analysis/claim_evidence.py  _msms_for()
 10. │  │  ├─ metabolomix/library/tools.py  _spot_query()
-11. │  │  ├─ metabolomix/library/matching.py  score_candidates()（`msms.mz_tol_ppm` を渡す）
+11. │  │  ├─ metabolomix/library/matching.py  score_candidates()（`msms.mz_tol_ppm` と、較正の中心 `mz_center_ppm` を渡す）
 12. │  │  ├─ metabolomix/analysis/msms_rules.py  candidate_rows()（`library_msms_qualify` と同じ行）
 13. │  │  ├─ metabolomix/library/matching.py  msdial_agreement()
 14. │  │  └─ metabolomix/analysis/msms_rules.py  qualify()
@@ -216,6 +216,9 @@
 8. ├─ metabolomix/tools/reanalysis_tools.py  _mass_rows_table()
 9. └─ metabolomix/tools/reanalysis_tools.py  _write_tool_record()
 
+戻り値の `calibration` は照合に当てている較正（`analysis/mass_calibration.py` `calibration_of()`。データセットに 1 度だけ
+`measure()` で測って覚える）で、`band_edges`・`subset` では変わらない。
+
 注入順の出所が `filename`（試料の表の注入順が欠けてファイル名の順に落ちた、または試料の表が
 `# injection_order_source = filename` と宣言した。値はシートのまま）なら、`injection_trend` の `spearman_rho` は `null`
 （`rho_unavailable_reason: "filename_order"`）。`per_injection` と `n_samples` は残す。
@@ -237,7 +240,7 @@
 1. metabolomix/tools/reanalysis_tools.py  dataset_novel_candidates()
 2. ├─ metabolomix/tools/reanalysis_tools.py  _drop_ineffective_novel_settings()
 3. │  └─ [analysis_spec] metabolomix/analysis/analysis_spec.py  normalize_spec()
-4. ├─ metabolomix/analysis/mass_accuracy.py  normalize_novel_spec()
+4. ├─ metabolomix/analysis/mass_accuracy.py  normalize_novel_spec()（質量の窓は `analysis/mass_calibration.py` `calibration_of()` の較正。spec の `ppm`・`ppm_offset` は先に `tools/reanalysis_tools.py` `_drop_retired_novel_settings()` が `notes` に書いて外す）
 5. │  └─ [statistics.contrast_id] metabolomix/analysis/stats_results.py  split_result_ref()
 6. ├─ metabolomix/analysis/feature_search.py  select_results()
 7. ├─ [result_id] metabolomix/tools/reanalysis_tools.py  _novel_result_stats()

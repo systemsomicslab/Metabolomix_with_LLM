@@ -148,7 +148,7 @@ flowchart TD
 49.    └─ metabolomix/core/handles.py HandleRegistry.add()
 50. └─ [開く前に記録した種別を引き継いだとき] metabolomix/tools/handle_tools.py _SessionKindCarry.persist()（登録の後。ハンドルのロックを最長 `HANDLE_LOCK_WAIT` 待ち、その種別を書いた目的にこの解析フォルダを書く。書けなければ `notes` に記録し直すよう書く）
 51.    └─ metabolomix/tools/objective.py persist_carried_kind()
-52. └─ metabolomix/tools/mztab_tools.py load_summary_lines()
+52. └─ metabolomix/tools/mztab_tools.py load_summary_lines()（質量のずれの較正の 1 行は `analysis/mass_calibration.py` `calibration_of()` → `summary_line()`）
 53.    └─ [解析フォルダ] metabolomix/tools/mztab_tools.py _folder_summary_text()
 54.    └─ [mzTab-M] metabolomix/tools/mztab_tools.py _summary_text()
 55. └─ metabolomix/tools/mztab_tools.py sample_group_role_counts()

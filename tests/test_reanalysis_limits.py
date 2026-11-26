@@ -215,7 +215,7 @@ def test_last_alignment_qc_lives_on_its_own_handle(tmp_path):
 
 def _novel_rows(n):
     return [{"feature_id": str(i), "name": f"M{i}", "inchikey": None, "adduct": "[M+H]+",
-             "mz": 100.0 + i, "rt": 1.0, "ppm": 1.0, "group_ref": "HC", "group_test": "RA",
+             "mz": 100.0 + i, "rt": 1.0, "ppm": 1.0, "ppm_calibrated": 1.0, "group_ref": "HC", "group_test": "RA",
              "log2fc_test_over_ref": 1.0, "p": 0.001 * (i + 1), "q": 0.002 * (i + 1),
              "direction": "test_higher", "merged_from": None} for i in range(n)]
 

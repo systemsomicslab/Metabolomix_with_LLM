@@ -441,7 +441,7 @@ def test_novel_candidates_reads_compare_result(tmp_path):
     ds = _novel_ready(tmp_path)
     out = _compare(reference_group="C", test_group="T")
     spec = {"statistics": {"result_id": out["result_id"], "merge_split": False},
-            "ppm": {"default": 5.0}, "q_max": 0.2}
+            "q_max": 0.2}
     parsed = json.loads(reanalysis_tools.dataset_novel_candidates(spec))
     assert parsed.get("status") == "success", parsed
     assert parsed["group_ref"] == "C" and parsed["group_test"] == "T"
@@ -458,7 +458,7 @@ def test_novel_candidates_reads_compare_result(tmp_path):
     ds2 = _novel_ready(tmp_path, groups=("C", "T", "U"))
     multi = _compare(groups=["C", "T", "U"])
     ambiguous = {"statistics": {"result_id": multi["result_id"], "merge_split": False},
-                 "ppm": {"default": 5.0}, "q_max": 0.2}
+                 "q_max": 0.2}
     # ID だけなら誤りでなく問い（spec の statistics.result_id に result_id#contrast_id を入れて呼び直す）
     asked = json.loads(reanalysis_tools.dataset_novel_candidates(ambiguous))
     assert "error" not in asked
@@ -470,11 +470,11 @@ def test_novel_candidates_reads_compare_result(tmp_path):
     assert all(o["label"] for o in body["options"])
     # 未知の対比の名指しは誤りのまま（候補つき）
     unknown = {"statistics": {"result_id": f"{multi['result_id']}#nope", "merge_split": False},
-               "ppm": {"default": 5.0}, "q_max": 0.2}
+               "q_max": 0.2}
     err = json.loads(reanalysis_tools.dataset_novel_candidates(unknown))["error"]
     assert err["code"] == "CONTRAST_REQUIRED" and err["details"]["two_group_contrast_ids"] == ["T_vs_C", "U_vs_C"]
     named = {"statistics": {"result_id": f"{multi['result_id']}#U_vs_C", "merge_split": False},
-             "ppm": {"default": 5.0}, "q_max": 0.2}
+             "q_max": 0.2}
     ok = json.loads(reanalysis_tools.dataset_novel_candidates(named))
     assert ok["status"] == "success" and ok["group_test"] == "U"
     assert ds2.last_differential["kind"] == "compare"
@@ -487,7 +487,7 @@ def test_novel_candidates_accepts_statistics_contrast_id(tmp_path):
     rid = _compare(groups=["C", "T", "U"])["result_id"]
 
     def spec(**statistics):
-        return {"statistics": {"merge_split": False, **statistics}, "ppm": {"default": 5.0}, "q_max": 0.2}
+        return {"statistics": {"merge_split": False, **statistics}, "q_max": 0.2}
 
     # 対比の欄で選んでも `#` の形と同じ規則・同じ rule_hash・同じ行
     by_key = json.loads(reanalysis_tools.dataset_novel_candidates(spec(result_id=rid, contrast_id="U_vs_C")))
@@ -745,7 +745,7 @@ def test_novel_candidates_skip_engine_rows_that_are_not_changed(tmp_path):
     ds = _not_judgeable(_novel_ready(tmp_path))
     out = _compare(reference_group="C", test_group="T")
     spec = {"statistics": {"result_id": out["result_id"], "merge_split": False},
-            "ppm": {"default": 5.0}, "q_max": 0.2}
+            "q_max": 0.2}
     parsed = json.loads(reanalysis_tools.dataset_novel_candidates(spec))
     assert parsed.get("status") == "success", parsed
     header, *lines = parsed["rows"].splitlines()

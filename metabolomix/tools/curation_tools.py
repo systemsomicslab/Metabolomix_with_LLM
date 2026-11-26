@@ -140,6 +140,13 @@ def _dataset_context(dataset_handle):
     return holder, Path(arf2)
 
 
+def _calibration(holder):
+    """データセットの質量のずれの較正（判定の質量の帯の中心。r2 の 4）。"""
+    from metabolomix.analysis import mass_calibration
+
+    return mass_calibration.calibration_of(holder.dataset) if holder.dataset is not None else None
+
+
 def _library_store(holder):
     """データセットのライブラリの store か、`library_load` を促す封筒（str）。"""
     store = holder.library.store
@@ -252,7 +259,8 @@ def curation_review(ontology: list[str] | None = None, name_contains: str | None
         result = review.run_review(arf2_path, spots, store=store, ms2_tol=ms2_tol, th=th,
                                    file_ids=file_ids, max_traces=max_traces,
                                    selection={"ontology": ontology, "name_contains": name_contains},
-                                   files=evidence.dataset_files(holder.dataset))
+                                   files=evidence.dataset_files(holder.dataset),
+                                   calibration=_calibration(holder))
     except flag_log.FlagFileError as exc:
         return _flag_file_error(exc)
     except evidence.UnknownFileIdsError as exc:
@@ -332,7 +340,8 @@ def curation_suggest(review_id: str | None = None, wrong: str = "flagged_or_like
                "relation_min_r": relation_min_r}
     try:
         result = suggest.run_suggestion(arf2_path, base_review=base, store=store, th=th, options=options,
-                                        files=evidence.dataset_files(holder.dataset))
+                                        files=evidence.dataset_files(holder.dataset),
+                                        calibration=_calibration(holder))
     except flag_log.FlagFileError as exc:
         return _flag_file_error(exc)
     except ValueError as exc:

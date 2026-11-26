@@ -867,9 +867,11 @@ def test_novel_candidates_count_split_once(tmp_path):
     # merge_split=false は v7 と同じ形・同じ規則（merged_from 列も merge_split も無い）
     assert "merge_split" not in off
     assert off["rows"].splitlines()[0].split("\t")[-1] == "direction"
-    from metabolomix.analysis import mass_accuracy
+    from metabolomix.analysis import mass_accuracy, mass_calibration
+    calibration = mass_calibration.calibration_of(handles.registry.get(handle).dataset)
     v7 = mass_accuracy.normalize_novel_spec({**spec, "statistics": {"result_id": diff["result_id"],
-                                                                    "merge_split": False}})
+                                                                    "merge_split": False}},
+                                            calibration=calibration)
     assert v7["statistics"] == {"result_id": diff["result_id"]}
     assert off["rule_hash"] == mass_accuracy.rule_hash(v7)
 
@@ -899,7 +901,7 @@ def test_novel_candidates_count_split_once(tmp_path):
 
 def test_novel_candidates_rule_hash_includes_merge_groups(tmp_path):
     """まとめた割れの組の hash を規則に入れる（まとめるときだけ。false は v7 と同じ hash）。"""
-    from metabolomix.analysis import mass_accuracy
+    from metabolomix.analysis import mass_accuracy, mass_calibration
 
     handle = _split_handle(tmp_path)
     diff = _compare_on(handle)
@@ -907,7 +909,9 @@ def test_novel_candidates_rule_hash_includes_merge_groups(tmp_path):
     out = json.loads(R.dataset_novel_candidates(spec, dataset_handle=handle))
     groups_hash = out["merge_split"]["groups_hash"]
     assert len(groups_hash) == 64
-    normalized = mass_accuracy.normalize_novel_spec(spec)
+    # 質量の窓（較正）は規則に入る（r2 の 4）
+    calibration = mass_calibration.calibration_of(handles.registry.get(handle).dataset)
+    normalized = mass_accuracy.normalize_novel_spec(spec, calibration=calibration)
     assert out["rule_hash"] == mass_accuracy.rule_hash(normalized, groups_hash)
     assert out["rule_hash"] != mass_accuracy.rule_hash(normalized)
     # 組が変われば別の規則（同じ spec でも）
@@ -918,7 +922,7 @@ def test_novel_candidates_rule_hash_includes_merge_groups(tmp_path):
         dataset_handle=handle))
     assert "merge_split" not in off
     v7 = mass_accuracy.normalize_novel_spec({**spec, "statistics": {
-        "result_id": diff["result_id"], "merge_split": False}})
+        "result_id": diff["result_id"], "merge_split": False}}, calibration=calibration)
     assert off["rule_hash"] == mass_accuracy.rule_hash(v7)
 
 
@@ -994,40 +998,33 @@ def test_novel_candidates_labels_column_and_counts(data, tmp_path):
     assert out["labels"]["order"] == ["A", "B", "C", "D"] and len(out["labels"]["sha256"]) == 64
 
 
-# ---------- ppm_offset（質量の窓の中心のずれ） ----------
+# ---------- 質量の窓（較正。r2 の 4） ----------
 
-#: ppm_offset を足す前（v8）の実装で CLAIM を処理した rule_hash。陽イオンの既定の付加体の
-#: 第 2 段に [M+CH3OH+H]+ と [M+H-2H2O]+ を足したとき（A12）に段の並びが変わったので
-#: 書き直した（旧 41f68e94… は旧い段で再現することを確かめた）。ppm_offset を省いた
-#: ときに規則が変わらないことを縛るのは、この値と ppm_offset の有無の比較
-_CLAIM_RULE_HASH_V8 = "10003a763b0bc7c19f996242b458b66567e2a550fcbfde582ecd43e3b92d7292"
-
-
-def test_claim_evidence_ppm_offset_matches_feature_search(data):
+def test_claim_evidence_mass_window_matches_feature_search(data):
     handle = _open(data)
-    offset = {"bands": [{"max_mz": 200, "offset": -8.0}]}
-    claim = {**CLAIM, "ppm_offset": offset}
-    out = json.loads(R.dataset_claim_evidence(claim, dataset_handle=handle))
+    out = json.loads(R.dataset_claim_evidence(CLAIM, dataset_handle=handle))
     search = json.loads(T.dataset_feature_search(
-        targets=[{"target_id": "C1", **CLAIM["target"]}], ppm_offset=offset, dataset_handle=handle))
-    assert out["default_selection"]["status"] == search["targets"][0]["status"]
+        targets=[{"target_id": "C1", **CLAIM["target"]}], dataset_handle=handle))
+    assert out["rule"]["target"]["mz_window"] == search["rule"]["targets"][0]["mz_window"]
     assert out["default_selection"]["selected_feature_id"] == search["targets"][0]["selected_feature_id"]
-    assert out["rule"]["ppm_offset"]["bands"][0]["offset"] == -8.0
+    # scan.ppm は較正の中心のまわりの幅。挙げなければ較正の幅だけ
+    assert [s["ppm"] for s in out["scans"]] == [10.0, 20.0]
+    bare = json.loads(R.dataset_claim_evidence({k: v for k, v in CLAIM.items() if k != "scan"},
+                                               dataset_handle=handle))
+    assert [s["ppm"] for s in bare["scans"]] == ["calibrated"]
 
 
-def test_claim_evidence_without_offset_keeps_rule_hash(data):
+def test_claim_evidence_ppm_offset_and_target_ppm_are_noted_not_used(data):
     handle = _open(data)
-    before = _CLAIM_RULE_HASH_V8
-    assert json.loads(R.dataset_claim_evidence(CLAIM, dataset_handle=handle))["rule_hash"] == before
-    shifted = json.loads(R.dataset_claim_evidence({**CLAIM, "ppm_offset": {"default": -3}},
-                                                  dataset_handle=handle))
-    assert shifted["rule_hash"] != before
-
-
-def test_claim_evidence_bad_offset_is_spec_invalid(data):
-    out = json.loads(R.dataset_claim_evidence({**CLAIM, "ppm_offset": {"default": "x"}},
-                                              dataset_handle=_open(data)))
-    assert out["error"]["code"] == "CLAIM_SPEC_INVALID"
+    plain = json.loads(R.dataset_claim_evidence(CLAIM, dataset_handle=handle))
+    for extra in ({"ppm_offset": {"default": -3}}, {"ppm_offset": {"default": "x"}}):
+        out = json.loads(R.dataset_claim_evidence({**CLAIM, **extra}, dataset_handle=handle))
+        assert "error" not in out and out["rule_hash"] == plain["rule_hash"]
+        assert any("ppm_offset は使っていない" in n for n in out["notes"])
+    target_ppm = json.loads(R.dataset_claim_evidence(
+        {**CLAIM, "target": {**CLAIM["target"], "ppm": 3}}, dataset_handle=handle))
+    assert target_ppm["rule_hash"] == plain["rule_hash"]
+    assert any("target.ppm は使っていない" in n for n in target_ppm["notes"])
 
 
 # ---------- rt_offset_min（RT の窓の中心のずれ） ----------
@@ -1058,12 +1055,12 @@ def test_claim_evidence_rt_offset_matches_feature_search(data):
 
 def test_claim_evidence_rt_offset_enters_the_rule_hash_only_when_set(data):
     handle = _open(data)
-    # 省けば従来と同じ hash（v8 の値）。渡せば（0 でも）規則の一部
-    assert json.loads(R.dataset_claim_evidence(CLAIM, dataset_handle=handle))["rule_hash"] == _CLAIM_RULE_HASH_V8
+    # 省けば規則に入らない。渡せば（0 でも）規則の一部
+    plain = json.loads(R.dataset_claim_evidence(CLAIM, dataset_handle=handle))["rule_hash"]
     for value in (0, -0.2):
         shifted = json.loads(R.dataset_claim_evidence({**CLAIM, "rt_offset_min": value},
                                                       dataset_handle=handle))
-        assert shifted["rule_hash"] != _CLAIM_RULE_HASH_V8
+        assert shifted["rule_hash"] != plain
     assert (json.loads(R.dataset_claim_evidence({**CLAIM, "rt_offset_min": 0.1}, dataset_handle=handle))["rule_hash"]
             != json.loads(R.dataset_claim_evidence({**CLAIM, "rt_offset_min": 0.2}, dataset_handle=handle))["rule_hash"])
 
@@ -1548,7 +1545,8 @@ def test_claim_evidence_msms_takes_mz_tol_ppm_and_shows_the_window(data, library
     out = json.loads(R.dataset_claim_evidence(claim, dataset_handle=handle))
     assert out["rule"]["msms"]["mz_tol_ppm"] == 5
     msms = {c["feature_id"]: c["msms"] for c in out["candidates"]}["20"]
-    assert msms["window"] == {"mz_tol": 0.01, "mz_window": 0.01, "mz_tol_ppm": 5.0}
+    # ppm の絞り込みの中心はデータの較正（このデータは同定が少ないので 0）
+    assert msms["window"] == {"mz_tol": 0.01, "mz_window": 0.01, "mz_tol_ppm": 5.0, "mz_center_ppm": 0.0}
     assert msms["qualify"]["top1_is_target"] is True
     assert msms["msdial_name"] == "GABA" and msms["top_differs_from_msdial"] is False
     top = msms["top"][0]

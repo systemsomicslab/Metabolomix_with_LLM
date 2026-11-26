@@ -27,11 +27,10 @@ import re
 
 import numpy as np
 
-from metabolomix.analysis import identity_evidence
+from metabolomix.analysis import identity_evidence, mass_calibration
 from metabolomix.analysis.dataset_analysis import included_sample_indices
 from metabolomix.analysis.result_state import is_current
 from metabolomix.analysis.stats_results import as_two_group, contrast_ids, split_result_ref
-from metabolomix.analysis.mass_accuracy import offset_for
 from metabolomix.core.atomic_io import DomainError, canonical_hash
 from metabolomix.core.polarity_names import canonical_polarity
 from metabolomix.msdial.adducts import mz_from_neutral, parse_adduct, same_adduct
@@ -85,8 +84,9 @@ DEFAULT_ADDUCT_TIERS: dict[str, list[list[str]]] = {
 MAX_TARGETS = 50
 
 # 数値は float に揃える（canonical_hash は 10 と 10.0 を別の JSON に書くため）。
-DEFAULT_PPM = 10.0
 DEFAULT_RT_TOL_MIN = 0.3
+#: 目標の辞書で受けるが使わないキー（質量の窓はデータの較正で決まる。r2 の 4）。呼び出し側が notes に書く。
+IGNORED_KEYS = frozenset({"ppm"})
 
 _ALLOWED_KEYS = frozenset({
     "target_id", "inchikey", "lipid_species", "formula", "expected_mz", "adduct", "name",
@@ -209,7 +209,6 @@ def _normalize_one(raw, dataset_polarity: str | None):
     if name is not None and not isinstance(name, str):
         raise _invalid(target_id, "name", "name は文字列で指定する")
 
-    ppm = _positive_number(target_id, raw, "ppm", DEFAULT_PPM)
     rt_tol_min = _positive_number(target_id, raw, "rt_tol_min", DEFAULT_RT_TOL_MIN)
     rt_min = raw.get("rt_min")
     if rt_min is not None:
@@ -308,7 +307,6 @@ def _normalize_one(raw, dataset_polarity: str | None):
         "expected_mz": expected,
         "adduct_tiers": tiers,
         "theoretical_mz": mz_by_adduct,
-        "ppm": ppm,
         "rt_min": rt_min,
         "rt_tol_min": rt_tol_min,
         "polarity": resolved,
@@ -318,7 +316,7 @@ def _normalize_one(raw, dataset_polarity: str | None):
 
 
 def normalize_targets(targets: list[dict], *, dataset_polarity: str | None,
-                      ppm_offset: dict | None = None,
+                      calibration: dict | None = None, width_ppm: float | None = None,
                       rt_offset_min: float | None = None) -> list[dict]:
     """目標のリストを検証して正規化する（既定値を埋め、理論 m/z を全付加体について計算する）。
 
@@ -328,9 +326,11 @@ def normalize_targets(targets: list[dict], *, dataset_polarity: str | None,
     符号（混ざっていれば ``FEATURE_TARGET_INVALID``）、それも無ければ ``dataset_polarity``。
     目標の極性が ``dataset_polarity`` と違う目標は ``applicable=False``（→ ``not_applicable``）。
 
-    ``ppm_offset``（正規化済み。`mass_accuracy.normalize_ppm_offset`）を渡したときだけ、各目標に
-    ``ppm_offset``（付加体 → その理論 m/z の帯の中心のずれ）を足す（rule_hash に入る）。渡さなければ
-    目標の辞書は今と同じ。
+    質量の窓は**データの較正**（`mass_calibration.calibration_of(ds)` を ``calibration`` に渡す）で決める: 各目標の
+    ``mz_window``（付加体 → ``{center_ppm, width_ppm, basis}``。実測 − 理論の ppm が中心から幅の内の特徴を拾う）。
+    中心も幅も目標の極性の、その理論 m/z の帯の値（r2 の 4。手で渡す ppm と中心のずれは無い）。``calibration`` が
+    None なら中心 0・幅 ``mass_calibration.DEFAULT_WIDTH_PPM``。``width_ppm``（主張の根拠の走査の水準）を渡すと、
+    幅だけをその値にする（中心は較正のまま）。目標の ``ppm`` キーは受けるが使わない（``IGNORED_KEYS``）。
 
     ``rt_offset_min``（分。有限の数）を渡したときだけ、``rt_min`` のある目標に ``rt_offset_min`` を足す
     （RT の窓の中心を ``rt_min + rt_offset_min`` にずらす。幅と ``delta_rt`` 列は変えない。rule_hash に入る）。
@@ -359,9 +359,13 @@ def normalize_targets(targets: list[dict], *, dataset_polarity: str | None,
         if item is None:
             undecided.append(target_id)
         else:
-            if ppm_offset is not None:
-                item["ppm_offset"] = {adduct: offset_for(mz, ppm_offset)
-                                      for adduct, mz in item["theoretical_mz"].items()}
+            windows = {}
+            for adduct, mz in item["theoretical_mz"].items():
+                win = mass_calibration.window(calibration, mz, item["polarity"])
+                if width_ppm is not None:
+                    win = {**win, "width_ppm": float(width_ppm), "basis": "scan"}
+                windows[adduct] = win
+            item["mz_window"] = windows
             if rt_offset_min is not None and item["rt_min"] is not None:
                 item["rt_offset_min"] = float(rt_offset_min)
             normalized.append(item)
@@ -385,8 +389,8 @@ def rule_hash(normalized_targets: list[dict], *, merge_groups_hash: str | None =
 
     覆うのは照合を左右する欄だけ: ``target_id``・InChIKey 先頭ブロック（種の目標は
     ``lipid_species``）・分子式か
-    expected_mz・付加体の層と理論 m/z・ppm・RT・目標の極性・``applicable``、渡したときだけの
-    ``ppm_offset`` と ``rt_offset_min``（省けば欄ごと無いので hash は変わらない）。``name`` は
+    expected_mz・付加体の層と理論 m/z・質量の窓（較正の中心と幅 ``mz_window``）・RT・目標の極性・``applicable``、
+    渡したときだけの ``rt_offset_min``（省けば欄ごと無いので hash は変わらない）。``name`` は
     入れず、目標は ``target_id`` の順に並べ替えてから作る——表示名の変更や
     ``targets`` の並べ替えでは hash は変わらない。
 
@@ -410,7 +414,7 @@ EVIDENCE_LEVELS = ("sme_match", "sml_match", "unannotated")
 
 #: 候補行の列（この順で TSV にする）。
 CANDIDATE_COLUMNS = (
-    "target_id", "feature_id", "adduct", "adduct_tier", "theoretical_mz", "mz", "ppm",
+    "target_id", "feature_id", "adduct", "adduct_tier", "theoretical_mz", "mz", "ppm", "ppm_calibrated",
     "rt", "delta_rt", "evidence", "id_evidence", "sme_rank", "annotated_name", "annotated_inchikey",
     "qualified", "reasons",
 )
@@ -571,9 +575,10 @@ def match_target(ds, target: dict, *, max_results: int,
     ``mz_array`` は ``_feature_mz_array(ds)`` を事前に作った配列（``ds.feature_ids`` の並び）。
     多数の目標を照合する呼び出し側が 1 回だけ作って使い回すための引数で、None なら内部で作る。
 
-    行は（qualified が先、層の昇順、|ppm| の昇順）に並べ、``max_results`` 件で打ち切って
+    行は（qualified が先、層の昇順、|ppm_calibrated| の昇順）に並べ、``max_results`` 件で打ち切って
     残りの件数を ``truncated`` に書く。``counts`` は特徴 ID の一意な件数（打ち切り前）。
-    ``ppm`` は符号つき（観測 − 理論）、``delta_rt`` は RT − rt_min（``rt_offset_min`` があっても
+    ``ppm`` は符号つき（観測 − 理論）、``ppm_calibrated`` はそこから較正の中心を引いた値（窓の幅と比べる値）、
+    ``delta_rt`` は RT − rt_min（``rt_offset_min`` があっても
     rt_min からの差のまま。RT の窓は ``|RT − (rt_min + rt_offset_min)| ≤ rt_tol_min``）。数値は丸めない
     （丸めはツール層の仕事）。``sme_rank`` は ``sme_match`` の行で一致した候補の rank だが、
     その候補が rank を持たなければ ``sme_match`` でも None になりうる。
@@ -611,8 +616,7 @@ def match_target(ds, target: dict, *, max_results: int,
 
     identifier = ({"lipid_species": target["lipid_species"]} if target.get("lipid_species")
                   else {"inchikey_block": target["inchikey_block"]})
-    ppm_tol = target["ppm"]
-    centers = target.get("ppm_offset") or {}
+    windows = target["mz_window"]
     rt_min = target["rt_min"]
     rt_tol = target["rt_tol_min"]
     # RT の窓の中心（`rt_offset_min` があればずらす。`delta_rt` 列は RT − rt_min のまま）
@@ -661,6 +665,7 @@ def match_target(ds, target: dict, *, max_results: int,
             "theoretical_mz": theo,
             "mz": mz,
             "ppm": (mz - theo) / theo * 1e6,
+            "ppm_calibrated": (mz - theo) / theo * 1e6 - windows[adduct]["center_ppm"],
             "rt": rt,
             "delta_rt": delta_rt,
             "evidence": evidence,
@@ -682,14 +687,15 @@ def match_target(ds, target: dict, *, max_results: int,
     for tier_no, tier in enumerate(target["adduct_tiers"], start=1):
         for adduct in tier:
             theo = target["theoretical_mz"][adduct]
+            win = windows[adduct]
             with np.errstate(invalid="ignore"):
-                hits = np.nonzero(np.abs((mz_array - theo) / theo * 1e6 - centers.get(adduct, 0.0))
-                                  <= ppm_tol + _BOUNDARY_EPS)[0]
+                hits = np.nonzero(np.abs((mz_array - theo) / theo * 1e6 - win["center_ppm"])
+                                  <= win["width_ppm"] + _BOUNDARY_EPS)[0]
             for index in hits:
                 rows.append(make_row(index, tier_no, adduct, theo))
 
     if collapse:
-        # 組の片方だけが質量の窓に入ったとき、相手（組は ≤15 ppm、窓は ppm）も行に足す。
+        # 組の片方だけが質量の窓に入ったとき、相手（組は ≤15 ppm、窓は較正の幅）も行に足す。
         # 残す ID が窓の外でも、選んだ ID の行が候補に必ずある（`merge_partner`。qualified にしない）。
         present = {row["feature_id"] for row in rows}
         for row in list(rows):
@@ -739,7 +745,7 @@ def match_target(ds, target: dict, *, max_results: int,
 
     for row in rows:
         row["reasons"] = ";".join(dict.fromkeys(row["reasons"]))
-    rows.sort(key=lambda row: (not row["qualified"], row["adduct_tier"], abs(row["ppm"])))
+    rows.sort(key=lambda row: (not row["qualified"], row["adduct_tier"], abs(row["ppm_calibrated"])))
     limit = max(0, int(max_results))
     out["candidates"] = rows[:limit]
     out["truncated"] = len(rows) - len(out["candidates"])
@@ -763,7 +769,7 @@ def estimate_rt_offset(ds, targets: list[dict], *, mz_array: np.ndarray | None =
     """目標の ``rt_min`` と特徴の一意の一致から、系統的な RT のずれ（特徴の RT − 目標の rt_min）を推定する。
 
     推定するだけで、照合には当てない（当てるなら ``rt_offset_min`` を渡して呼び直す）。一致は、目標の
-    付加体の質量の窓（目標の ``ppm``・``ppm_offset`` の中心）に入り、``|RT − rt_min| ≤``
+    付加体の質量の窓（較正の中心と幅 ``mz_window``）に入り、``|RT − rt_min| ≤``
     ``RT_OFFSET_WINDOW_MIN`` で、MS/MS の同定が別物質（``contradicted``）でない特徴。``rt_min`` は
     ``rt_offset_min`` を当てる前の値。割れの組は残す ID で 1 つと数える。
 
@@ -795,14 +801,15 @@ def estimate_rt_offset(ds, targets: list[dict], *, mz_array: np.ndarray | None =
             continue
         identifier = ({"lipid_species": target["lipid_species"]} if target.get("lipid_species")
                       else {"inchikey_block": target["inchikey_block"]})
-        centers = target.get("ppm_offset") or {}
+        windows = target["mz_window"]
         by_adduct: dict[str, dict[str, list[float]]] = {}
         for tier in target["adduct_tiers"]:
             for adduct in tier:
                 theo = target["theoretical_mz"][adduct]
+                win = windows[adduct]
                 with np.errstate(invalid="ignore"):
-                    hits = np.nonzero(np.abs((mz_array - theo) / theo * 1e6 - centers.get(adduct, 0.0))
-                                      <= target["ppm"] + _BOUNDARY_EPS)[0]
+                    hits = np.nonzero(np.abs((mz_array - theo) / theo * 1e6 - win["center_ppm"])
+                                      <= win["width_ppm"] + _BOUNDARY_EPS)[0]
                 for index in hits:
                     fid = feature_ids[index]
                     rt = (ds.feature_metadata.get(fid) or {}).get("rt")

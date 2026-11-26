@@ -231,7 +231,7 @@
   "warnings": []
  },
  "search_targets": {
-  "candidates": "target_id\tfeature_id\tadduct\tadduct_tier\ttheoretical_mz\tmz\tppm\trt\tdelta_rt\tevidence\tid_evidence\tsme_rank\tannotated_name\tannotated_inchikey\tqualified\treasons\tmerged_from\nt1\t1\t[M]+\t1\t104.107\t104.107\t0.0\t1.2\t0.0\tsme_match\tmsms_matched\t1\tCholine\tOEYIOHPDSNJKLS-UHFFFAOYSA-N\ttrue\t\t",
+  "candidates": "target_id\tfeature_id\tadduct\tadduct_tier\ttheoretical_mz\tmz\tppm\tppm_calibrated\trt\tdelta_rt\tevidence\tid_evidence\tsme_rank\tannotated_name\tannotated_inchikey\tqualified\treasons\tmerged_from\nt1\t1\t[M]+\t1\t104.107\t104.107\t0.0\t0.0\t1.2\t0.0\tsme_match\tmsms_matched\t1\tCholine\tOEYIOHPDSNJKLS-UHFFFAOYSA-N\ttrue\t\t",
   "merge_split": {
    "alignment_qc_sha256": null,
    "bh_population": {},
@@ -284,7 +284,7 @@
    "merge_split": true,
    "polarity": "positive",
    "polarity_source": "adduct_majority",
-   "rule_hash": "c3c6d415c27851d79e0b062360a274a96cc90bfc7af0b35c384b1c8e59d0a3a1",
+   "rule_hash": "1f7b7211ce011829458c89a82eaa369fcdcaa8d9187b24fd1e7fb78dd5390d4e",
    "targets": [
     {
      "adduct_tiers": [
@@ -296,9 +296,15 @@
      "expected_mz": 104.107,
      "formula": null,
      "inchikey_block": "OEYIOHPDSNJKLS",
+     "mz_window": {
+      "[M]+": {
+       "basis": "default",
+       "center_ppm": 0.0,
+       "width_ppm": 10.0
+      }
+     },
      "name": null,
      "polarity": "positive",
-     "ppm": 10.0,
      "rt_min": 1.2,
      "rt_tol_min": 0.3,
      "target_id": "t1",

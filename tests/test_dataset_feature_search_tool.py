@@ -577,31 +577,19 @@ def test_target_candidates_include_the_partner_outside_the_mass_window(tmp_path)
     assert {r["feature_id"] for r in _tsv(off["candidates"])} == {"31"}
 
 
-def test_ppm_offset_with_window_search_is_noted_not_refused():
-    # 窓検索では効かないが、誤りにせず効かなかったと notes に書く（C7）
-    _load_ds()
-    parsed = _search(feature_ids=["f1"], ppm_offset={"default": -3})
-    assert "error" not in parsed
-    assert [r["feature_id"] for r in _tsv(parsed["features"])] == ["f1"]
-    [note] = [n for n in parsed["notes"] if "目標照合（targets）でないので効かなかった引数" in n]
-    assert "ppm_offset" in note and "rt_offset_min" not in note
-    # 形の誤りは窓検索でも誤り
-    bad = _search(feature_ids=["f1"], ppm_offset={"default": "x"})
-    assert bad["error"]["code"] == "DATASET_BAD_REQUEST"
-    assert bad["error"]["details"]["field"] == "ppm_offset"
-
-
-def test_ppm_offset_appears_in_rule():
+def test_mass_window_comes_from_the_calibration_and_target_ppm_is_noted():
+    # 質量の窓は読み込んだデータの較正（r2 の 4）。目標の ppm は使わず notes に書く
     _load_ds()
     plain = _search(targets=[_target()])
-    shifted = _search(targets=[_target()], ppm_offset={"bands": [{"max_mz": 200, "offset": -8.0}]})
-    assert "ppm_offset" not in plain["rule"]
-    assert shifted["rule"]["ppm_offset"]["bands"][0]["offset"] == -8.0
-    assert shifted["rule"]["targets"][0]["ppm_offset"] == {"[M+H]+": -8.0}
-    assert "ppm_offset" not in plain["rule"]["targets"][0]
-    assert shifted["rule"]["rule_hash"] != plain["rule"]["rule_hash"]
-    bad = _search(targets=[_target()], ppm_offset={"default": "x"})
-    assert bad["error"]["code"] == "DATASET_BAD_REQUEST"
+    with_ppm = _search(targets=[_target(ppm=3)])
+    window = plain["rule"]["targets"][0]["mz_window"]["[M+H]+"]
+    assert set(window) == {"center_ppm", "width_ppm", "basis"}
+    assert "ppm" not in plain["rule"]["targets"][0]
+    assert with_ppm["rule"]["rule_hash"] == plain["rule"]["rule_hash"]
+    assert any("目標の ppm は使っていない" in n and "c1" in n for n in with_ppm["notes"])
+    assert not any("目標の ppm" in n for n in plain["notes"])
+    header = plain["candidates"].splitlines()[0].split("\t")
+    assert header[header.index("ppm") + 1] == "ppm_calibrated"
 
 
 # ---- sort="intensity"・ontology / n_detected / 同定の標準化の列（B-2b Task 5） ----

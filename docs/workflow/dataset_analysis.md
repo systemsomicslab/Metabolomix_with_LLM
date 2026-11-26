@@ -235,7 +235,7 @@ TSV の契約は `docs/output_format/dataset.md` の 11.4。
 4. ├─ [目標照合] metabolomix/mztab/polarity.py  dataset_polarity()
 5. │  ├─ metabolomix/console/job_manager.py  load_job()
 6. │  └─ metabolomix/console/output_collector.py  read_adduct_polarity()
-7. ├─ [目標照合] metabolomix/analysis/feature_search.py  normalize_targets()（種の目標に同位体の標識があれば `analysis/msms_rules.py` `isotope_labelled()` で見て `FEATURE_TARGET_INVALID`）
+7. ├─ [目標照合] metabolomix/analysis/feature_search.py  normalize_targets()（種の目標に同位体の標識があれば `analysis/msms_rules.py` `isotope_labelled()` で見て `FEATURE_TARGET_INVALID`。質量の窓 `mz_window` は `analysis/mass_calibration.py` `calibration_of()` の較正から `window()` で引く）
 8. │  └─ metabolomix/analysis/feature_search.py  theoretical_mz()
 9. ├─ [目標照合] metabolomix/analysis/feature_search.py  match_target()
 10. │  └─ metabolomix/analysis/feature_search.py  _identity()（SME の付加体は綴りでなく組成で比べる: `msdial/adducts.py` `same_adduct()`。種の目標の SME・SML の名前は MS/MS の合否と同じ `analysis/msms_rules.py` `name_lipid_species()` で読む）
@@ -278,7 +278,10 @@ TSV の契約は `docs/output_format/dataset.md` の 11.4。
 - `estimate_rt_offset` は RT のずれを測るだけで判定には当てない（当てるのは `rt_offset_min` を渡したときの `match_target`）。
   目標照合の `rt_offset_min` は `normalize_targets` が `rt_min` のある目標にだけ足し、どの目標にも足されなければツールが `notes` に
   書く。
-- 効かない引数は誤りにせず `notes` に書くだけ: 窓検索の `ppm_offset` / `rt_offset_min`（照合には通さず、形は検める）、目標照合の
+- 質量の窓は較正（`analysis/mass_calibration.py` `calibration_of()`。データセットに 1 度測って覚える）で決まり、目標の `ppm` は
+  `normalize_targets` が受けて使わない（ツールが `notes` に書く）。廃止した引数 `ppm_offset` は、MCP の呼び出しなら
+  `core/retired_arguments.py` `install()` が外して `notes` に書く。
+- 効かない引数は誤りにせず `notes` に書くだけ: 窓検索の `rt_offset_min`（照合には通さず、形は検める）、目標照合の
   `sort="intensity"`、`merge_split=false` と一緒の `alignment_qc_path`（読まない）。
 - `select_results` と、統計を付けるときの `merge_plan`（窓検索）・`merged_feature_stats` が送出した `DomainError` は、ツールが
   それぞれの呼び出しの直後に `contrast_envelope` で封筒にする（対比を省いた曖昧さなら `needs_input`〔`argument="contrast_id"`〕、

@@ -44,7 +44,9 @@ def test_theoretical_mz_unreadable_returns_none():
 def test_default_tiers_follow_dataset_polarity():
     [t] = normalize_targets([_gaba()], dataset_polarity="negative")
     assert t["adduct_tiers"] == DEFAULT_ADDUCT_TIERS["negative"]
-    assert t["inchikey_block"] == "BTCSSZJGUNDROE" and t["ppm"] == 10 and t["rt_tol_min"] == 0.3
+    assert t["inchikey_block"] == "BTCSSZJGUNDROE" and t["rt_tol_min"] == 0.3
+    # 較正を渡さなければ質量の窓は中心 0・既定の幅（r2 の 4。目標の ppm は無い）
+    assert t["mz_window"]["[M-H]-"] == {"center_ppm": 0.0, "width_ppm": 10.0, "basis": "default"}
     assert t["polarity"] == "negative" and t["applicable"] is True
     # 理論 m/z は全層の全付加体について計算される
     flat = [a for tier in DEFAULT_ADDUCT_TIERS["negative"] for a in tier]
@@ -133,7 +135,7 @@ def test_rule_hash_ignores_int_float_and_list_tuple_spelling():
                adduct_tiers=tuple(tuple(t) for t in DEFAULT_ADDUCT_TIERS["positive"]))],
         dataset_polarity="positive")
     assert rule_hash(omitted) == rule_hash(spelled)
-    assert isinstance(spelled[0]["ppm"], float) and isinstance(spelled[0]["adduct_tiers"][0], list)
+    assert isinstance(spelled[0]["adduct_tiers"][0], list)
     a = normalize_targets([_gaba(rt_min=3)], dataset_polarity="positive")
     b = normalize_targets([_gaba(rt_min=3.0)], dataset_polarity="positive")
     assert rule_hash(a) == rule_hash(b)
@@ -144,7 +146,7 @@ def test_rule_hash_ignores_int_float_and_list_tuple_spelling():
 
 def test_rule_hash_changes_with_the_rule():
     base = rule_hash(normalize_targets([_gaba()], dataset_polarity="positive"))
-    assert base != rule_hash(normalize_targets([_gaba(ppm=5)], dataset_polarity="positive"))
+    assert base != rule_hash(normalize_targets([_gaba()], dataset_polarity="positive", width_ppm=5))
     assert base != rule_hash(normalize_targets([_gaba(rt_min=3.0)], dataset_polarity="positive"))
     assert base != rule_hash(normalize_targets([_gaba()], dataset_polarity="negative"))
 
@@ -170,8 +172,6 @@ def test_target_of_other_polarity_is_not_applicable():
     ({"target_id": "c1", "inchikey": GABA_KEY, "formula": "C4H9NO2!!"}, "formula"),
     ({"target_id": "c1", "inchikey": GABA_KEY, "formula": "Ca(OH)2"}, "formula"),
     ({"target_id": "c1", "inchikey": GABA_KEY, "formula": "C4H9NO2-3"}, "formula"),
-    ({"target_id": "c1", "inchikey": GABA_KEY, "formula": "C4H9NO2", "ppm": 0}, "ppm"),
-    ({"target_id": "c1", "inchikey": GABA_KEY, "formula": "C4H9NO2", "ppm": True}, "ppm"),
     ({"target_id": "c1", "inchikey": GABA_KEY, "formula": "C4H9NO2", "rt_tol_min": -1}, "rt_tol_min"),
     ({"target_id": "c1", "inchikey": GABA_KEY, "formula": "C4H9NO2", "rt_min": "3"}, "rt_min"),
     ({"target_id": "c1", "inchikey": GABA_KEY, "formula": "C4H9NO2", "polarity": "both"}, "polarity"),
@@ -561,10 +561,10 @@ def test_ambiguous_sml_with_a_matching_member_is_sml_match():
 
 
 def test_same_feature_under_two_adducts_counts_once_per_tier():
-    # 広い ppm で、1 つの特徴が第 1 層の [M+H]+ と [M]+ の両方の窓に入る。
+    # 広い幅で、1 つの特徴が第 1 層の [M+H]+ と [M]+ の両方の窓に入る。
     # 特徴は [M]+ の理論値のほうがずっと近いが、選ぶ付加体は層に並べた順（[M+H]+）。
     m_plus = theoretical_mz("C4H9NO2", "[M]+")
-    target = _target(rt_min=1.2, ppm=9000)
+    [target] = normalize_targets([_gaba(rt_min=1.2)], dataset_polarity="positive", width_ppm=9000)
     ds = _dataset({"1": {"mz": 103.2, "rt": 1.2}})
     out = match_target(ds, target, max_results=20)
     assert abs(103.2 - m_plus) < abs(103.2 - MH)
@@ -604,7 +604,7 @@ def test_candidate_rows_have_keys_and_order():
     })
     out = match_target(ds, _target(rt_min=1.2), max_results=20)
     assert list(out["candidates"][0]) == [
-        "target_id", "feature_id", "adduct", "adduct_tier", "theoretical_mz", "mz", "ppm",
+        "target_id", "feature_id", "adduct", "adduct_tier", "theoretical_mz", "mz", "ppm", "ppm_calibrated",
         "rt", "delta_rt", "evidence", "id_evidence", "sme_rank", "annotated_name", "annotated_inchikey",
         "qualified", "reasons"]
     # qualified が先、層の昇順、|ppm| の昇順

@@ -227,7 +227,7 @@ def _missing(state: str, message: str) -> str:
 _POLARITIES = ("positive", "negative")
 
 # 丸めの桁（spec §4.2）。m/z 4 桁・ppm 2 桁・RT 3 桁・log2FC 4 桁。p・q・平均・presence_p は有効 4 桁。
-_CANDIDATE_DIGITS = {"theoretical_mz": 4, "mz": 4, "ppm": 2, "rt": 3, "delta_rt": 3}
+_CANDIDATE_DIGITS = {"theoretical_mz": 4, "mz": 4, "ppm": 2, "ppm_calibrated": 2, "rt": 3, "delta_rt": 3}
 _WINDOW_DIGITS = {"mz": 4, "rt": 3}
 _STATS_DIGITS = {"log2fc": 4}
 _STATS_SIGNIFICANT = ("p", "q", "mean_a", "mean_b", "presence_p")
@@ -326,9 +326,6 @@ def _rule_targets(normalized: list[dict]) -> list[dict]:
         item = dict(target)
         item["theoretical_mz"] = {adduct: _round(mz, 4)
                                   for adduct, mz in target["theoretical_mz"].items()}
-        if "ppm_offset" in target:
-            item["ppm_offset"] = {adduct: _round(value, 2)
-                                  for adduct, value in target["ppm_offset"].items()}
         shown.append(item)
     return shown
 
@@ -346,7 +343,6 @@ def dataset_feature_search(
     with_group_labels: bool = False,
     merge_split: bool = True,
     alignment_qc_path: str | None = None,
-    ppm_offset: dict | None = None,
     sort: str = "mz",
     dataset_handle: str | None = None,
     contrast_id: str | None = None,
@@ -366,7 +362,7 @@ def dataset_feature_search(
     **目標照合**（`targets`、1 回 50 件まで）: 各要素は `target_id`・`inchikey`（必須。先頭 14 文字で照合）と、`formula` か
     （`expected_mz` と `adduct`）。InChIKey が一意に決まらない脂質の種は `inchikey` の代わりに `lipid_species`（`PC 34:4`・
     `PC 18:3_16:1`。opt-in。分子種は確かめない。同位体の標識のある内部標準の名前は `FEATURE_TARGET_INVALID`——窓検索で探す）。
-    任意で `name`・`ppm`（既定 10）・`rt_min`・`rt_tol_min`（既定 0.3）・`adduct_tiers`・`polarity`（省けば明示した付加体の符号。
+    任意で `name`・`rt_min`・`rt_tol_min`（既定 0.3）・`adduct_tiers`・`polarity`（省けば明示した付加体の符号。
     データセットと違う目標は `not_applicable`、陽陰が混ざる付加体は `FEATURE_TARGET_INVALID`）。付加体の層を上から、証拠の水準
     `sme_match` → `sml_match` → `unannotated`（`rt_min` があるときだけ qualified）の順に見て、qualified がちょうど 1 つのときだけ
     `resolved`、2 つ以上なら `needs_input`（`multiple_qualified_candidates`）、無ければ `needs_input`（`no_qualified_candidate`）。
@@ -377,6 +373,12 @@ def dataset_feature_search(
     `rt_min` は同じ LC 条件の RT のときだけ照合の手がかりになる（別のカラム・グラジエントの RT は使わない）。付加体の層の既定は、陽イオン `[M+H]+ [M]+` ／ `[M+Na]+ [M+NH4]+ [M+H-H2O]+
     [M+H-NH3]+ [2M+H]+ [M+2H]2+ [M+CH3OH+H]+ [M+H-2H2O]+`、陰イオン `[M-H]-` ／ `[M-H2O-H]- [M+Cl]- [M+FA-H]- [M+CH3COO]-
     [2M-H]- [M+Na-2H]-`。
+
+    質量の窓は引数で渡さず、読み込んだデータの**較正**で決める（r2 の 4）: SME の同定の質量のずれを極性・m/z の帯ごとに測った
+    中心と幅（`load_dataset` の要約の 1 行・`dataset_mass_accuracy` の `calibration`）。各目標の窓は `rule.targets[].mz_window`
+    （付加体 → `{center_ppm, width_ppm, basis}`）で、`rule_hash` に入る。候補の `ppm` は実測 − 理論、`ppm_calibrated` は較正の
+    中心を引いた値（窓の幅と比べる値。候補はこの絶対値の順）。目標の `ppm` は使わない（`notes`）。窓検索の `min_mz` / `max_mz` は
+    実測の m/z で、較正を当てない。
 
     include_statistics: False なら比較の統計（`stats`・`stats_unmerged`・`results`・`stats_source`）を付けない（前処理などを
         決める前に群の差を見ないとき。既定 True）。
@@ -402,9 +404,6 @@ def dataset_feature_search(
     rt_offset_min: 目標照合の RT の窓の中心のずれ（分、任意）。中心を `rt_min + rt_offset_min` にする（幅 `rt_tol_min` と
         `candidates.delta_rt` 列は変えない）。`rt_min` のある目標にだけ効き、渡したときだけ `rule_hash` に入る。どの目標にも
         `rt_min` が無いとき・窓検索では使わずに `notes` に書く。有限の数でなければ `DATASET_BAD_REQUEST`。
-    ppm_offset: 目標照合の質量の窓の中心のずれ（任意）。`{"default": 0.0, "bands": [{"max_mz": 200, "offset": -8.3}]}`。中心は
-        「実測 − 理論」の ppm で、帯は理論 m/z が `max_mz` 未満の最初の帯（無ければ `default`）。幅（目標の `ppm`）と候補の `ppm`
-        列は変えず、渡したときだけ `rule_hash` に入る。窓検索では効かない（`notes`）。形の誤りは `DATASET_BAD_REQUEST`。
     dataset_handle: `load_dataset` が返したハンドル。省略時は対話のセッションのデータセット。ハンドルの状態だけを読み書きする。
 
     `stats` は TSV（`feature_id result_id status log2fc p q mean_a mean_b detected_a detected_b detected_units_a detected_units_b
@@ -456,24 +455,20 @@ def dataset_feature_search(
                            f"max_results は 1 以上の整数で指定してください: {max_results!r}",
                            {"field": "max_results"})
 
-    from metabolomix.analysis import feature_search
-    from metabolomix.analysis.mass_accuracy import normalize_ppm_offset
+    from metabolomix.analysis import feature_search, mass_calibration
     from metabolomix.analysis.result_state import dataset_fingerprint
 
     payload: dict = {}
     if targets is None:
         # 目標照合にだけ効く中心のずれは、窓検索では誤りにせず効かなかったと書く（C7。形の誤りは誤り）
-        unused = [name for name, value in (("ppm_offset", ppm_offset), ("rt_offset_min", rt_offset_min))
-                  if value is not None]
-        if unused:
-            notes.append("目標照合（targets）でないので効かなかった引数: " + ", ".join(unused)
-                         + "（窓検索の m/z・RT の窓はずらさない）。")
+        if rt_offset_min is not None:
+            notes.append("目標照合（targets）でないので効かなかった引数: rt_offset_min"
+                         "（窓検索の RT の窓はずらさない）。")
     # データの指紋（行列全体の hash）は 1 回だけ計算し、割れの照合・結果の選択（古い結果を
     # 選ばない照合）・stats_source のすべてで使う。
     dataset_hash = dataset_fingerprint(ds)
     plan = None
     try:
-        offset_spec = normalize_ppm_offset(ppm_offset, code="DATASET_BAD_REQUEST")
         if targets is None:
             rows, truncated = feature_search.search_window(
                 ds, **window, max_results=max_results, sort=sort)
@@ -498,9 +493,13 @@ def dataset_feature_search(
                                    {"target_id": None, "field": "targets"})
             polarity, polarity_source, polarity_notes = _dataset_polarity(ds)
             notes.extend(polarity_notes)
-            normalized = feature_search.normalize_targets(targets, dataset_polarity=polarity,
-                                                          ppm_offset=offset_spec,
-                                                          rt_offset_min=rt_offset_min)
+            normalized = feature_search.normalize_targets(
+                targets, dataset_polarity=polarity, calibration=mass_calibration.calibration_of(ds),
+                rt_offset_min=rt_offset_min)
+            with_ppm = [str(t.get("target_id")) for t in targets if isinstance(t, dict) and "ppm" in t]
+            if with_ppm:
+                notes.append("目標の ppm は使っていない（質量の窓の中心と幅は、読み込んだデータの質量のずれの較正で決まる。"
+                             "rule.targets[].mz_window）: " + ", ".join(with_ppm) + "。")
             if rt_offset_min is not None:
                 # RT の窓の無い（rt_min の無い）目標には効かない。どれにも効かなければ規則に載せない（C7）
                 without_rt = [t["target_id"] for t in normalized if "rt_offset_min" not in t]
@@ -678,9 +677,6 @@ def dataset_feature_search(
                            "merge_split": merge_split, "merge_groups_hash": groups_hash,
                            "rule_hash": feature_search.rule_hash(
                                normalized, merge_groups_hash=groups_hash)}
-        if offset_spec is not None:
-            # 渡したときだけ出す（省けば従来と同じ戻り値）
-            payload["rule"]["ppm_offset"] = offset_spec
         if rt_offset_min is not None and rt_offset_applied:
             payload["rule"]["rt_offset_min"] = float(rt_offset_min)
     if include_statistics:

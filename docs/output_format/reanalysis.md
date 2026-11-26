@@ -736,10 +736,8 @@ spec:
  "max_candidates": 50}
 ```
 
-- `ppm_offset`（任意）は質量の窓の中心のずれ。形と帯の規則は `dataset_feature_search` と同じ
-  （`{"default": 0.0, "bands": [{"max_mz": 200, "offset": -8.0}]}`。中心は実測 − 理論の ppm、帯は理論 m/z が `max_mz` 未満の
-  最初の帯）。既定の特徴と `scan` の全変種に効き、**窓の幅（`scan.ppm`）は変えない**。渡したときだけ `rule.ppm_offset` と
-  `rule_hash` に入る。形の誤りは `CLAIM_SPEC_INVALID`。
+- 質量の窓は `dataset_feature_search` と同じく、読み込んだデータの質量のずれの較正（§8）の中心と幅（`rule.target.mz_window`。
+  `rule_hash` に入る）。`ppm_offset` と `target.ppm` は受けるが使わず、`notes` に書く（誤りにしない）。
 - `rt_offset_min`（任意、分）は RT の窓の中心のずれ。`dataset_feature_search` の `rt_offset_min` と同じく中心を
   `rt_min + rt_offset_min` に置き `|RT − 中心| ≤ rt_tol_min` で見る（`mztab` §13.8）。既定の特徴と `scan` の全変種に効き、
   **窓の幅（`scan.rt_tol_min`）は変えない**。渡したときだけ（0 でも）`rule.rt_offset_min`・`rule.target.rt_offset_min`・
@@ -749,8 +747,9 @@ spec:
   `"target": {"lipid_species": "PC 18:3_16:1", "formula": …}`。`rule.target` に `lipid_species`（種のレベル）と
   `lipid_species_input` が載り、`rule_hash` は `lipid_species_input` を入れない（綴りの違う同じ種は同じ hash）。**束の既定の
   特徴は種のレベルの一致で選ぶので、分子種（どの鎖の組か）は確かめていない**。
-- `scan` の `ppm` × `rt_tol_min` の全組で目標照合を走らせ直す（`adduct_tiers` を渡すと付加体も広げる）。省略時は目標の
-  `ppm` / `rt_tol_min` の 1 組。
+- `scan` の `ppm` × `rt_tol_min` の全組で目標照合を走らせ直す（`adduct_tiers` を渡すと付加体も広げる）。`scan.ppm` は幅の
+  水準で、中心はどの水準も較正の中心（窓の `basis` は `scan`）。`scan.ppm` を省けば較正の幅だけ（`rule.scan.ppm` と
+  `scans[].ppm` は `"calibrated"`）、`scan.rt_tol_min` を省けば目標の `rt_tol_min`。
 - `msms.rules` は msms-rules.v1 から `target` を除いたもの（target は主張の InChIKey か脂質の種と分子式）。`msms.mz_tol_ppm`
   （任意、0 より大きい数）は前駆体の窓に重ねる ppm の絞り込み（`library_msms_qualify` と同じ）で、渡したときだけ `rule.msms`
   と `rule_hash` に入る。形の誤りは `CLAIM_SPEC_INVALID`。
@@ -762,9 +761,9 @@ spec:
 |---|---|
 | `default_selection` | `target` をそのまま当てた目標照合（`dataset_feature_search` と同じ規則。ただし割れの組はいつも `find_split_pairs` を既定の閾値で回したもの。§9 の「最後の結果はハンドルに持つ」）。`status` が `resolved` なら `selected_feature_id` が規則で選んだ既定の特徴、決まらなければ `needs_input`（`reason`）。割れたスポットの組（§9 の `merge_groups`）は 1 つの候補として数え、`selected_feature_id` は残す ID、`merged_from` にその組（それ以外は null。走査も同じ）。`counts` は下の表（組は 1 つと数え、MS/MS の合否はどちらかのスポットが `qualified` なら 1） |
 | `scans` | 走査ごとの判定（`counts` は `default_selection` と同じ意味）と、候補の特徴 ID |
-| `candidates` | 全走査の候補の和（特徴の並び順）。`evidence`（`sme_match` など、走査で見えたもの）・`adducts`・`scans`（どの走査で見えたか。組の片方だけが質量の窓に入ったときに足した相手は `merge_partner`）・`split`（下）・`msms`・`relations`。`msms` は spot_id = SMF_ID の照合の上位 `top`（`library_msms_qualify` の候補の表と同じ欄。`passes_dbs_cutoffs`・種の欄も同じ条件で）と `qualify`（`target_rank`・`top1_is_target` を含む）、使った前駆体の窓 `window`（`mz_tol`・`mz_window`・`mz_tol_ppm`）、スポットに MS-DIAL の注釈があれば `msdial_name`・`msdial_rank`・`top_differs_from_msdial`。ライブラリが無ければ `{"status": "no_library", "spectrum_available": ...}`。データセットの同定が LBM だけ（記憶が `lbm_only`）なら照合に使える MSP が無く、候補ごとに `{"status": "not_evaluable", "reason": "lbm_only", "spectrum_available": ...}`（理由の文は束の `msms_not_evaluable_reason` に 1 回だけ）。MS/MS が無い・索引の崩れはその `status`。`spectrum_available` は代表スペクトルの有無で、ライブラリの有無によらず spot を照会して決める: `true`=ある、`false`=照会して無かった（`not_found` で `reason` が `no_spectrum`）、`null`=分からない（`not_found` の `reason` `no_arf2` / `no_dcl`・`spot_not_found`・`dcl_precursor_mismatch`・`spot_id_not_integer`、ハンドルに `.arf2` / `.dcl` が無いとき） |
+| `candidates` | 全走査の候補の和（特徴の並び順）。`evidence`（`sme_match` など、走査で見えたもの）・`adducts`・`scans`（どの走査で見えたか。組の片方だけが質量の窓に入ったときに足した相手は `merge_partner`）・`split`（下）・`msms`・`relations`。`msms` は spot_id = SMF_ID の照合の上位 `top`（`library_msms_qualify` の候補の表と同じ欄。`passes_dbs_cutoffs`・種の欄も同じ条件で）と `qualify`（`target_rank`・`top1_is_target` を含む）、使った前駆体の窓 `window`（`mz_tol`・`mz_window`・`mz_tol_ppm`・`mz_center_ppm`）、スポットに MS-DIAL の注釈があれば `msdial_name`・`msdial_rank`・`top_differs_from_msdial`。ライブラリが無ければ `{"status": "no_library", "spectrum_available": ...}`。データセットの同定が LBM だけ（記憶が `lbm_only`）なら照合に使える MSP が無く、候補ごとに `{"status": "not_evaluable", "reason": "lbm_only", "spectrum_available": ...}`（理由の文は束の `msms_not_evaluable_reason` に 1 回だけ）。MS/MS が無い・索引の崩れはその `status`。`spectrum_available` は代表スペクトルの有無で、ライブラリの有無によらず spot を照会して決める: `true`=ある、`false`=照会して無かった（`not_found` で `reason` が `no_spectrum`）、`null`=分からない（`not_found` の `reason` `no_arf2` / `no_dcl`・`spot_not_found`・`dcl_precursor_mismatch`・`spot_id_not_integer`、ハンドルに `.arf2` / `.dcl` が無いとき） |
 | `truncated` | `max_candidates` で打ち切った候補の数（`output_path` を省いて候補を切った戻り値では意味が違う。下の「戻り値」） |
-| `notes` | 効かずに捨てた spec の設定とその理由（`rt_min` の無い `target` の `rt_offset_min`）。無ければ欄ごと無い |
+| `notes` | 効かずに捨てた spec の設定とその理由（`rt_min` の無い `target` の `rt_offset_min`・`ppm_offset`・`target.ppm`）。無ければ欄ごと無い |
 | `rule` / `rule_hash` | 正規化した spec とその hash。spec の `merge_split`（既定 true）は真のときだけ `rule` に載り、`rule_hash` には判定でまとめた組の hash も入る。目標は付加体の層を解決した正規化後のもの（層と理論 m/z が hash に入る。陽イオンで分子式を渡し `adduct_tiers` を省いた目標の既定の層は `dataset_feature_search` と同じで、`[M+CH3OH+H]+`・`[M+H-2H2O]+` を含む）、`msms` があれば既定を埋めた MS/MS の規則（§4）が hash に入る |
 | `merge_split` / `merge_groups_hash` | 割れの組を判定で 1 つの候補にしたか（spec の `merge_split`）と、その組（§9 の `merge_groups`）の hash（false なら null） |
 | `input_fingerprint` | `dataset_hash`（データの指紋）・`library_sha256` |
@@ -822,11 +821,25 @@ spec:
 `dataset_novel_candidates` の行の `ppm` も同じ理論 m/z から出し、同じ `theoretical_mz_source` を書く。根拠バンドル（§10）の
 `msdial_sme` 行の来歴には計算した値を写さない（`null`）。
 
-**許容幅は当てない**が、材料として帯ごとの `recommended_mz_tol_ppm` と全体の `recommended_tolerance`
-（`{n, basis, mz_tol_ppm, median_ppm, mad_ppm}`）を添える。幅は `ceil(|中央値| + 3 × MAD)`（MAD は中央値からの絶対偏差の中央値で、
-1.4826 は掛けない。1 ppm 未満にしない）。中心 0 の ±窓の幅で、中心をずらすなら中央値を `ppm_offset` に、`3 × MAD` を
-幅に分けて渡してよい。同定が 10 件未満なら `mz_tol_ppm`（帯は `recommended_mz_tol_ppm`）は null で、`recommended_tolerance` に
-`reason: too_few` と `min_n`。当てる先は `dataset_feature_search` の目標の `ppm`、`library_match_feature` の `mz_tol_ppm`。
+材料として帯ごとの `recommended_mz_tol_ppm` と全体の `recommended_tolerance`（`{n, basis, mz_tol_ppm, median_ppm, mad_ppm}`）を
+添える。幅は `ceil(|中央値| + 3 × MAD)`（MAD は中央値からの絶対偏差の中央値で、1.4826 は掛けない。1 ppm 未満にしない）で、
+中心 0 の ±窓に直したときの幅（`library_match_feature` の `mz_tol_ppm` を中心 0 で考えるときの目安）。同定が 10 件未満なら
+`mz_tol_ppm`（帯は `recommended_mz_tol_ppm`）は null で、`recommended_tolerance` に `reason: too_few` と `min_n`。照合に当てる
+のはこの勧めではなく、下の較正（`calibration`）。
+
+**質量のずれの較正（`calibration`、mass-calibration.v1。r2 の 4）。** 読み込みの後に 1 度、SME の rank 1 の同定の誤差を付加体の
+符号で極性に分け、理論 m/z の帯（`<200`・`200–400`・`400–800`・`≥800`）ごとに中心（中央値）と幅（`ceil(3 × 1.4826 × MAD)`、
+3 ppm 以上）を測る。帯の同定が 10 件未満ならその極性の全同定の中心と幅（`basis: "polarity"`）、極性の同定が 10 件未満なら
+中心 0・幅 10 ppm（`basis: "default"`）。形は `{schema, by_polarity: {極性: {n, bands: [{min_mz, max_mz, n, center_ppm,
+width_ppm, basis}]}}}`（読めない付加体の同定は `unknown` の極性）。`load_dataset` の要約に 1 行で出し、`dataset_mass_accuracy` が
+`calibration` に返す。この道具の `band_edges` と `subset` は見るための切り方で、較正を変えない。
+
+較正は次の照合に**自動で当たる**（引数で渡さない。`ppm` と `ppm_offset` の引数は無くした）: `dataset_feature_search` の目標照合と
+`rt_offset` の見積もり（`mztab` §13.8）・`dataset_claim_evidence` の既定の特徴と走査（§7）・`dataset_novel_candidates`（下）・
+キュレーションの質量の帯（`curation` トピックの `ppm_calibrated`）・`library_match_feature` / `library_msms_qualify` の
+`mz_tol_ppm` の絞り込みの中心（`query.mz_center_ppm`）。極性の分からない照合は、較正が 1 つの極性だけならそれを使う。
+観測どうしを比べる照合（割れたスポットの `ppm`・特徴どうしの関係の `mz_tol`・別アダクトの取り違えの `adduct_isomer_ppm`）は
+系統的なずれが打ち消し合うので当てない。
 
 `subset`（既定 `rank1`）: `rank1` は `rank` 位の SME すべて。`msms_matched` はそのうち、MS/MS が参照スペクトルに照合された特徴
 （SML の `opt_global_spectrum_matched` が真。列は `mztab.md` §13.3。**研究室 MSP と LBM の同定を区別せず両方を数える**。偽・不明は
@@ -859,7 +872,6 @@ record.record_id, table="rows")` で読む）。
 
 ```json
 {"statistics": {"result_id": "res_..."},
- "ppm": {"default": 10.0, "bands": [{"max_mz": 200.0, "ppm": 10.0}]},
  "q_max": 0.05,
  "exclude": {"feature_ids": [], "inchikey_blocks": []}}
 ```
@@ -877,11 +889,12 @@ record.record_id, table="rows")` で読む）。
   `dataset_compare` の `result_id` で渡す）。割れのまとめは spec の `features.merge_split` / `features.alignment_qc` が決め、
   最後の結果は使わない。
 
-SME rank 1 の同定があり、|ppm| が帯の許容幅以内（`max_mz` 未満の最初の帯、無ければ `default`）で、q < `q_max` の特徴から除外を
-外した一覧（q の昇順。`ppm` の理論 m/z と `theoretical_mz_source` は `dataset_mass_accuracy` と同じ）。`dataset_compare` の
+SME rank 1 の同定があり、質量誤差が較正の窓に入り（その同定の付加体の極性・理論 m/z の帯の中心と幅で `|ppm − 中心| ≤ 幅`）、
+q < `q_max` の特徴から除外を外した一覧（q の昇順。`ppm` の理論 m/z と `theoretical_mz_source` は `dataset_mass_accuracy` と
+同じ）。正規化した規則に較正（`mass_calibration`。極性 → 帯）が入り、`rule_hash` に入る。`dataset_compare` の
 結果は、加えて判定 `verdict` が `changed` の行だけ（`q_max` が判定の q の閾値より大きくても、`inconclusive` の行は通らない）。
-analysis-spec.v1 の結果（判定を持たない）は q だけで選ぶ。行は `feature_id name inchikey adduct mz rt ppm group_ref group_test
-log2fc_test_over_ref p q direction merged_from`（JSON には `sme_feature_id` も）。論文の同定リストとは突き合わせない。
+analysis-spec.v1 の結果（判定を持たない）は q だけで選ぶ。行は `feature_id name inchikey adduct mz rt ppm ppm_calibrated group_ref group_test
+log2fc_test_over_ref p q direction merged_from`（`ppm_calibrated` は `ppm` から較正の中心を引いた値）（JSON には `sme_feature_id` も）。論文の同定リストとは突き合わせない。
 
 **割れたスポットは 1 候補に数える。** §9 の `merge_groups` の 2 スポットは 1 つの物質で、`feature_id` は残す ID（§9）、
 `merged_from` は 2 つの ID（残す ID が先頭）。統計はまとめた行列で検定し直した値（`statistics.result_id` では
@@ -911,11 +924,8 @@ analysis_spec では spec の `features.merge_split`）。**同定と質量誤�
 （`top20` は q の昇順の先頭 20 行）。印は列と件数を足すだけで、並び・行数・除外は変えず、`labels` 全体（`path` を含む）を
 `rule_hash` に入れない。
 
-**質量の窓の中心のずれ（`ppm_offset`、任意）。** spec に `"ppm_offset": {"default": 0.0, "bands": [{"max_mz": 200, "offset": -8.3}]}`
-を足すと、判定が `|ppm − 中心| ≤ 許容幅` になる。中心は「実測 − 理論」の ppm の符号つきの値で、帯は `ppm` の帯と同じ選び方
-（理論 m/z が `max_mz` **未満**の最初の帯、無ければ `default`。ちょうど `max_mz` の特徴は次の帯）。**窓の幅（`ppm`）は変えず、
-行の `ppm` 列も実測 − 理論のまま**。渡したときだけ正規化した spec と `rule_hash` に入る。形の誤りは `NOVEL_SPEC_INVALID`
-（`field: ppm_offset`）。
+**質量の窓は spec に書かない。** 窓は上の較正で決まり、spec の `ppm`・`ppm_offset` は受けるが使わず `notes` に書く
+（誤りにしない）。
 
 ## 9. 割れたアライメントスポット（alignment-qc.v1）
 

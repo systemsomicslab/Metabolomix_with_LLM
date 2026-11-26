@@ -17,7 +17,7 @@ import math
 
 import numpy as np
 
-from metabolomix.analysis import feature_search, mass_accuracy, msms_rules
+from metabolomix.analysis import feature_search, mass_calibration, msms_rules
 from metabolomix.core.atomic_io import DomainError, canonical_hash
 
 __all__ = ["CLAIM_SCHEMA", "build", "feature_relations", "normalize_claim_spec"]
@@ -150,8 +150,12 @@ def _rt_offset_min(spec: dict, raw_target: dict, notes: list[str] | None) -> flo
 
 
 def normalize_claim_spec(spec, *, dataset_polarity: str | None,
-                         notes: list[str] | None = None) -> dict:
-    """claim-evidence-spec.v1 を正規化する。効かない設定は捨てて理由を `notes` に足す（渡したとき）。"""
+                         notes: list[str] | None = None, calibration: dict | None = None) -> dict:
+    """claim-evidence-spec.v1 を正規化する。効かない設定は捨てて理由を `notes` に足す（渡したとき）。
+
+    質量の窓は `calibration`（`mass_calibration.calibration_of(ds)`）の中心と幅（r2 の 4）。`ppm_offset` と
+    `target.ppm` は受けるが使わない。`scan.ppm` を挙げれば、走査はその幅で較正の中心のまわりを見る（省けば `"calibrated"`）。
+    """
     allowed = {"schema", "claim_id", "target", "scan", "msms", "relations", "max_candidates",
                "merge_split", "ppm_offset", "rt_offset_min"}
     if not isinstance(spec, dict) or set(spec) - allowed:
@@ -165,13 +169,18 @@ def normalize_claim_spec(spec, *, dataset_polarity: str | None,
     if not isinstance(raw_target, dict):
         raise _fail("target は dataset_feature_search の目標と同じ形の辞書", field="target")
     raw_target = {"target_id": claim_id.strip(), **raw_target}
-    # 質量の窓の中心のずれ（任意）。既定の目標と走査の全変種に同じ spec を渡す（幅は変えない）
-    offset = mass_accuracy.normalize_ppm_offset(spec.get("ppm_offset"), code="CLAIM_SPEC_INVALID")
+    # 質量の窓は較正で決まる（r2 の 4）。中心のずれ・目標の ppm は受けるが使わない
+    if notes is not None:
+        if "ppm_offset" in spec:
+            notes.append("ppm_offset は使っていない（質量の窓の中心と幅は、読み込んだデータの質量のずれの較正で決まる。"
+                         "r2 の 4）。")
+        if "ppm" in raw_target:
+            notes.append("target.ppm は使っていない（質量の窓の幅は較正で決まる。幅を変えて確かめるなら scan.ppm）。")
     # RT の窓の中心のずれ（任意。dataset_feature_search の rt_offset_min と同じ意味）。既定の目標と
     # 走査の全変種に同じ値を渡す（幅 rt_tol_min と delta_rt は変えない）
     rt_offset = _rt_offset_min(spec, raw_target, notes)
     target = feature_search.normalize_targets([raw_target], dataset_polarity=dataset_polarity,
-                                              ppm_offset=offset, rt_offset_min=rt_offset)[0]
+                                              calibration=calibration, rt_offset_min=rt_offset)[0]
 
     scan = spec.get("scan") or {}
     if not isinstance(scan, dict) or set(scan) - {"ppm", "rt_tol_min", "adduct_tiers"}:
@@ -185,7 +194,7 @@ def normalize_claim_spec(spec, *, dataset_polarity: str | None,
             raise _fail(f"scan.{key} は正の数のリスト", field=f"scan.{key}")
         return sorted({float(v) for v in values})
 
-    out_scan = {"ppm": _levels("ppm", [target["ppm"]]),
+    out_scan = {"ppm": _levels("ppm", None) if "ppm" in scan else "calibrated",
                 "rt_tol_min": _levels("rt_tol_min", [target["rt_tol_min"]]),
                 "adduct_tiers": scan.get("adduct_tiers")}
     if out_scan["adduct_tiers"] is not None:
@@ -195,7 +204,7 @@ def normalize_claim_spec(spec, *, dataset_polarity: str | None,
         # 検証は目標の正規化に任せる（読めない付加体・極性の食い違いを同じ規則で落とす）
         feature_search.normalize_targets(
             [{**raw_target, "adduct_tiers": out_scan["adduct_tiers"]}],
-            dataset_polarity=dataset_polarity, ppm_offset=offset, rt_offset_min=rt_offset)
+            dataset_polarity=dataset_polarity, calibration=calibration, rt_offset_min=rt_offset)
 
     msms = spec.get("msms")
     out_msms = None
@@ -241,9 +250,6 @@ def normalize_claim_spec(spec, *, dataset_polarity: str | None,
     if merge:
         # 既定（true）だけを規則に載せる。false は v7 と同じ規則（同じ rule_hash）になる
         out["merge_split"] = True
-    if offset is not None:
-        # 渡したときだけ規則に載せる（省けば v8 と同じ spec・同じ rule_hash）
-        out["ppm_offset"] = offset
     if rt_offset is not None:
         # 効くときだけ規則に載せる（省けば従来と同じ spec・同じ rule_hash。目標の rt_offset_min にも入る）
         out["rt_offset_min"] = rt_offset
@@ -440,19 +446,23 @@ def build(ds, normalized: dict, *, store, spot_query, arf2_path, dcl_path,
     _collect(default, "default")
     scan_matches = []
     raw = normalized["raw_target"]
-    for ppm in normalized["scan"]["ppm"]:
+    calibration = mass_calibration.calibration_of(ds)
+    widths = normalized["scan"]["ppm"]
+    # 走査の幅を挙げなければ較正の幅だけ（中心はどの水準も較正の中心）
+    for ppm in ([None] if widths == "calibrated" else widths):
         for rt_tol in normalized["scan"]["rt_tol_min"]:
-            variant = {**raw, "ppm": ppm, "rt_tol_min": rt_tol}
+            variant = {**raw, "rt_tol_min": rt_tol}
             if normalized["scan"]["adduct_tiers"] is not None:
                 variant["adduct_tiers"] = normalized["scan"]["adduct_tiers"]
             target = feature_search.normalize_targets([variant], dataset_polarity=dataset_polarity,
-                                                      ppm_offset=normalized.get("ppm_offset"),
+                                                      calibration=calibration, width_ppm=ppm,
                                                       rt_offset_min=normalized.get("rt_offset_min"))[0]
             match = feature_search.match_target(ds, target, max_results=unlimited,
                                                 mz_array=mz_array, merged_from=merged_map)
-            label = f"ppm={ppm:g},rt_tol_min={rt_tol:g}"
+            level = "calibrated" if ppm is None else ppm
+            label = f"ppm={'calibrated' if ppm is None else format(ppm, 'g')},rt_tol_min={rt_tol:g}"
             _collect(match, label)
-            scan_matches.append((ppm, rt_tol, match))
+            scan_matches.append((level, rt_tol, match))
 
     order = _feature_order(ds)
     ordered = sorted(seen, key=order)

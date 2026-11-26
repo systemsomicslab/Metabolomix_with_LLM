@@ -143,7 +143,8 @@ def _scoring(store) -> dict:
             "use_rt": bool(sp.get("use_time_for_annotation_scoring", False))}
 
 
-def run_suggestion(arf2_path, *, base_review, store, th, options, files: dict | None = None) -> dict:
+def run_suggestion(arf2_path, *, base_review, store, th, options, files: dict | None = None,
+                   calibration: dict | None = None) -> dict:
     arf2_path = Path(arf2_path).resolve()
     opts = {**DEFAULTS, **{k: v for k, v in (options or {}).items() if v is not None}}
     if opts["wrong"] not in WRONG_MODES:
@@ -195,7 +196,8 @@ def run_suggestion(arf2_path, *, base_review, store, th, options, files: dict | 
 
     scoring = _scoring(store)
     evs, stats = evidence.collect(arf2_path, [t["spot"] for t in targets], store=store,
-                                  ms2_tol=scoring["ms2_tol"], th=th, keep_measured=True, files=files)
+                                  ms2_tol=scoring["ms2_tol"], th=th, keep_measured=True, files=files,
+                                  calibration=calibration)
     by_id = {t["spot"]["MasterAlignmentID"]: t for t in targets}
     spots_out, n_hard = [], 0
     for ev in evs:

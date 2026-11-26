@@ -227,12 +227,22 @@ def _reference(store, match, rep_mz):
     return record
 
 
+def _ion_mode_polarity(ion_mode) -> str | None:
+    """`.arf2` の IonMode（`Positive` / `Negative`）から極性。読めなければ None。"""
+    text = str(ion_mode or "").strip().lower()
+    return text if text in ("positive", "negative") else None
+
+
 def collect(arf2_path, spots, *, store, ms2_tol, th, file_ids=None, max_traces=12,
-            keep_measured: bool = False, files: dict | None = None):
+            keep_measured: bool = False, files: dict | None = None, calibration: dict | None = None):
     """スポットごとの証拠を集める。`file_ids` に `.arf` の行に無い ID があれば、重い読み込み
     (`.dcl`・EIC)の前に `UnknownFileIdsError` を投げる。
 
-    `files` は `.dcl` / `.EIC.aef` / `.arf` の場所（`dataset_files(ds)`）。省けば `.arf2` の隣を見る。"""
+    `files` は `.dcl` / `.EIC.aef` / `.arf` の場所（`dataset_files(ds)`）。省けば `.arf2` の隣を見る。
+    `calibration`（`mass_calibration.calibration_of(ds)`）を渡せば、`ppm_calibrated`（`ppm` から較正の中心を引いた値。
+    判定の質量の帯はこれで見る。r2 の 4）を足す。省けば中心 0。"""
+    from metabolomix.analysis import mass_calibration
+
     files = files if files is not None else sibling_files(arf2_path)
     rows_by_spot = _arf_rows(files["arf"])
     _check_file_ids(rows_by_spot, file_ids)
@@ -258,9 +268,11 @@ def collect(arf2_path, spots, *, store, ms2_tol, th, file_ids=None, max_traces=1
             stats["n_with_match"] += 1
 
         reference = _reference(store, match, rep_mz)
+        theoretical = None
         if reference is not None:
             stats["n_reference_resolved"] += 1
             ppm = (float(rep_mz) - reference["precursor_mz"]) / reference["precursor_mz"] * 1e6
+            theoretical = reference["precursor_mz"]
             dmz = float(rep_mz) - reference["precursor_mz"]
             ppm_basis = "reference"
             ref_rt = reference.get("rt")
@@ -323,6 +335,10 @@ def collect(arf2_path, spots, *, store, ms2_tol, th, file_ids=None, max_traces=1
                                               "inchikey", "record_index", "library_id")},
             "reference_adduct": None if reference is None else reference.get("adduct"),
             "ppm": None if ppm is None else round(ppm, 2), "ppm_basis": ppm_basis,
+            "ppm_calibrated": None if ppm is None else round(ppm - mass_calibration.center_ppm(
+                calibration, float(theoretical),
+                mass_calibration.polarity_of_adduct(spot.get("AdductType"))
+                or _ion_mode_polarity(spot.get("IonMode"))), 2),
             "dmz_mda": None if dmz is None else round(dmz * 1000, 2),
             "adduct_band": adduct_consistency(spot.get("AdductType"), spot.get("IonMode"),
                                               spot.get("Ontology"))["band"],

@@ -1040,9 +1040,11 @@ def dataset_claim_evidence(spec: dict, dataset_handle: str | None = None,
         水準のリスト、任意で `adduct_tiers`。全組で走査する）・`msms`（`{top_n, rules, mz_tol_ppm}`。`rules` は msms-rules.v1 で
         target は書かない。`mz_tol_ppm` は任意で、前駆体の窓に重ねる ppm の絞り込み）・`relations`（`rt_window` / `mz_tol` /
         `min_r`）・`max_candidates`（既定 50）・`merge_split`（既定 true。割れたスポットの組を 1 つの候補と数え、MS/MS の合否は
-        どちらかのスポットが `qualified` なら合格と数える）・`ppm_offset` /
-        `rt_offset_min`（任意。質量・RT の窓の中心のずれ。`dataset_feature_search` と同じ意味で、既定の特徴と走査の全変種に効き、
-        幅は変えない）。各欄の規則と `rule_hash` への入り方は `docs_read(topic="reanalysis", section="証拠の束")`。
+        どちらかのスポットが `qualified` なら合格と数える）・`rt_offset_min`（任意。RT の窓の中心のずれ。`dataset_feature_search`
+        と同じ意味で、既定の特徴と走査の全変種に効き、幅は変えない）。質量の窓は読み込んだデータの較正の中心と幅
+        （`dataset_feature_search` と同じ。`ppm_offset`・`target.ppm` は使わず `notes`）。`scan.ppm` を挙げれば、その幅で較正の
+        中心のまわりを走査する（省けば較正の幅だけ。`scans[].ppm` は `"calibrated"`）。各欄の規則と `rule_hash` への入り方は
+        `docs_read(topic="reanalysis", section="証拠の束")`。
     output_path: JSON をここへ書き、要約だけを返す。省略時は束を返し、候補が 10 を超えれば断らず先頭の 10 件だけを載せる
         （並びは既定の特徴 → 既定の照合で見えた候補 → ほか。`truncated: true`・`n_candidates` が全件・`n_candidates_shown`・
         `candidates_order`。`max_candidates` で打ち切った数は `max_candidates_truncated`）。
@@ -1055,7 +1057,7 @@ def dataset_claim_evidence(spec: dict, dataset_handle: str | None = None,
     `msdial_name`・`msdial_rank`・`top_differs_from_msdial` も持つ（`library_msms_qualify` と同じ）。`rule_hash`・
     `input_fingerprint`（データの指紋・ライブラリの sha256）を含み、同じ spec・同じ入力なら同じ JSON になる。
     """
-    from metabolomix.analysis import claim_evidence
+    from metabolomix.analysis import claim_evidence, mass_calibration
     from metabolomix.library import tools as library_tools
 
     holder = resolve_holder(dataset_handle)
@@ -1072,8 +1074,9 @@ def dataset_claim_evidence(spec: dict, dataset_handle: str | None = None,
     lbm_only = library_tools.lbm_only_not_evaluable(holder) if store is None else None
     notes: list[str] = []
     try:
-        normalized = claim_evidence.normalize_claim_spec(spec, dataset_polarity=polarity,
-                                                         notes=notes)
+        normalized = claim_evidence.normalize_claim_spec(
+            spec, dataset_polarity=polarity, notes=notes,
+            calibration=mass_calibration.calibration_of(ds))
         bundle = claim_evidence.build(ds, normalized, store=store,
                                       spot_query=spot_query,
                                       arf2_path=arf2_path, dcl_path=dcl_path,
@@ -1124,7 +1127,7 @@ def dataset_claim_evidence(spec: dict, dataset_handle: str | None = None,
 def dataset_mass_accuracy(band_edges: list[float] | None = None, rank: int = 1,
                           subset: Literal["rank1", "msms_matched"] = "rank1",
                           dataset_handle: str | None = None) -> str:
-    """SME（MS/MS の照合で付いた同定）の質量誤差（ppm）の分布を m/z 帯ごとに返す。勧める許容幅を添えるが、当てはしない。
+    """SME（MS/MS の照合で付いた同定）の質量誤差（ppm）の分布を m/z 帯ごとに返し、照合に当てている較正を並べる。
 
     band_edges: 帯の境界（理論 m/z。既定 [200] → `<200` と `≥200`）。
     rank: 見る SME 候補の順位（既定 1）。
@@ -1135,18 +1138,19 @@ def dataset_mass_accuracy(band_edges: list[float] | None = None, rank: int = 1,
 
     帯ごとに `n median q1 q3 within_5ppm within_10ppm` と勧める許容幅 `recommended_mz_tol_ppm`、全体の勧めは
     `recommended_tolerance`（`n` `mz_tol_ppm` `median_ppm` `mad_ppm` `basis`）。勧める幅は `ceil(|中央値| + 3 × MAD)` で、
-    同定が 10 件未満なら null（`reason: too_few`）。目標照合（`dataset_feature_search` / `dataset_claim_evidence`）の `ppm` や
-    `library_match_feature` の `mz_tol_ppm` にそのまま渡すか、中央値を `ppm_offset` に・`3 × MAD` を幅に分けて渡すかは
-    再解析の規則で決める（そのまま渡すと、系統的なずれの分だけ窓が両側に広がり、ずれと逆の側の偶然の一致も増える。分けて渡せば
-    幅は `3 × MAD` のまま）。`subset` の既定 `rank1` は、特徴の MS/MS が参照スペクトルに照合されていない同定も含む（絞るなら
-    `msms_matched`）。理論 m/z の出所 `theoretical_mz_source`（`mztab` / `formula_adduct` / `mixed`）と、試料ごとの誤差と
+    同定が 10 件未満なら null（`reason: too_few`）。
+    `calibration`（mass-calibration.v1）は読み込みの後に 1 度測った質量のずれの較正で、極性ごと・m/z の帯ごとの中心（中央値）と
+    幅（3 × 1.4826 × MAD を切り上げ、3 ppm 以上）を持つ。目標照合（`dataset_feature_search` / `dataset_claim_evidence`）・
+    新しい知見の候補・キュレーションの質量の帯・`library_match_feature` の `mz_tol_ppm` の絞り込みの中心は、これが自動で当たる
+    （引数で渡さない。r2 の 4）。この道具の帯（`band_edges`）と `subset` は見るための切り方で、較正を変えない。`subset` の既定
+    `rank1` は、特徴の MS/MS が参照スペクトルに照合されていない同定も含む（絞るなら `msms_matched`）。理論 m/z の出所 `theoretical_mz_source`（`mztab` / `formula_adduct` / `mixed`）と、試料ごとの誤差と
     注入順の関係 `injection_trend`（`per_injection`・`spearman_rho`・`rho_unavailable_reason`・`n_samples`・
     `injection_order_source`・`warnings`。試料ごとの実測 m/z が無ければ `{"status": "unavailable"}`）の意味は
     `docs_read(topic="reanalysis", section="質量精度")`。
     呼ぶたびに `reports/stats/` へ記録（step `mass_accuracy`）を 1 件書き、その隣に同定ごとの誤差の表 `rows`（特徴・理論と実測の
     m/z・ppm・名前と同定の水準）を書く（`read_report(analysis_id=record.record_id, table="rows")`）。
     """
-    from metabolomix.analysis import mass_accuracy
+    from metabolomix.analysis import mass_accuracy, mass_calibration
 
     holder = resolve_holder(dataset_handle)
     if isinstance(holder, str):
@@ -1180,7 +1184,8 @@ def dataset_mass_accuracy(band_edges: list[float] | None = None, rank: int = 1,
                             "theoretical_mz_source": _theoretical_mz_source(ds),
                             "band_edges": sorted(float(e) for e in edges),
                             **summary,
-                            "injection_trend": mass_accuracy.injection_trend(ds, rows)},
+                            "injection_trend": mass_accuracy.injection_trend(ds, rows),
+                            "calibration": mass_calibration.calibration_of(ds)},
                            digits=4)
     record = _write_tool_record(holder, ds, "mass_accuracy",
                                 {"band_edges": payload["band_edges"], "rank": rank, "subset": subset},
@@ -1242,7 +1247,8 @@ def _novel_result_stats(ds, result: dict, source: dict, *,
 def dataset_novel_candidates(spec: dict, dataset_handle: str | None = None) -> str:
     """新しい知見の候補の一覧（novel-candidates.v1）。論文の同定リストとの突き合わせはしない。
 
-    SME（rank 1）の同定があり、質量誤差が m/z 帯ごとの許容幅（spec の `ppm.default` と `ppm.bands: [{max_mz, ppm}]`）に入り、
+    SME（rank 1）の同定があり、質量誤差が読み込んだデータの較正の窓（極性・m/z の帯ごとの中心と幅。`dataset_mass_accuracy` の
+    `calibration`。規則の `mass_calibration` として `rule_hash` に入る）に入り、
     q が `q_max` 未満の特徴から、`exclude`（`feature_ids`・`inchikey_blocks`）を除いた一覧を q の昇順で返す（`rule_hash` つき）。
     spec の `statistics` は次のどちらか:
     - `{"result_id"}`（`dataset_compare` の 2 群比較。q に加えて判定が `changed` の行だけ）。対比が複数の結果は
@@ -1254,15 +1260,16 @@ def dataset_novel_candidates(spec: dict, dataset_handle: str | None = None) -> s
       まとめは spec の `features.merge_split` が決め、ハンドルの最後の結果は使わない。
     割れたアライメントスポットの組は 1 候補に数え、統計はまとめた行列で検定し直した値。効かない設定は誤りにせず `notes` に書く
     （analysis_spec で選んだ解析が `correction=none` なら、q が無いので候補が出ないことも）。任意の `labels`（外部の印の TSV。
-    列と件数を足すだけで、並び・件数・除外・`rule_hash` は変えない）と `ppm_offset`（質量の窓の中心のずれ。形の誤りは
-    `NOVEL_SPEC_INVALID`）の形、行の欄、`theoretical_mz_source` の意味は `docs_read(topic="reanalysis", section="質量精度")`。
+    列と件数を足すだけで、並び・件数・除外・`rule_hash` は変えない）の形、行の欄（`ppm_calibrated` は較正の中心を引いた誤差）、
+    `theoretical_mz_source` の意味は `docs_read(topic="reanalysis", section="質量精度")`。spec の `ppm`・`ppm_offset` は使わない
+    （`notes`）。
 
     行は TSV で返し、50 を超えれば q の昇順の先頭 50 行だけを載せる（`truncated: true`・`n_rows` が全件。断らない）。呼ぶたびに
     `reports/stats/` へ記録（step `novel_candidates`。正規化した規則と `rule_hash`）を 1 件書き、その隣に全行の表 `rows`（同定の
     水準 `id_evidence` つき）と結果の全量の JSON `result` を書く（`read_report(analysis_id=record.record_id, table="rows")`）。
     dataset_handle: ハンドルのデータセット。省略時は対話のセッション。
     """
-    from metabolomix.analysis import analysis_spec, mass_accuracy
+    from metabolomix.analysis import analysis_spec, mass_accuracy, mass_calibration
     from metabolomix.analysis.feature_search import select_results
     from metabolomix.analysis.result_state import dataset_fingerprint
 
@@ -1275,7 +1282,8 @@ def dataset_novel_candidates(spec: dict, dataset_handle: str | None = None) -> s
     notes: list[str] = []
     try:
         spec = _drop_ineffective_novel_settings(spec, notes)
-        normalized = mass_accuracy.normalize_novel_spec(spec)
+        spec = _drop_retired_novel_settings(spec, notes)
+        normalized = mass_accuracy.normalize_novel_spec(spec, calibration=mass_calibration.calibration_of(ds))
         source = normalized["statistics"]
         if "result_id" in source:
             # データの指紋は 1 回だけ計算し、結果の照合と割れの照合で使い回す
@@ -1343,7 +1351,7 @@ def dataset_novel_candidates(spec: dict, dataset_handle: str | None = None) -> s
 
         # 対比が複数の結果を ID だけで渡したときは誤りでなく問い（spec の statistics.result_id で選ぶ）
         return contrast_envelope(exc, "dataset_novel_candidates", spec_field="statistics.result_id")
-    columns = ("feature_id", "name", "inchikey", "adduct", "mz", "rt", "ppm", "group_ref",
+    columns = ("feature_id", "name", "inchikey", "adduct", "mz", "rt", "ppm", "ppm_calibrated", "group_ref",
                "group_test", "log2fc_test_over_ref", "p", "q", "direction")
     if merge_info:
         columns += ("merged_from",)
@@ -1353,6 +1361,7 @@ def dataset_novel_candidates(spec: dict, dataset_handle: str | None = None) -> s
     shown = rows[:MAX_INLINE_ROWS]
     inline = {"truncated": len(shown) < len(rows),
               "rows": rows_table([{**r, "mz": round(r["mz"], 4), "ppm": round(r["ppm"], 2),
+                                   "ppm_calibrated": round(r["ppm_calibrated"], 2),
                                    "rt": None if r["rt"] is None else round(r["rt"], 3)}
                                   for r in shown], columns)}
     if inline["truncated"]:
@@ -1386,6 +1395,21 @@ def _novel_tables(ds, rows: list[dict], columns, payload: dict) -> list:
     table_columns = (columns[0], columns[1], "id_evidence", *columns[2:])
     return [tsv_table("rows", table_columns, full, meta={"rule_hash": payload["rule_hash"]}),
             json_table("result", result_bytes(payload))]
+
+
+def _drop_retired_novel_settings(spec, notes: list[str]):
+    """novel-candidates の spec から、廃止した質量の窓の設定（`ppm`・`ppm_offset`）を除いた写し（理由は `notes`）。
+
+    質量の窓は読み込んだデータの較正で決まる（r2 の 4）。誤りにはしない。
+    """
+    if not isinstance(spec, dict):
+        return spec
+    dropped = [key for key in ("ppm", "ppm_offset") if key in spec]
+    if not dropped:
+        return spec
+    notes.append(", ".join(dropped) + " は使っていない（質量の窓の中心と幅は、読み込んだデータの質量のずれの較正で決まる。"
+                 "規則の mass_calibration。r2 の 4）。")
+    return {k: v for k, v in spec.items() if k not in dropped}
 
 
 #: `statistics.result_id` の経路だけの設定と、analysis_spec の隣では効かない理由（notes に書く）

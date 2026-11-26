@@ -75,6 +75,11 @@ from metabolomix.core import handle_dispatch as _handle_dispatch
 
 _handle_dispatch.install(mcp)
 
+# 廃止した引数（r2 の直し）を渡されたら、黙って捨てずに戻り値の notes に書く
+from metabolomix.core import retired_arguments as _retired_arguments
+
+_retired_arguments.install(mcp)
+
 
 if __name__ == "__main__":
     # 起動の時に版（コミットと未コミットの変更の有無）を 1 度だけ測る。記録はすべてこの値を書く

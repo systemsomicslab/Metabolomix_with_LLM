@@ -25,7 +25,7 @@
 9. │  └─ metabolomix/curation/flags.py  orphaned_count()（以前の版の `.arf2` に付いたフラグ → `warnings`）
 10. │  └─ metabolomix/curation/flags.py  cleared_spots()（人が取り消したスポット → `flag_cleared`）
 11. │  └─ metabolomix/curation/apply.py  confirmed_spots()（記録の confirmed ∪ `_tags.xml` の Confirmed − 最新が wrong / suspect → `confirmed`）
-12. │  └─ metabolomix/curation/evidence.py  collect()（参照が引けなければ m/z は `msdial/peak_verification.py` `mass_error_ppm()`、`adduct_band` は `adduct_consistency()`。どちらも表に無いアダクトの綴りを `msdial/adducts.py` `parse_adduct()` で読み、クラスの典型とは `same_adduct()` で比べる）
+12. │  └─ metabolomix/curation/evidence.py  collect()（`ppm_calibrated` は `analysis/mass_calibration.py` `center_ppm()` の較正の中心を引いた値で、`judge.py` の質量の帯はこれで見る。参照が引けなければ m/z は `msdial/peak_verification.py` `mass_error_ppm()`、`adduct_band` は `adduct_consistency()`。どちらも表に無いアダクトの綴りを `msdial/adducts.py` `parse_adduct()` で読み、クラスの典型とは `same_adduct()` で比べる）
 13. │     ├─ metabolomix/curation/evidence.py  _arf_rows()
 14. │     │  └─ metabolomix/arf/reader.py  deserialize()
 15. │     ├─ metabolomix/curation/evidence.py  _check_file_ids()（`.arf` に無い `file_ids` は `UnknownFileIdsError` → エラー payload）

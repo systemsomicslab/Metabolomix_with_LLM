@@ -120,7 +120,8 @@ def _mz(ev: dict, th: dict) -> dict:
     dmz = ev.get("dmz_mda")
     if dmz is not None and abs(dmz) >= th["dmz_fail_mda"]:
         reasons.append("dmz_out")
-    ppm = ev.get("ppm")
+    # 質量の帯はデータの質量のずれの較正の中心から見る（r2 の 4。較正の無い証拠は生の ppm）
+    ppm = ev.get("ppm_calibrated", ev.get("ppm"))
     if ppm is not None:
         if abs(ppm) > th["ppm_borderline"]:
             reasons.append("ppm_out")

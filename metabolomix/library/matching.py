@@ -22,7 +22,7 @@ RANK_KEY = "total_score"
 def score_candidates(store, *, precursor_mz: float, rt: float | None, ion_mode: str | None,
                      measured: list, mz_tol: float | None = None, ms2_tol: float | None = None,
                      rt_tol: float | None = None, mz_tol_ppm: float | None = None,
-                     match_fn=None) -> dict:
+                     mz_center_ppm: float = 0.0, match_fn=None) -> dict:
     """候補を引いて採点し、総合スコアの降順（同点は候補順）に並べる。
 
     戻り値: `status`（`success` / `no_candidates`）、`query`（解決した許容幅と採点の前処理）、
@@ -34,8 +34,8 @@ def score_candidates(store, *, precursor_mz: float, rt: float | None, ion_mode: 
     ppm に広げる（上流 `FixMassTolerance`。既定 0.01 Da なら `max(0.01 Da, m/z × 20 ppm)`）。
     実際に使った Da の幅は `query.mz_window`。
     `mz_tol_ppm`（任意）はその窓の**上に重ねる追加の絞り込み**で、窓を広げない:
-    参照との差が ±`mz_tol_ppm` ppm（`(測定 - 参照) / 参照 * 1e6`）を超える候補を落とす。
-    省略時は何も絞らない。
+    参照との差（`(測定 - 参照) / 参照 * 1e6`）が中心 `mz_center_ppm`（データの質量のずれの較正。r2 の 4）から
+    ±`mz_tol_ppm` ppm を超える候補を落とす。省略時は何も絞らない。
 
     `match_fn` は採点の関数（既定 `spectral_match.match_spectrum`）。`library_match_feature` は
     自分の module の名前を渡す（既存のテストがそこを差し替えて順位付けを確かめている）。
@@ -54,6 +54,7 @@ def score_candidates(store, *, precursor_mz: float, rt: float | None, ion_mode: 
     query = {
         "precursor_mz": precursor_mz, "rt": rt, "ion_mode": ion_mode,
         "mz_tol": resolved_mz_tol, "mz_window": mz_window, "mz_tol_ppm": mz_tol_ppm,
+        "mz_center_ppm": mz_center_ppm if mz_tol_ppm is not None else None,
         "ms2_tol": resolved_ms2_tol, "rt_tol": resolved_rt_tol,
         "mass_begin": mass_begin, "mass_end": mass_end,
         "relative_amp_cutoff": relative_amp_cutoff, "absolute_amp_cutoff": absolute_amp_cutoff,
@@ -71,7 +72,7 @@ def score_candidates(store, *, precursor_mz: float, rt: float | None, ion_mode: 
         # 参照の前駆体が 0 の候補は ppm を出せないので絞り込みの対象外（残す）。
         candidates = [r for r in candidates
                       if not r["precursor_mz"]
-                      or abs(precursor_mz - r["precursor_mz"]) / r["precursor_mz"] * 1e6
+                      or abs((precursor_mz - r["precursor_mz"]) / r["precursor_mz"] * 1e6 - mz_center_ppm)
                       <= mz_tol_ppm]
     out = {"query": query, "scoring": scoring, "scored": [], "unscored_mz": [],
            "n_candidates": len(candidates), "dbs_cutoffs": dbs_cutoffs(search_params)}

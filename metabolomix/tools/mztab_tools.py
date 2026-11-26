@@ -29,6 +29,9 @@ def load_summary_lines(ds, opened) -> list[str]:
         filename = Path(ds.source_files and list(ds.source_files)[-1]
                         or opened.path or "").name or "mzTab-M"
         lines = _summary_text(ds, filename).splitlines()
+    # 質量のずれの較正は読み込みの時に 1 度測り、照合に自動で当てる（r2 の 4）
+    from metabolomix.analysis import mass_calibration
+    lines.append("- " + mass_calibration.summary_line(mass_calibration.calibration_of(ds)))
     lines.append(f"- 出所の裏取り: {ds.source_verification}"
                  + ("（探索専用: 書き出し・図・概観の比較の段に探索専用の印が付きます）"
                     if ds.exploratory_only else ""))
