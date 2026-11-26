@@ -24,6 +24,41 @@ import matplotlib
 # ヘッドレスで描く。pyplot を読む前に 1 度だけ指定する（描画ごとには指定しない）。
 matplotlib.use("Agg")
 
+#: 既定のフォント（DejaVu Sans）に無い字（日本語の題名・軸名など）を拾うフォールバックの候補。この順に探し、
+#: 入っている最初の 1 つを `font.family` の後ろに足す（matplotlib は字ごとに前から探す。英数字の見た目は変わらない）。
+#: 足さないと、日本語は豆腐（□）に化ける（r2 の MTBLS5071）。
+CJK_FALLBACK_FONTS = (
+    "Yu Gothic", "Meiryo", "BIZ UDGothic", "MS Gothic",                        # Windows
+    "Hiragino Sans", "Hiragino Kaku Gothic ProN",                              # macOS
+    "Noto Sans CJK JP", "Noto Sans JP", "Source Han Sans JP",                  # 配布の
+    "IPAexGothic", "IPAGothic", "TakaoGothic", "VL Gothic",                     # Linux
+)
+
+
+def pick_fallback_font(installed) -> str | None:
+    """入っているフォント名の集まりから、`CJK_FALLBACK_FONTS` の順で最初の 1 つ（無ければ None）。"""
+    names = set(installed)
+    return next((name for name in CJK_FALLBACK_FONTS if name in names), None)
+
+
+def install_font_fallback() -> str | None:
+    """日本語を描けるフォントを `font.family` の後ろに足し、その名前を返す（見つからなければ何もしない）。
+
+    モジュールを読むときに 1 度だけ呼ぶ（図を作る前。題名の `FontProperties` は作るときの rcParams を読む）。
+    """
+    from matplotlib import font_manager
+
+    name = pick_fallback_font(entry.name for entry in font_manager.fontManager.ttflist)
+    if name is not None:
+        families = list(matplotlib.rcParams["font.family"])
+        if name not in families:
+            matplotlib.rcParams["font.family"] = [*families, name]
+    return name
+
+
+#: 足したフォールバックのフォント（無ければ None。日本語は豆腐になる）。
+FALLBACK_FONT = install_font_fallback()
+
 # 描画系ツールの戻り値の形。
 IMAGE = "image"
 PAYLOAD = "payload"

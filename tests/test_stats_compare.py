@@ -669,7 +669,7 @@ def test_result_states_definitions():
             "n_reference", "n_test", "n_units_reference", "n_units_test",
             "detected_reference", "detected_test", "gap_filled_reference", "gap_filled_test",
             "quantity_judgeable", "log2fc", "se",
-            "ci_low", "ci_high", "ci_unavailable_reason", "rules_out_up_fc", "rules_out_down_fc",
+            "ci_low", "ci_high", "ci_unavailable_reason", "rules_out_up_fc", "rules_out_down_fc", "auc",
             "statistic", "df", "p", "in_bh_population", "q",
             "presence_p", "presence_q", "presence_verdict", "verdict", "verdict_reason", "mean_reference",
             "mean_test", "constant_in_group", "confounded"}
@@ -1062,3 +1062,24 @@ def test_factorial_absent_for_one_factor_and_pairwise_tests():
                        covariates=[], p_adjust="holm")
     assert with_cov["factorial"] is not None
     assert all(r["f_q"] is None or r["f_q"] >= r["f_p"] for r in with_cov["factorial"]["rows"])
+
+
+def test_rows_carry_the_auc_of_the_units():
+    """行の auc は P(test の個体 > reference の個体) + 0.5·P(同じ)（= Mann–Whitney の U ÷ 両群の数の積）。
+    検定によらず同じ値。量を判定できない行は null（r2 の MTBLS6039: 論文の AUC を MW の p で近似した）。"""
+    prep, x = _two_groups(6, 5, 4, shift={0: 3.0, 1: -3.0})
+    x[6, 2] = x[0, 2]                           # 同じ値（0.5 で数える）
+    prep = _prepared(x, ["A"] * 6 + ["B"] * 5)
+    for test in ("moderated_t", "welch", "mannwhitney"):
+        rows = _rows(compare(prep, factors=["group"], comparisons=BVA, test=test))
+        for j in range(4):
+            a, b = x[:6, j], x[6:, j]
+            u = stats.mannwhitneyu(b, a, alternative="two-sided").statistic
+            assert rows[f"f{j:02d}"]["auc"] == approx(u / 30.0)
+        assert rows["f00"]["auc"] == approx(1.0) and rows["f01"]["auc"] == approx(0.0)
+    det = np.ones_like(x, dtype=bool)
+    det[6:, 3] = False                          # f03 は B で検出が無い: 量を判定しない
+    rows = _rows(compare(_prepared(x, ["A"] * 6 + ["B"] * 5, detected=det),
+                         factors=["group"], comparisons=BVA))
+    assert rows["f03"]["quantity_judgeable"] is False and rows["f03"]["auc"] is None
+    assert rows["f00"]["auc"] == approx(1.0)

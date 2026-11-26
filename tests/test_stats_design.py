@@ -170,3 +170,20 @@ def test_rank_check_uses_lm_fit_criterion(monkeypatch):
     with pytest.raises(DomainError) as e:
         build_design([u("HC"), u("HC"), u("RA"), u("RA")], factors=["group"], comparisons=[])
     assert e.value.code == "DESIGN_RANK_DEFICIENT"
+
+
+def test_injection_order_covariate_is_read_from_the_unit_field():
+    """注入順は試料の表の専用の欄で attributes に入らない。単位の属性から読む（r2 の MTBLS6039: DESIGN_INVALID）。"""
+    orders = [3.0, 7.0, 4.0, 12.0]
+    units = [U(group=g, batch=None, subject_id=None, injection_order=o, attributes={})
+             for g, o in zip(["HC", "HC", "RA", "RA"], orders)]
+    d = build_design(units, factors=["group"], comparisons=[],
+                     covariates=[{"name": "injection_order", "type": "numeric"}])
+    assert d.columns == ["HC", "RA", "injection_order"]
+    x = np.array(orders)
+    np.testing.assert_allclose(d.matrix[:, -1], (x - x.mean()) / x.std())
+    units[0].injection_order = None
+    with pytest.raises(DomainError) as e:
+        build_design(units, factors=["group"], comparisons=[],
+                     covariates=[{"name": "injection_order", "type": "numeric"}])
+    assert e.value.code == "DESIGN_INVALID"

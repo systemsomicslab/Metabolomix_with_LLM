@@ -1,7 +1,8 @@
 """analysis-spec.v2 の正規化と実行（統計エンジン spec §8・§12）。
 
 宣言的な入口: 前処理を 1 回だけ回し、spec の順に compare / composition / pca / plsda を実行して
-**全部**を載せて返す（選んだものだけにしない）。`primary` は報告の主役を指すだけ（compare / composition）。
+**全部**を載せて返す（選んだものだけにしない）。`primary` は報告の主役を指すだけ（どの解析でもよい。省けば compare /
+composition が 1 つのときそれ）。
 丸めはここでは行わない（配線層の仕事）。v1（analysis_spec）とは独立で、v1 の schema は拒否する。
 """
 from __future__ import annotations
@@ -27,7 +28,8 @@ RESULT_SCHEMA_V2 = "analysis-result.v2"
 _INVALID = "ANALYSIS_SPEC_INVALID"
 _ID_RE = re.compile(r"^[A-Za-z0-9_.\-]+$")
 _KINDS = ("compare", "composition", "pca", "plsda")
-#: primary に選べる解析（検定の行を持つもの）。pca / plsda は報告の主役にしない。
+#: primary を省いたときに主役に数える解析（検定の行を持つもの）。名指しならどの解析でもよい（primary は印にすぎない。
+#: r2 の MTBLS6039 で plsda を主役に書けなかった）。
 _STAT_KINDS = ("compare", "composition")
 _PCA_SCALING = ("autoscale", "pareto")
 _PCA_IMPUTE = ("half_min", "knn", "none")
@@ -307,9 +309,9 @@ def normalize_spec_v2(spec, *, notes: list[str] | None = None) -> dict:
             raise _fail("compare / composition の解析が 2 つ以上あるので primary が要る",
                         field="primary", candidates=stat_ids)
         primary = stat_ids[0] if stat_ids else None
-    elif primary not in stat_ids:
-        raise _fail("primary は compare / composition の analysis_id", field="primary",
-                    value=repr(primary), candidates=stat_ids)
+    elif primary not in aids:
+        raise _fail("primary は analyses の analysis_id", field="primary",
+                    value=repr(primary), candidates=aids)
     return {"schema": ANALYSIS_SCHEMA_V2, "input": inp, "preprocess": pre,
             "design": design, "comparisons": comparisons, "analyses": analyses,
             "primary": primary}

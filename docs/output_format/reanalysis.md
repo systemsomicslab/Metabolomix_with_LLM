@@ -390,13 +390,13 @@ input_fingerprint, input_read?, comparison, group_ref, group_test, analyses, cor
 |---|---|---|
 | `input` | `{"source": "dataset"}` | `source` はデータセットだけ。`exclude_samples` / `exclude_features`（空でない文字列のリスト。重複は順序を保って落とす）と `group_overrides`（試料 → 群）は**この spec に書いたものだけ**が効く（下の「自己完結」） |
 | `preprocess` | 上の値 | `dataset_preprocess` の引数と同じ設定。`drift.mode` は `auto` / `on` / `off`、足切りは `null` でその足切りを行わない、`normalize.method` は `auto` / `none` / `tic` / `median` / `pqn`。任意の `drift.loess_degree`（`1` 既定 / `2`）と `normalize.features` / `normalize.exclude_features`（正規化の係数を求める特徴 ID）は `dataset_preprocess` の `loess_degree` / `normalization_features` / `normalization_exclude_features` と同じで、既定の値なら spec に現れない。`normalize.method="none"` の `features` / `exclude_features` と `drift.mode="off"` の `loess_degree` は捨てて `notes`、空の `features` は書かないのと同じ。`injection_columns` は個体のまとめの鍵から外す試料の表の列（取得日・注入番号など注入ごとに違う属性）。不正なら `ANALYSIS_SPEC_INVALID`（`details.field` が `preprocess.` で始まる） |
-| `design` | `{"factors": ["group"], "covariates": [], "block": null}` | `factors`（重複のない文字列。`group`・`batch` か、試料の表の列名。sample-manifest v2 の後ろに足した因子の列も使える。交互作用の対比は 2 因子のモデルだけ）・`covariates`（`{name, type: numeric \| categorical, reference?}`）・`block`（`"subject_id"` など） |
+| `design` | `{"factors": ["group"], "covariates": [], "block": null}` | `factors`（重複のない文字列。`group`・`batch` か、試料の表の列名。sample-manifest v2 の後ろに足した因子の列も使える。交互作用の対比は 2 因子のモデルだけ）・`covariates`（`{name, type: numeric \| categorical, reference?}`。`name` は因子と同じ引き方で、注入順 `injection_order`（試料の表の注入順の欄。個体にまとめた単位は注入の平均）も使える）・`block`（`"subject_id"` など） |
 | `comparisons` | 必須 | 対比のリスト。`{id, factor, reference, test, at?}`（`at` は他の因子の水準で層別）か、交互作用 `{id, kind: "interaction", factors: [2 因子], levels: {因子: [基準, 比較]}}`。`id` は英数字と `_ . -` で重複不可 |
 | `analyses[].kind` | 必須 | `compare` / `composition` / `pca` / `plsda`。`analysis_id` は重複不可 |
 | compare / composition | | `test`（既定 `moderated_t`。`welch` / `student` / `mannwhitney` は 1 因子・共変量なし・ブロックなしだけ）・`effect_size`（`log2_mean_difference` 既定 / `arithmetic_mean_ratio`）・`bh_population`（`matrix` 既定 / `annotated` / `reported`。`reported` は `reported_feature_ids` が要る。ほかの母集団で書いた `reported_feature_ids` は捨てて `notes`）・`p_adjust`（多重比較の補正。`bh` 既定 / `bonferroni` / `holm` / `none`。`q` はこの方法の値。既定の `bh` は正規化した spec に書かない＝明示しても同じ hash）・`verdict.q`（既定 0.05）・`verdict.equivalence_fc`（既定 1.2）・`min_detected_fraction`（既定 0.5）・`allow_confounded`（既定 true。完全交絡でも比べて `confounding` と行の `confounded` に印を付ける。false なら完全交絡で `STATISTIC_CONFOUNDED`。正規化した spec にいつも書く） |
 | pca | | `scaling`（`autoscale` 既定 / `pareto`）・`n_components`（既定 5）・`impute`（`half_min` 既定 / `knn` / `none`） |
 | plsda | | PLS 判別分析。クラスは `design.factors` の水準の組（cell。`classes` に cell 名を並べて絞れる。2 つ以上）。`n_components`（既定 2）・`scaling`（`autoscale` 既定 / `pareto`）・`impute`（`half_min` 既定 / `knn` / `none`）・`cv_folds`（層化グループ k 分割の数。既定 7、2 以上。上限は独立な単位＝グループの数）・`n_permutations`（並べ替え検定の回数。既定 200、1 以上。10000 を超えれば 10000 に下げて `notes`。正規化した spec と `rule_hash` も 10000）・`seed`（分割と並べ替えの乱数。既定 0） |
-| `primary` | compare / composition が 1 つならそれ | 2 つ以上あるときは必須（`ANALYSIS_SPEC_INVALID`）。pca / plsda は選べない |
+| `primary` | compare / composition が 1 つならそれ | 2 つ以上あるときは必須（`ANALYSIS_SPEC_INVALID`）。名指しならどの解析（pca / plsda も）でもよい（報告の主役の印で、計算は変えない） |
 
 **自己完結（再現のための規則）。** v2 は `dataset_exclude` の除外を読まない。spec の `input` に無い除外がデータセットに
 あれば、結果の `warnings` に `{"code": "dataset_exclusions_not_in_spec", "n_samples", "n_features"}`（効いていない除外の件数）。
@@ -446,7 +446,8 @@ hash なので種別によらず同じ（同じ spec でも `lipid` では数字
 **戻り値は要約だけ。** `{status, schema: "analysis-result.v2", rule_hash, matrix_id, input_fingerprint: {dataset_hash,
 sample_table_hash}, primary, warnings, analyses, record}`（`record` は §2 の「記録」）。`analyses[]` は解析ごとの要約:
 
-- compare: `n_rows`・`n_tested`・`verdicts: {changed, unchanged, inconclusive}`・`n_q_below`（`q ≤ 閾値`）・`test`・`warnings`・
+- compare: `n_rows`・`n_tested`・`verdicts: {changed, unchanged, inconclusive}`・`n_q_below`（`q ≤ 閾値`。この 4 つは全対比の合計で、
+  対比が 2 つ以上なら対比ごとの同じ件数を `by_contrast`〔対比 ID → 件数〕に）・`test`・`warnings`・
   `confounding`（群とバッチの交絡 `{batch_status, by_contrast}`）・`p_adjust_method`、要因の F があれば `factorial`（効果ごとの
   `{df1, n_tested, n_q_below}`）。
 - composition: compare の欄に `tables`（`clr` / `absolute` ごとの同じ件数）・`class_label_kind`・`n_classes`、`lipid` なら
@@ -462,7 +463,7 @@ sample_table_hash}, primary, warnings, analyses, record}`（`record` は §2 の
 pca と plsda は行を持たない。長い一覧は切る。全量（行・CI・事前分布・交絡の表・PCA のスコア）は記録の表 `result`（JSON）で、
 compare の全行は解析 ID の表（`dataset_compare` の全行の表と同じ列。F 検定は `<解析 ID>.ftests`）、composition は
 `<解析 ID>.clr` / `<解析 ID>.absolute`。戻り値は行を TSV で返し（列は `contrast_id feature_id status reason log2fc ci_low ci_high
-rules_out_up_fc rules_out_down_fc p q verdict`、composition は先頭に `table` 列）、**50 行を超える解析は p の小さい順の先頭 50 行だけ**を載せる（`truncated: true`・
+rules_out_up_fc rules_out_down_fc auc p q verdict`、composition は先頭に `table` 列）、**50 行を超える解析は p の小さい順の先頭 50 行だけ**を載せる（`truncated: true`・
 `rows_order: "p_ascending"`・`notes`。断らない）。compare の要約は `analysis_id`・`kind` の次に `ruled_out_change`（対比ごとの
 「この比較で否定できる変化の大きさ」の分布。`dataset.md` §11.2）、`p_adjust_method` の次に `bh_population`（q の読み方
 `q_interpretation` と母集団の素性。ID の一覧は先頭 20 件）。`rule_hash` は正規化した spec の hash、`matrix_id` は前処理の入力と設定の hash（同じなら同じ ID）。
@@ -498,7 +499,8 @@ preprocess: {steps, warnings, subject_source}, primary, analyses: [{analysis_id,
     null）・`log2fc`（正なら test が高い。`mannwhitney` は Hodges–Lehmann の推定）・`se`（log2fc の標準誤差。算術平均の比は
     デルタ法、順位の検定では null）・`ci_low` / `ci_high`（どの検定にも。順位の検定は Moses の区間、算術平均の比はデルタ法）・
     `ci_unavailable_reason`・`rules_out_up_fc` / `rules_out_down_fc`（`2^ci_high` / `2^-ci_low`。CI が否定する増加・減少の
-    倍率。CI が無ければ null）・`statistic` / `df` / `p`・`mean_reference` / `mean_test`（個体ごとの前処理後の線形値の算術平均。
+    倍率。CI が無ければ null）・`auc`（個体の分離 P(test > reference) + 0.5·P(同じ)。Mann–Whitney の U ÷ 両群の数の積。
+    量で比べた単純な対比の行だけ、ほかは null）・`statistic` / `df` / `p`・`mean_reference` / `mean_test`（個体ごとの前処理後の線形値の算術平均。
     単純な 2 群の対比だけ、交互作用は null）・`q`・`presence_p` / `presence_q`（検出の有無そのものの検定）・`verdict`・
     `verdict_reason`。
 - **判定（`verdict`）は 3 値**で、規則は機械的: `changed`＝検定でき、`q ≤ verdict.q`。`unchanged`＝`q` が閾値を超え、95% CI が

@@ -1725,3 +1725,30 @@ def test_analysis_run_v2_summary_carries_the_population_and_its_reading(tmp_path
     lines = table_path(narrowed, "cmp", "tsv").read_text(encoding="utf-8").splitlines()
     premise = "\n".join(line for line in lines if line.startswith("#"))
     assert "reproduction_only" in premise and "exclude_features" in premise
+
+
+def test_analysis_run_v2_counts_verdicts_per_contrast(tmp_path):
+    """対比が 2 つ以上の compare は対比ごとの判定の件数を持つ（r2 の MTBLS6039: 全対比の合計しか無かった）。"""
+    _v2_state(tmp_path)
+    out = json.loads(R.dataset_analysis_run(_v2_spec(comparisons=[
+        {"id": "T_vs_C", "factor": "group", "reference": "C", "test": "T"},
+        {"id": "C_vs_T", "factor": "group", "reference": "T", "test": "C"}])))
+    cmp_ = out["analyses"][0]
+    assert list(cmp_["by_contrast"]) == ["T_vs_C", "C_vs_T"]
+    for counts in cmp_["by_contrast"].values():
+        assert counts["n_rows"] == 10 and sum(counts["verdicts"].values()) == 10
+    assert {k: sum(c["verdicts"][k] for c in cmp_["by_contrast"].values()) for k in cmp_["verdicts"]} \
+        == cmp_["verdicts"]
+    single = json.loads(R.dataset_analysis_run(_v2_spec()))
+    assert "by_contrast" not in single["analyses"][0]        # 1 つなら上の件数と同じなので出さない
+
+
+def test_analysis_run_v1_notes_dataset_exclusions(data, tmp_path):
+    """v1 は dataset_exclude の除外を読まない。効いていないことを notes に書く（r2 の MTBLS6039）。"""
+    handle = _open(data)
+    plain = json.loads(R.dataset_analysis_run(_spec(data), dataset_handle=handle))
+    assert "notes" not in plain
+    ds = handles.registry.get(handle).dataset
+    ds.excluded_samples = {ds.sample_names[0]: "x"}
+    out = json.loads(R.dataset_analysis_run(_spec(data), dataset_handle=handle))
+    assert any("dataset_exclude の除外（試料 1・特徴 0）" in n for n in out["notes"])

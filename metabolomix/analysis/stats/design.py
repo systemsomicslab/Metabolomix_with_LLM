@@ -9,9 +9,11 @@
 平行移動・尺度の変更で変わらない（共変量の係数は標準化した尺度になるが、報告はしない）。
 全個体で同じ値の共変量は cell の列と区別できないので DESIGN_RANK_DEFICIENT。
 
-単位（units）は属性 `group` `batch` `subject_id` `attributes`（dict[str, str]）を
-持つ任意のオブジェクト。因子・共変量の名前が "group" / "batch" ならその属性を、
-それ以外は `attributes[name]` を読む。
+単位（units）は属性 `group` `batch` `subject_id` `injection_order` `attributes`（dict[str, str]）を
+持つ任意のオブジェクト。因子・共変量の名前が "group" / "batch" / "injection_order" ならその属性を、
+それ以外は `attributes[name]` を読む（`unit_value`）。注入順は試料の表の専用の欄で `attributes` に入らないので、
+属性から読まないと共変量に取れない（r2 の MTBLS6039: 単位が 1 つも残らず DESIGN_INVALID）。反復注入を
+個体にまとめた単位の注入順は注入の平均。
 """
 from __future__ import annotations
 
@@ -42,15 +44,27 @@ def _invalid(message: str, **details) -> DomainError:
     return DomainError("DESIGN_INVALID", message, details)
 
 
-def _value(unit, name: str, *, block: bool = False) -> str:
-    """単位から因子・共変量・ブロックの値を読む。無ければ DESIGN_INVALID。"""
+#: 単位の属性から読む因子・共変量の名前（ほかは `attributes`）。
+UNIT_FIELDS = ("group", "batch", "injection_order")
+
+
+def unit_value(unit, name: str, *, block: bool = False) -> str | None:
+    """単位の因子・共変量・ブロックの値（文字列。無ければ None）。"""
     if block and name == "subject_id":
         raw = getattr(unit, "subject_id", None)
-    elif name in ("group", "batch"):
+    elif name in UNIT_FIELDS:
         raw = getattr(unit, name, None)
+        if isinstance(raw, float) and raw.is_integer():
+            raw = int(raw)          # 注入順 12.0 → "12"（水準の名前・数値の読みのどちらでも同じ値）
     else:
         raw = (getattr(unit, "attributes", None) or {}).get(name)
-    if raw is None or str(raw) == "":
+    return None if raw is None or str(raw) == "" else str(raw)
+
+
+def _value(unit, name: str, *, block: bool = False) -> str:
+    """単位から因子・共変量・ブロックの値を読む。無ければ DESIGN_INVALID。"""
+    raw = unit_value(unit, name, block=block)
+    if raw is None:
         label = (getattr(unit, "unit_id", None) or getattr(unit, "name", None)
                  or getattr(unit, "subject_id", None) or "?")
         raise _invalid(f"単位 {label} に {name} の値が無い", unit=str(label), factor=name)

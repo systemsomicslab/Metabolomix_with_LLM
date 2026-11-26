@@ -187,7 +187,8 @@ def dataset_analysis_run(spec: dict, dataset_handle: str | None = None) -> str:
     - 返すのは数字・向き（`direction`）・閾値を機械的に当てた `meets_thresholds` で、再現したかの判定は返さない。
       正規化した spec・`rule_hash`・`input_fingerprint` が入り、同じ spec・同じ入力なら同じ JSON。
     - spec だけで再現する: v2 の除外は `input.exclude_samples` / `exclude_features` と `group_overrides` だけで、
-      `dataset_exclude` の除外は読まない（spec に無い除外があれば注意 `dataset_exclusions_not_in_spec`）。割れたスポットの
+      `dataset_exclude` の除外は読まない（spec に無い除外があれば注意 `dataset_exclusions_not_in_spec`。v1 も読まず、除外が
+      あれば `notes` に書く）。割れたスポットの
       まとめ（`features.merge_split`、既定 true。外部の行列では何もしない）は `dataset_alignment_qc` がハンドルに持つ結果を使わない。
     - `aggregate` と `features.feature_ids` は併用できない（`ANALYSIS_SPEC_INVALID`。種ごとの行は aggregate の無い別の spec で回す）。
     - 効かない設定は誤りにせず `notes` に書く。v2 の `bh_population` が reported でない解析の `reported_feature_ids`・
@@ -201,7 +202,8 @@ def dataset_analysis_run(spec: dict, dataset_handle: str | None = None) -> str:
       （`dataset_preprocess` と同じ）。plsda の交差検証と並べ替え検定は同じ個体の単位（`design.block`、無ければ `subject_id`）を
       まとめて分割・入れ替える。札の並びが `n_permutations` 以下か 1,000 以下なら、すべて数え上げた正確な p
       （`permutation.method: "exact"`）。p は `min_attainable_p` を下回らない。
-    - compare と composition の要約は交絡 `confounding`（`batch_status`・`by_contrast`）を持つ。
+    - compare と composition の要約は交絡 `confounding`（`batch_status`・`by_contrast`）を持つ。compare の判定の件数は全対比の
+      合計で、対比が 2 つ以上なら対比ごとの件数 `by_contrast` も持つ。
 
     戻り値は解析ごとに行を TSV で返し、50 行を超える解析は p の小さい順の先頭 50 行だけを載せる（`truncated: true`・`n_rows` が
     全件・`rows_order`。断らない）。集約の要約（`aggregate`）は `contributions`（`share_median` の大きい順）・`members`・`summed`・
@@ -226,6 +228,8 @@ def dataset_analysis_run(spec: dict, dataset_handle: str | None = None) -> str:
         if error:
             return error
         result = analysis_spec.run_spec(normalized, ds, notes=notes)
+        if normalized["input"]["source"] == "dataset":
+            notes.extend(_v1_exclusion_notes(ds))
         if notes:
             result["notes"] = list(notes)
     except DomainError as exc:
@@ -290,6 +294,18 @@ def dataset_analysis_run(spec: dict, dataset_handle: str | None = None) -> str:
               *(_v1_rows_table(ds, a) for a in result["analyses"])]
     record = _write_run_record(holder, spec, result, {**payload, **tail}, tables)
     return json_payload({**payload, "record": record, **tail})
+
+
+def _v1_exclusion_notes(ds) -> list[str]:
+    """v1 は spec だけで再現するので `dataset_exclude` の除外を読まない。除外があれば、効いていないことを書く
+    （r2 の MTBLS6039: 除外した試料が v1 の検定に入った）。"""
+    n_samples = len(getattr(ds, "excluded_samples", None) or {})
+    n_features = len(getattr(ds, "excluded_features", None) or {})
+    if not (n_samples or n_features):
+        return []
+    return [f"dataset_exclude の除外（試料 {n_samples}・特徴 {n_features}）は v1 の spec に効いていない（spec だけで"
+            "再現するため）。試料を外すなら groups の TSV でその試料の群を空にするか、analysis-spec.v2 の "
+            "input.exclude_samples / exclude_features に書く。"]
 
 
 def _truncated_note(analysis_ids: list[str]) -> str:

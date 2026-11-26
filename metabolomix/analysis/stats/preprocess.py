@@ -504,11 +504,18 @@ def _drift_eligibility(samples, cfg: dict) -> list[str]:
     return reasons
 
 
+#: ドリフト補正の係数（QC の中央値 ÷ 当てはめた値）がこの倍率を超えて（または 1/倍率 を下回って）動かす特徴を数える。
+#: QC が少ない・端の QC が極端な特徴では、LOESS が 1 本の QC に引かれて生体の値を大きく動かす（r2 の MTBLS5071: QC 4 本）。
+LARGE_DRIFT_FOLD = 2.0
+
+
 def _drift(values: np.ndarray, samples, cfg: dict) -> dict:
     """バッチごとの LOESS（生の尺度）→ 特徴ごとのバッチ水準合わせ。
 
     全バッチで補正できた特徴だけを補正し（一部のバッチだけの補正はしない）、水準もその特徴だけ
     合わせる。補正できた特徴が 1 つも無いバッチがあれば全体を飛ばす。成功したときだけ values を書き換える。
+    当てた段は、係数が `LARGE_DRIFT_FOLD` 倍を超えて動かした特徴の数（`large_correction`）と、QC の 0 以下の値を
+    当てはめから外した特徴の数（`qc_nonpositive_features`。0 は欠測として扱うので、QC の立ち上がりを表せない）を持つ。
     """
     span, min_qc = cfg["span"], cfg["min_qc_per_batch"]
     degree = cfg.get("loess_degree", 1)
@@ -517,6 +524,8 @@ def _drift(values: np.ndarray, samples, cfg: dict) -> dict:
     n_feat = values.shape[1]
     work = values.copy()
     corrected = np.ones(n_feat, dtype=bool)
+    large = np.zeros(n_feat, dtype=bool)        # 係数が LARGE_DRIFT_FOLD 倍を超えた（どれかのバッチ・どれかの注入で）
+    nonpositive = np.zeros(n_feat, dtype=bool)  # QC の有限の値に 0 以下があり、当てはめから外した
     too_few = {b: 0 for b in batches}
     fit_invalid = {b: 0 for b in batches}
     rows_of, qc_of, empty = {}, {}, []
@@ -529,8 +538,11 @@ def _drift(values: np.ndarray, samples, cfg: dict) -> dict:
         x_qc = np.array([samples[i].injection_order for i in qc], dtype=float)
         in_batch = np.zeros(n_feat, dtype=bool)
         for j in range(n_feat):
-            y = _positive(values[qc, j])
+            raw_qc = values[qc, j]
+            y = _positive(raw_qc)
             ok = np.isfinite(y)
+            if np.any(np.isfinite(raw_qc) & (raw_qc <= 0)):
+                nonpositive[j] = True
             if ok.sum() < min_qc or _neighbours(span, int(ok.sum())) < min_near:
                 too_few[b] += 1
                 continue
@@ -538,7 +550,10 @@ def _drift(values: np.ndarray, samples, cfg: dict) -> dict:
             if not np.all(np.isfinite(fit)) or np.any(fit <= 0):
                 fit_invalid[b] += 1
                 continue
-            work[rows, j] = values[rows, j] / fit * float(np.median(y[ok]))
+            factor = float(np.median(y[ok])) / fit
+            work[rows, j] = values[rows, j] * factor
+            if np.any(factor > LARGE_DRIFT_FOLD) or np.any(factor < 1.0 / LARGE_DRIFT_FOLD):
+                large[j] = True
             in_batch[j] = True
         if not in_batch.any():
             empty.append(f"fit_invalid:{b}" if fit_invalid[b] else f"no_correctable_feature:{b}")
@@ -568,7 +583,35 @@ def _drift(values: np.ndarray, samples, cfg: dict) -> dict:
                       else "batch_without_sample_or_qc"}
                      for i, s in enumerate(samples) if i not in done]
     return {**record, "status": "applied", "corrected_features": int(len(cols)),
-            "uncorrected_features": int(n_feat - len(cols)), "rows_not_corrected": not_corrected}
+            "uncorrected_features": int(n_feat - len(cols)), "rows_not_corrected": not_corrected,
+            "large_correction": {"fold": LARGE_DRIFT_FOLD, "n_features": int(large[cols].sum())},
+            "qc_nonpositive_features": int(nonpositive[cols].sum())}
+
+
+def _drift_size_warning(step: dict) -> dict | None:
+    """当てたドリフト補正が生体の値を大きく動かした・QC の 0 以下を外したときの注意（統合したデータセットは極性ごと）。"""
+    parts = ({"": step} if "by_polarity" not in step else dict(step["by_polarity"]))
+    large = {p: st["large_correction"]["n_features"] for p, st in parts.items()
+             if st.get("status") == "applied" and st["large_correction"]["n_features"]}
+    nonpos = {p: st["qc_nonpositive_features"] for p, st in parts.items()
+              if st.get("status") == "applied" and st["qc_nonpositive_features"]}
+    if not (large or nonpos):
+        return None
+    total_large, total_nonpos = sum(large.values()), sum(nonpos.values())
+    text = []
+    if large:
+        text.append(f"ドリフト補正の係数が {LARGE_DRIFT_FOLD:g} 倍を超えて値を動かした特徴が {total_large} 件ある"
+                    "（QC が少ない・端の QC が極端だと、LOESS が 1 本の QC に引かれる。補正前後の値と QC の並びを確かめる）")
+    if nonpos:
+        text.append(f"QC に 0 以下の値があり、当てはめから外した特徴が {total_nonpos} 件ある（0 は欠測として扱うので、"
+                    "QC の値の立ち上がり・落ち込みを補正は表せない）")
+    warn = {"code": "drift_correction_large", "fold": LARGE_DRIFT_FOLD,
+            "n_features_large": total_large, "n_features_qc_nonpositive": total_nonpos,
+            "message": "。".join(text) + "。"}
+    if "by_polarity" in step:
+        warn["polarities"] = {p: {"n_features_large": large.get(p, 0), "n_features_qc_nonpositive": nonpos.get(p, 0)}
+                              for p in parts if p in large or p in nonpos}
+    return warn
 
 
 #: drift=auto が補正を止めた理由（補正の条件は満たしている。drift=on で呼び直せば補正する）。
@@ -1249,6 +1292,9 @@ def _upstream(study: StudyData, config: dict) -> _Upstream:
         hold = _drift_hold_warning(step)
         if hold is not None:
             notes.append(hold)
+        size = _drift_size_warning(step)
+        if size is not None:
+            notes.append(size)
         extras = {"drift_held": step["reasons"]} if hold is not None else None
     else:
         # 統合したデータセット: 極性ごとの測定で補正する（matrix_id に極性の塊を入れる）
@@ -1258,6 +1304,9 @@ def _upstream(study: StudyData, config: dict) -> _Upstream:
         hold = _drift_hold_warning_blocks(step)
         if hold is not None:
             notes.append(hold)
+        size = _drift_size_warning(step)
+        if size is not None:
+            notes.append(size)
         extras = {"polarity_blocks": _polarity_fingerprint(study)}
         if hold is not None:
             extras["drift_held"] = hold["polarities"]

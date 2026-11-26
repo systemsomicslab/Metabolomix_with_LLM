@@ -138,6 +138,7 @@ def dataset_preprocess(
     drift_mode: QC の LOESS ドリフト補正。"auto"（既定。条件が揃えば行う）/ "on" / "off"。auto は条件が揃っても、換算済みのとき・
         注入順が MS-DIAL の既定（ファイルの順）かもしれないときは補正せずに計算し、warnings の `drift_not_applied_by_default` に理由と
         `drift_mode="on"` での呼び直しを返す（尋ねない）。"on" は条件が揃えば必ず補正し、揃わなければ PREPROCESS_PRECONDITION。
+        補正が値を 2 倍を超えて動かした特徴・QC の 0 以下を当てはめから外した特徴があれば warnings の `drift_correction_large`。
     drift_span: LOESS の窓（0〜1、既定 0.75）。
     loess_degree: LOESS の局所多項式の次数 1（既定。局所線形）/ 2（局所 2 次。要る QC が 1 つ多い）。drift_mode="off" では使わず、
         warnings の `loess_degree_ignored` に書く（matrix_id は渡さないときと同じ）。
@@ -505,16 +506,20 @@ def _is_number(text: str) -> bool:
 
 def _covariate_specs(study, covariates) -> list[dict]:
     """共変量の列名 → `{"name", "type"}`。試料の表の列（生体の試料の値）がすべて数値なら numeric、
-    さもなくば categorical。どの試料にも値が無い列は DATASET_BAD_REQUEST（候補の列名を details に）。"""
+    さもなくば categorical。`group` / `batch` / `injection_order` は試料の表の専用の欄から読む（注入順は数値）。
+    どの試料にも値が無い列は DATASET_BAD_REQUEST（候補の列名を details に）。"""
+    from metabolomix.analysis.stats.design import UNIT_FIELDS, unit_value
+
     out = []
     samples = [s for s in study.samples if s.role == "sample" and s.include]
     for name in covariates or []:
-        if name in ("group", "batch"):
-            values = [getattr(s, name) for s in samples if getattr(s, name)]
+        if name in UNIT_FIELDS:
+            values = [v for s in samples if (v := unit_value(s, name)) is not None]
         else:
             values = [s.attributes[name] for s in samples if name in s.attributes]
         if not values:
-            available = sorted({k for s in samples for k in s.attributes})
+            available = sorted({*(k for s in samples for k in s.attributes),
+                                *(f for f in UNIT_FIELDS if any(unit_value(s, f) for s in samples))})
             raise _bad_request(f"共変量 {name!r} は試料の表に値がありません。",
                                covariate=name, available=available[:_DETAIL_LIMIT])
         out.append({"name": name,
@@ -772,14 +777,16 @@ def dataset_compare(
     埋め値の個体の数・補正の母集団に入ったか・同定の列。前提の行に正規化と補正の母集団）と、F 検定があれば `ftests` を書く
     （`read_report(analysis_id=record.record_id, table="rows")` で読み戻す。書けないときは record.written=false。比較は成功）。
     戻り値の先頭は `ruled_out_change`（対比ごとの「この比較で否定できる変化の大きさ」の分布。行の rules_out_up_fc = 2^ci_high・
-    rules_out_down_fc = 2^-ci_low の大きい方の分位点と、同等の幅を下回る行の数）。「差は見つからない」はその大きさまでしか
+    rules_out_down_fc = 2^-ci_low の大きい方の分位点と、同等の幅を下回る行の数）。全行の表の行は個体の分離 `auc`（P(test > reference)
+    + 0.5·P(同じ)。量で比べた単純な対比の行だけ）も持つ。「差は見つからない」はその大きさまでしか
     否定しない。次が `confounding`（群とバッチの交絡。対比ごとの `by_contrast`）、次が `internal_standards`（内部標準を見分けた数・
     正規化の係数から除いた数・群で動いた行。動けば warning）。`normalization_sensitivity` は同じ前処理で正規化だけ替えた
     （なし・tic・pqn のうち使わなかった方法）同じ対比の、changed の向きの件数と判定が入れ替わる特徴（全行は記録の表
     `sensitivity`）。向きの多数派が入れ替わるか向きが逆になる特徴があれば warnings の `normalization_sensitive`。
     戻り値と needs_input の選択肢は `docs_read(topic="dataset")` の 11.2。
 
-    covariates: 試料の表の列名。値がすべて数値なら numeric、さもなくば categorical。
+    covariates: 試料の表の列名。値がすべて数値なら numeric、さもなくば categorical。`injection_order`（注入順。反復注入を
+        個体にまとめた行列では注入の平均）も使える。注入順が MS-DIAL の既定（ファイルの順）かもしれないときは warnings に出る。
     block: "subject_id" だけ（個体の固定効果。同じ個体が複数の群・cell に出る対応のある計画で個体差を除く）。既定のまとめた行列
         （dataset_preprocess の collapse_replicates=True）でも効く。個体が群に入れ子（どの個体も 1 つの群にしか出ない）なら計画行列が
         階数不足になり DESIGN_RANK_DEFICIENT（入れ子の技術反復は block ではなく既定のまとめで扱う）。

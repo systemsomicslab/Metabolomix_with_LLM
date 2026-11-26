@@ -16,7 +16,7 @@ MAX_INLINE_ROWS = 50
 LIST_LIMIT = 20
 
 ROW_COLUMNS = ("contrast_id", "feature_id", "status", "reason", "log2fc", "ci_low", "ci_high",
-               "rules_out_up_fc", "rules_out_down_fc", "p", "q", "verdict")
+               "rules_out_up_fc", "rules_out_down_fc", "auc", "p", "q", "verdict")
 _VERDICTS = ("changed", "unchanged", "inconclusive")
 
 
@@ -66,6 +66,17 @@ def _counts(rows: list[dict], q_threshold: float) -> dict:
     return {"n_rows": len(rows), "n_tested": sum(1 for r in rows if r["status"] == "tested"),
             "verdicts": verdicts,
             "n_q_below": sum(1 for r in rows if r["q"] is not None and r["q"] <= q_threshold)}
+
+
+def _by_contrast(rows: list[dict], q_threshold: float) -> dict | None:
+    """対比が 2 つ以上なら対比ごとの件数（`_counts` と同じ形。対比の順は行に出た順）。1 つなら None（上の件数と同じ）。
+
+    全対比を足した件数だけでは、どの対比で changed が出たかが読めない（r2 の MTBLS6039: 8 cell のモデル）。
+    """
+    order = list(dict.fromkeys(r.get("contrast_id") for r in rows))
+    if len(order) < 2:
+        return None
+    return {str(cid): _counts([r for r in rows if r.get("contrast_id") == cid], q_threshold) for cid in order}
 
 
 def _cut_warnings(warnings: list[dict]) -> list[dict]:
@@ -174,6 +185,9 @@ def analysis_summary(entry: dict, q_threshold: float) -> dict:
             out["confounding"] = confounding
         out["warnings"] = _cut_warnings(composition_warnings(res["warnings"], inner))
     else:
+        by_contrast = _by_contrast(all_rows, q_threshold)
+        if by_contrast is not None:
+            out["by_contrast"] = by_contrast
         if res.get("ruled_out_change") is not None:   # 否定できる変化の大きさ（r2 の 2）を先に
             out = {**base, "ruled_out_change": res["ruled_out_change"], **{k: v for k, v in out.items()
                                                                           if k not in base}}

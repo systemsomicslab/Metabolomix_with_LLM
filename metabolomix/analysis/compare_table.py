@@ -38,7 +38,7 @@ STAT_COLUMNS = ("reference", "test", "status", "reason", "effect_kind", "n_refer
                  "detected_reference", "detected_test", "gap_filled_reference", "gap_filled_test",
                  "quantity_judgeable", "constant_in_group",
                  "confounded", "mean_reference", "mean_test", "log2fc", "se", "ci_low", "ci_high",
-                 "ci_unavailable_reason", "rules_out_up_fc", "rules_out_down_fc",
+                 "ci_unavailable_reason", "rules_out_up_fc", "rules_out_down_fc", "auc",
                  "statistic", "df", "p", "in_bh_population", "q",
                  "presence_p", "presence_q", "presence_verdict", "verdict", "verdict_reason")
 COLUMNS = ("contrast_id", "feature_id", *IDENTITY_COLUMNS, *STAT_COLUMNS)

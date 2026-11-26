@@ -785,3 +785,28 @@ def test_matrix_id_includes_resolved_normalization():
     b = P.preprocess(_simple(quant=QuantState(normalized=False, method=None, unit=None)), cfg)
     assert _step(a, "normalize")["method"] == "none" and _step(b, "normalize")["method"] == "pqn"
     assert a.matrix_id != b.matrix_id
+
+
+def test_drift_warns_when_the_correction_moves_values_far():
+    """端の QC が極端に低い特徴は LOESS が引かれて生体の値を何倍も動かす。QC の 0 は当てはめから外す。
+    どちらも段に数を残し、warnings の drift_correction_large で知らせる（r2 の MTBLS5071: QC 4 本・span 1.0）。"""
+    cfg = {"drift": {"span": 1.0}, "filters": OFF_FILTERS, "normalize": {"method": "none"}}
+    plain = P.preprocess(_drift_study(), cfg)
+    drift = _step(plain, "drift")
+    assert drift["large_correction"] == {"fold": 2.0, "n_features": 0}
+    assert drift["qc_nonpositive_features"] == 0
+    assert not [w for w in plain.warnings if w["code"] == "drift_correction_large"]
+
+    study = _drift_study()
+    values = study.values.copy()
+    qc = [i for i, s in enumerate(study.samples) if s.role == "qc" and s.batch == "B1"]
+    values[qc[-1], 0] *= 0.1        # 最後の QC だけ 1/10
+    values[qc[0], 1] = 0.0          # QC の 0
+    prep = P.preprocess(replace(study, values=values), cfg)
+    drift = _step(prep, "drift")
+    assert drift["status"] == "applied" and drift["corrected_features"] == 2
+    assert drift["large_correction"] == {"fold": 2.0, "n_features": 1}
+    assert drift["qc_nonpositive_features"] == 1
+    (warn,) = [w for w in prep.warnings if w["code"] == "drift_correction_large"]
+    assert (warn["n_features_large"], warn["n_features_qc_nonpositive"]) == (1, 1)
+    assert "2 倍" in warn["message"] and "0 以下" in warn["message"]

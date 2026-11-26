@@ -1076,3 +1076,14 @@ def test_overview_compares_three_groups_when_only_one_pair_is_confounded(tmp_pat
     assert rec["p_adjust_method"] == "bh"                     # どの比較の記録にも補正の方法が残る
     assert rec["engine"]["confounding"]["by_contrast"]["T_vs_C"]["confounded"] is True
     assert all(r["confounded"] is True for r in rec["engine"]["rows"] if r["contrast_id"] == "T_vs_C")
+
+
+def test_injection_order_is_a_covariate(ds):
+    """試料の表の注入順を共変量に取れる（r2 の MTBLS6039・MTBLS5071 で DESIGN_INVALID / DATASET_BAD_REQUEST だった）。"""
+    mx = _pre()["matrix_id"]
+    out = _cmp(reference_group="C", test_group="T", covariates=["injection_order"], matrix_id=mx)
+    assert out["status"] == "success", out
+    spec = ds.last_differential["spec"]
+    assert spec["design"]["covariates"] == [{"name": "injection_order", "type": "numeric"}]
+    missing = _cmp(reference_group="C", test_group="T", covariates=["nope"], matrix_id=mx)
+    assert "injection_order" in missing["error"]["details"]["available"]

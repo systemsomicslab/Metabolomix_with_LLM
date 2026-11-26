@@ -50,7 +50,7 @@ from scipy import stats
 from metabolomix.analysis import spec_statistics
 from metabolomix.analysis.stats.confounding import (FILE_ORDER_WARNING, assert_not_confounded,
                                                     confounding_report)
-from metabolomix.analysis.stats.design import Design, build_design, factorial_effects
+from metabolomix.analysis.stats.design import Design, build_design, factorial_effects, unit_value
 from metabolomix.analysis.stats.limma import contrasts_fit, ebayes, lm_fit
 from metabolomix.analysis.stats.preprocess import PreparedMatrix
 from metabolomix.core.atomic_io import DomainError
@@ -188,14 +188,8 @@ def bh_population_block(name: str, feature_ids: list[str], population: set, excl
 
 
 def _model_value(unit, name: str, *, block: bool = False) -> str | None:
-    """design._value と同じ読み方で値を読む。無ければ None。"""
-    if block and name == "subject_id":
-        raw = getattr(unit, "subject_id", None)
-    elif name in ("group", "batch"):
-        raw = getattr(unit, name, None)
-    else:
-        raw = (getattr(unit, "attributes", None) or {}).get(name)
-    return None if raw is None or str(raw) == "" else str(raw)
+    """design._value と同じ読み方で値を読む（`design.unit_value`）。無ければ None。"""
+    return unit_value(unit, name, block=block)
 
 
 def _validate(test, effect_size, bh_population, reported_feature_ids, q_threshold,
@@ -359,6 +353,20 @@ def _pairwise_tests(log2, cell_idx, info, cids, testable, kind):
                 res.append(_tested(d, lo, hi, r["statistic"], df, r["p"], se=se))
         out[cid] = res
     return out
+
+
+def _auc(ref: np.ndarray, test: np.ndarray) -> float | None:
+    """AUC（ROC 曲線の下の面積）= P(test の個体 > reference の個体) + 0.5·P(同じ値)。有限の値だけ。
+
+    Mann–Whitney の U を両群の数の積で割ったもの（test 側の順位和から）。0.5 は分離なし、1 は test がすべて上、
+    0 はすべて下。どちらかの群に値が無ければ None。r2 の MTBLS6039 で、論文の AUC を確かめるのに MW の p で近似した。
+    """
+    a, b = ref[np.isfinite(ref)], test[np.isfinite(test)]
+    if not a.size or not b.size:
+        return None
+    ranks = stats.rankdata(np.concatenate([a, b]))
+    u_test = float(ranks[a.size:].sum()) - b.size * (b.size + 1) / 2.0
+    return u_test / (a.size * b.size)
 
 
 def _linear_mean(x: np.ndarray) -> float | None:
@@ -712,6 +720,9 @@ def compare(prepared: PreparedMatrix, *, factors: list[str], comparisons: list[d
                         "df", "p"):
                 row[key] = quant_row[key]
             _ruled_out(row)
+            # 個体の分離（AUC）。量で比べた単純な対比の行だけ（量を判定できない行・交互作用は null）
+            row["auc"] = (_num(_auc(log2[ref_rows, j], log2[test_rows, j]))
+                          if simple and quant_row["status"] == "tested" else None)
             if simple and judgeable_j is not False:
                 row["mean_reference"] = _linear_mean(log2[ref_rows, j])
                 row["mean_test"] = _linear_mean(log2[test_rows, j])
