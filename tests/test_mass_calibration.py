@@ -174,3 +174,44 @@ def test_feature_search_no_longer_takes_ppm_offset():
 
     assert "ppm_offset" not in inspect.signature(dataset_feature_search).parameters
     assert "ppm_offset" in retired_arguments.RETIRED["dataset_feature_search"]
+
+
+
+def _annotated(rows, matched):
+    """`_Sme` に MS-DIAL の判定（`matched[i]` が偽なら MS/MS はあるが一致していない＝低スコア）を付ける。"""
+    ds = _Sme(rows)
+    ds.feature_annotations = {fid: {"spectrum_matched": bool(m), "ms2_presence": True}
+                              for fid, m in zip(ds.feature_ids, matched)}
+    return ds
+
+
+def test_calibration_uses_msms_matched_identifications_first():
+    """PM レビューの 4: 低スコアの同定（取り違えを含む）で幅を広げない。帯に一致が足りれば一致だけで測る。"""
+    good = _rows(12, 150.0, 2.0, "[M+H]+", spread=0.4)
+    loose = [(150.0 + i * 0.1, (-1) ** i * 25.0, "[M+H]+") for i in range(30)]     # 低スコア: ±25 ppm に散る
+    ds = _annotated(good + loose, [True] * 12 + [False] * 30)
+    band = cal.measure(ds)["by_polarity"]["positive"]["bands"][0]
+    assert band["basis"] == "band" and band["evidence"] == "msms_matched"
+    assert band["n"] == 42 and band["n_matched"] == 12
+    assert band["center_ppm"] == pytest.approx(2.0, abs=0.2) and band["width_ppm"] <= 5
+    assert "notes" not in cal.measure(ds)
+    # 一致が足りない帯は低スコア込みで測り、印と注記を付ける。幅は上限で切る
+    few = _annotated(good[:3] + loose, [True] * 3 + [False] * 30)
+    got = cal.measure(few)
+    band = got["by_polarity"]["positive"]["bands"][0]
+    assert band["evidence"] == "all_rank1" and band["width_ppm"] == cal.MAX_WIDTH_PPM
+    assert band["capped_from_ppm"] > cal.MAX_WIDTH_PPM
+    assert len(got["notes"]) == 2
+    win = cal.window(got, 150.0, "positive")
+    assert win["evidence"] == "all_rank1" and win["capped_from_ppm"] == band["capped_from_ppm"]
+    line = cal.summary_line(got)
+    assert "(低スコア込み)" in line and "(上限)" in line and "MS/MS 一致 3 件" in line
+
+
+def test_calibration_ignores_requalification():
+    """較正は読み込みの後に 1 度測るので、判定し直し（library_msms_qualify）を見ない。"""
+    rows = _rows(12, 150.0, 2.0, "[M+H]+", spread=0.4)
+    ds = _annotated(rows, [False] * 12)
+    ds.identity_requalified = {fid: {"verdict": "qualified", "rule_hash": "h"} for fid in ds.feature_ids}
+    band = cal.measure(ds)["by_polarity"]["positive"]["bands"][0]
+    assert band["n_matched"] == 0 and band["evidence"] == "all_rank1"

@@ -81,7 +81,7 @@ def record_requalification(ds, feature_id, *, verdict: str, rule_hash: str | Non
     store[str(feature_id)] = {"verdict": verdict, "rule_hash": rule_hash}
 
 
-def feature_evidence(ds, fid, *, curated: dict | None = None) -> dict:
+def feature_evidence(ds, fid, *, curated: dict | None = None, requalified: bool = True) -> dict:
     """特徴 1 つの同定の組 `{level, name, source}`。
 
     `name` は印を外した名前（無ければ None）。`source` は水準を決めた根拠: `curation` / `requalified` /
@@ -89,6 +89,7 @@ def feature_evidence(ds, fid, *, curated: dict | None = None) -> dict:
     `inchikey_only`（名前が無く InChIKey だけ）/ `none`。名前が無くても InChIKey（最良証拠・曖昧でない SML・SME の
     1 位）があれば同定はある（差の書き出しは InChIKey のある行を出すので、その行の水準は空にならない）。
     `curated` はキュレーションで置き換えた同定（`{name, inchikey}`。書き出しと根拠バンドルが渡す）。
+    `requalified=False` は `library_msms_qualify` の判定し直しを見ない（MS-DIAL の判定だけ。質量の較正が使う）。
     """
     key = str(fid)
     if curated is not None:
@@ -103,7 +104,7 @@ def feature_evidence(ds, fid, *, curated: dict | None = None) -> dict:
     _, candidate_name = split_marker(top.get("chemical_name"))
     name = sme_name or sml_name or candidate_name
     inchikey = _inchikey(meta, annotation, top)
-    requalified = (getattr(ds, _REQUALIFIED_ATTR, None) or {}).get(key)
+    requalified = (getattr(ds, _REQUALIFIED_ATTR, None) or {}).get(key) if requalified else None
     if requalified is not None:
         level = "msms_matched" if requalified["verdict"] == "qualified" else "msms_low_score"
         return {"level": level, "name": name, "source": "requalified"}

@@ -870,9 +870,13 @@ spec:
 
 **質量のずれの較正（`calibration`、mass-calibration.v1。r2 の 4）。** 読み込みの後に 1 度、SME の rank 1 の同定の誤差を付加体の
 符号で極性に分け、理論 m/z の帯（`<200`・`200–400`・`400–800`・`≥800`）ごとに中心（中央値）と幅（`ceil(3 × 1.4826 × MAD)`、
-3 ppm 以上）を測る。帯の同定が 10 件未満ならその極性の全同定の中心と幅（`basis: "polarity"`）、極性の同定が 10 件未満なら
-中心 0・幅 10 ppm（`basis: "default"`）。形は `{schema, by_polarity: {極性: {n, bands: [{min_mz, max_mz, n, center_ppm,
-width_ppm, basis}]}}}`（読めない付加体の同定は `unknown` の極性）。`load_dataset` の要約に 1 行で出し、`dataset_mass_accuracy` が
+3 ppm 以上 15 ppm 以下）を測る。使うのは MS-DIAL が MS/MS の一致とした同定（`id_evidence` の `msms_matched`。判定し直しは
+見ない）だけで、次の順に最初に 10 件以上あるものを使う: 帯の一致（`basis: "band"`）→ 極性の一致（`basis: "polarity"`）→ 帯の
+rank 1 すべて（低スコア込み。`evidence: "all_rank1"`）→ 極性の rank 1 すべて（同）→ 中心 0・幅 10 ppm（`basis: "default"`）。
+幅が 15 ppm（`MAX_WIDTH_PPM`）を越えたら 15 ppm で切り、`capped_from_ppm` に元の幅。形は `{schema, by_polarity: {極性: {n,
+n_matched, bands: [{min_mz, max_mz, n, n_matched, center_ppm, width_ppm, basis, evidence?, capped_from_ppm?}]}}, notes?}`
+（読めない付加体の同定は `unknown` の極性。`notes` は低スコア込みの帯と上限に当たった帯）。照合の窓（`mz_window`）にも、
+低スコア込みの帯なら `evidence: "all_rank1"`、上限で切った帯なら `capped_from_ppm` が付く。`load_dataset` の要約に 1 行で出し、`dataset_mass_accuracy` が
 `calibration` に返す。この道具の `band_edges` と `subset` は見るための切り方で、較正を変えない。
 
 較正は次の照合に**自動で当たる**（引数で渡さない。`ppm` と `ppm_offset` の引数は無くした）: `dataset_feature_search` の目標照合と
