@@ -154,7 +154,7 @@ def dataset_merge_polarities(positive_handle: str, negative_handle: str,
     除外は、統合し直すと引き継がれない。キュレーションのフラグは写さず、選別が極性ごとの .arf2 からその時点のものを
     読む。どちらかが探索専用なら統合も探索専用。assay_kind は両側から決め、lipid と metabolite で食い違えば unknown
     （直すなら誤っている側の極性のハンドルへ record_objective で記録し直して統合し直す）。規則プラグイン
-    （[quant] rules）が要る。2 つのハンドルのロックを待つのは合わせて最長 25 秒（待ちきれなければ何もせず
+    （[quant] rules）が要る。2 つのハンドルのロックを待つのは合わせて最長 15 秒（待ちきれなければ何もせず
     HANDLE_BUSY）。戻り値の欄（normalize・negative_runs・exclusions・assay_kind など）と needs_input の答え方は
     `docs_read(topic="quant")` の §4・§5。
     """

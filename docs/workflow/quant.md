@@ -10,10 +10,10 @@
 `register()`）。
 
 `dataset_handle` を持つ 3 ツールは `handle_dispatch.install` が包み、そのハンドルの `lock` の下でワーカースレッドに回す。
-`dataset_merge_polarities` は `dataset_handle` も `session.dataset` も持たず、`handle_dispatch.ALWAYS_THREADED` に載せてセッションの
-ロックを取らずにワーカースレッドで回る（`SESSION_READERS` には載せない）。2 つのハンドルのロックは `handle_dispatch.acquire_all()` が
-`handle_id` の順に取り、待つのは全部で最長 `handle_dispatch.HANDLE_LOCK_WAIT`（25 秒）。待ちきれなければ取ったロックを放し、何もせずに
-`HANDLE_BUSY`（`mcp_errors.handle_busy()`。ロックを持つ長い道具の仕事があればその `job_id` と道具）。
+`dataset_merge_polarities` は `dataset_handle` も `session.dataset` も持たず、ほかの道具と同じく受付のスレッドで、セッションの
+ロックを取らずに回る（`SESSION_READERS` には載せない）。2 つのハンドルのロックは `handle_dispatch.acquire_all()` が
+`handle_id` の順に取り、待つのは全部で最長 `handle_dispatch.HANDLE_LOCK_WAIT`（15 秒）。待ちきれなければ取ったロックを放し、何もせずに
+`HANDLE_BUSY`（`mcp_errors.handle_busy()`。ロックを持つ呼び出しがあればその `job_id` と道具）。
 
 4 ツールとも入力は MS-DIAL の解析フォルダから読んだデータセットだけ（`metabolomix/quant/table.py` の `require_msdial_source()`。
 ほかは `QUANT_SOURCE_UNSUPPORTED`）。記録を書く工程は、書く前に `derive.py` の `check_capacity()` で新しいハンドルを足せるかを確かめる。

@@ -209,18 +209,19 @@ metabolomix/tools/     形式に紐づかない MCP 公開層（入口・試料�
   module 修飾で読む（conftest がテストごとに差し替える）。
   `dataset_handle` を受けるツールは `metabolomix/tools/_holder.py` の `resolve_holder` が返した
   ものを読み、`session_state.session` を直に読まない（閉じたハンドルを対話のセッションへ
-  黙って落とさない）。引数に `dataset_handle` を持つツールは `core/handle_dispatch.py` の
-  `install` が包み、ハンドルを渡した呼び出しはそのハンドルの、**渡さない呼び出しも直近の
-  ハンドルがあればそのロックの下で**ワーカースレッドに回す（同じデータセットへの対話と
+  黙って落とさない）。**すべての同期のツールは `core/handle_dispatch.py` の `install` が包み、
+  受付（`pending_loads.jobs`）のスレッドで回す**（イベントループで道具を呼ばない。r2 の 10）。
+  引数に `dataset_handle` を持つツールは、ハンドルを渡した呼び出しはそのハンドルの、**渡さない
+  呼び出しも直近のハンドルがあればそのロックの下で**回す（同じデータセットへの対話と
   再解析の呼び出しが重ならない）。**MCP 経由でハンドルを省けるのは、開いているハンドルが 1 つで
   それが直近のときだけ**で、2 つ以上なら `needs_input`（`dataset_handle` を尋ねる。r2 の 8）。
   呼び出しの後はロックの下でハンドルの記録を書き直す（`handles.persist`）。渡さない呼び出しは `session_state.pinned_handle` で
   ロックを取ったハンドルに固定され、途中で直近が切り替わっても別のハンドルを触らない。
-  直近のハンドルが無ければイベントループ上で同期に動く。ロックを待つ間に直近のハンドルが
+  ハンドルが無ければ受付のスレッドでそのまま動く。ロックを待つ間に直近のハンドルが
   閉じられたら、ツールを呼ばずに `missing_state` を返す。新しく `dataset_handle` を足す
   ツールもこれに従う。**`dataset_handle` を持たないのに `session.dataset` / `.library` を
   （ヘルパー経由でも）読むツールは `handle_dispatch.SESSION_READERS` に載せる**——載せないと
-  イベントループでロックを取らずに読み、ワーカーの `library_load` が閉じた store や書き換え
+  ロックを取らずに読み、別のスレッドの `library_load` が閉じた store や書き換え
   途中の行列を掴む。自身のソースで読むものは `tests/test_session_handle_unification.py` が
   捕まえるが、ヘルパー経由の読み取りは捕まらない。スレッドに縛られる資源（sqlite3 の接続
   など）はスレッドをまたいで使える形で持ち、閉じるのと使うのはハンドルのロックで直列にする。
@@ -235,14 +236,18 @@ metabolomix/tools/     形式に紐づかない MCP 公開層（入口・試料�
   戻さない**——ダイジェストは種別ごとに 1 回（`caveat_emitted_kinds`）。`load_dataset` が（種別の確定より
   先に）まず `unknown` で出し、`record_objective(assay_kind=...)` が確定した種別のものを 1 回だけ届ける。
   `pathway_project` は種別で止めない（`lipid` でなければ `notes.assay_kind` に前提を書くだけ）。
-- **長くかかりうるツール（`handle_dispatch.LONG_RUNNING`。`pathway_project` `dataset_homolog_check`）は
-  受付番号を返せる**。`wait_seconds` の間に終わらなければ `_wrap_job` が `job_…` の受付番号を返し、
-  結果は `job_status(job_id=...)` で引く（`core/pending_loads.py` の `PendingJobs`。`load_dataset` の
-  `load_id` と `dataset_load_status` と同じ形）。新しく長いツールを足すときもここへ載せる。
+- **どのツールも 20 秒（`handle_dispatch.CALL_WAIT_SECONDS`）で終わらなければ受付番号を返す**（r2 の 10）。
+  `_wrap_call` が `job_…` の受付番号を返し、結果は `job_status(job_id=...)` で引く（`core/pending_loads.py` の
+  `PendingJobs`。`load_dataset` の `load_id` と `dataset_load_status` と同じ形。引く側は最長
+  `pending_loads.POLL_WAIT_SECONDS` 待つ）。**待つ秒数の引数（旧 `wait_seconds`）を足さない**——待ちは道具が
+  決める（古い呼び出しの `wait_seconds` は `core/retired_arguments.py` が外して `notes` に書く）。受付と待ちを
+  自分でする道具は `handle_dispatch.OWN_WAIT`（`load_dataset` / `dataset_load_status` / `job_status`）。
   仕事はハンドルのロックを終わるまで持つ（`DatasetHandle.running_job` に受付番号）。**ほかの呼び出しの
-  ロック待ちは `handle_dispatch.HANDLE_LOCK_WAIT`（25 秒）で打ち切り、ツールを呼ばずに `HANDLE_BUSY`**
-  （走っている仕事を名指す）を返す——上限なく待つと、クライアントが諦めた呼び出しが後から黙って効く。
-  2 つのハンドルを取るツールは `acquire_all` で同じ上限を使う。
+  ロック待ちは `handle_dispatch.HANDLE_LOCK_WAIT`（15 秒。呼び出しの待ちより短い）で打ち切り、ツールを呼ばずに
+  `HANDLE_BUSY`**（走っている仕事を名指す）を返す——上限なく待つと、クライアントが諦めた呼び出しが後から
+  黙って効く。長くかかると分かっているツール（`handle_dispatch.LONG_RUNNING`。`pathway_project`
+  `dataset_homolog_check`）だけはロックが空くまで待つ（受付番号を返してあるので）。2 つのハンドルを取る
+  ツールは `acquire_all` で同じ上限を使う。
 - **`MCP_INSTRUCTIONS` は 4,000 字以内**（Claude Code はサーバの指示を 4,096 字で切り、後半は届かない。
   `tests/test_instructions_text.py` が縛る）。入口の判定・種別・記録の置き場所・並列の作法のように
   ツールをまたぐ規則だけを置き、1 つのツールの細部はそのツールの説明と output-format へ書く。

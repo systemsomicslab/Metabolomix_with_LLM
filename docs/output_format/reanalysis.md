@@ -57,19 +57,20 @@
 - **ハンドルどうしも別の状態。** 同じ入力を開き直すと読み込み済みのもの（`reused_base`）を使い回すが、ハンドルには
   複製が渡り、片方の前処理はもう片方に見えない。読み込みが読んだ・探したファイル（入力・`.dcl` などの付随ファイル・
   ライブラリ・ジョブの記録と実効メソッド・後から置かれうる `.arf` の候補）の size か更新時刻が変われば読み直す。
-- **並行と直列。** ハンドルを渡した呼び出しはサーバの別スレッドで回り、別のハンドルどうしは並行。同じハンドルへの
-  呼び出しは 1 本ずつ（到着順は保証しない）。ハンドルを渡さない呼び出しも、直近のハンドルがあればそのハンドルの
-  呼び出しとして並ぶ（途中で `load_dataset` が直近を切り替えても、始めたときのハンドルで最後まで動く）。
-  - 順番は最長 25 秒待つ。それでもハンドルが空かなければ**何もせず** `HANDLE_BUSY`（`details.dataset_handle`・`waited_s`。
-    持っているのが長い道具の仕事なら `details.job_id` / `tool` / `running_s` / `next` と `required_tools: ["job_status"]`）。
-    `job_status(job_id)` で仕事の終わりを待ってから、同じ呼び出しをし直す。`HANDLE_BUSY` を返した呼び出しが後で効く
-    ことはない。
-  - 上限があるのはロックの待ちだけで、道具の走る時間には上限が無い。25 秒の内にハンドルを取れた呼び出しは、
-    クライアントの中継が 36〜60 秒ほどで打ち切っても、サーバでは最後まで動いて効く（行列の登録や結果の記録は残り、
-    `matrix_id` を省いた後の `dataset_compare` / `dataset_pca` はその行列を使う）。状態を変える呼び出しが打ち切られたら、
-    し直す前に `dataset_status(view="results")` などで効いたかを確かめる。
+- **並行と直列。** どの道具の呼び出しもサーバの別スレッドで回り（イベントループを塞がない。r2 の 10）、別のハンドル
+  どうしは並行。同じハンドルへの呼び出しは 1 本ずつ（到着順は保証しない）。ハンドルを渡さない呼び出しも、直近の
+  ハンドルがあればそのハンドルの呼び出しとして並ぶ（途中で `load_dataset` が直近を切り替えても、始めたときの
+  ハンドルで最後まで動く）。
+  - 順番は最長 15 秒待つ。それでもハンドルが空かなければ**何もせず** `HANDLE_BUSY`（`details.dataset_handle`・`waited_s`。
+    持っている呼び出しが分かれば `details.job_id` / `tool` / `running_s` / `next` と `required_tools: ["job_status"]`）。
+    `job_status(job_id)` で終わりを待ってから、同じ呼び出しをし直す。`HANDLE_BUSY` を返した呼び出しが後で効く
+    ことはない。長い道具（`pathway_project` / `dataset_homolog_check`）だけは断らず、ハンドルが空くまで待つ（受付番号を
+    返してあるので、その間の `job_status` は `queued_behind` で前の仕事を名指す）。
+  - 道具の走る時間には上限が無い。20 秒で終わらない呼び出しは受付番号を返し（次の「受付番号」）、サーバで最後まで
+    動いて効く（行列の登録や結果の記録は残り、`matrix_id` を省いた後の `dataset_compare` / `dataset_pca` はその行列を
+    使う）。結果は `job_status` で引く。
   - `dataset_close` も、仕事が走っているハンドルは閉じずに `HANDLE_BUSY`（仕事は止めない）。2 つのハンドルを取る
-    `dataset_merge_polarities` も同じ封筒で、待つのは 2 本合わせて最長 25 秒（`details.dataset_handle` は空かなかったほう）。
+    `dataset_merge_polarities` も同じ封筒で、待つのは 2 本合わせて最長 15 秒（`details.dataset_handle` は空かなかったほう）。
 - **ハンドルは読み込みの指定（r2 の 8）。** `load_dataset` で開いたハンドルは、入力（入口・パス・極性・アダプタ・値の欄）・
   試料の表（`dataset_set_sample_metadata`）・除外（`dataset_exclude`）・種別・同定の判定し直し・前処理の手順（今の行列の
   設定・群の上書き・除外）・比較の spec と PCA の指定を、設定ファイルのフォルダの `data/handles/<ID>.json`
@@ -92,27 +93,29 @@
   気づかずに、別のデータへ書く（陽の報告が陰のフォルダに入る）のを防ぐため。報告（`write_report`）・目的
   （`record_objective`）の frontmatter の `handle`（`dataset_handle`・`input`・`polarity`）と、図（`save_figure`）の上端の
   1 行にも、どのデータのものかを書く。
-- **受付番号。** `load_dataset` は最長 `wait_seconds`（既定 20。0〜30 秒。範囲の外は丸めて `wait_seconds_note`）待ち、
-  終わらなければ読み込みを続けたまま `{"status": "loading", "load_id": "ld_…"}` を返す。`dataset_load_status(load_id)` は
-  読み込み中なら `status: "loading"`、終われば `load_dataset` の戻り値そのもの（1 時間覚える）。`load_id` を省くと、
-  受付番号を渡し済みで結果を渡していない読み込み（自分の `wait_seconds` の中で待っている呼び出しのものは除く）が
-  1 本ならそれ、2 本以上なら `needs_input`（受付の一覧つき）、無ければ `missing_state`。`wait_seconds`（既定 0）を
-  渡すと最長 30 秒まで終わりを待つ。受付番号を返した後に別のハンドルが直近になっていたら直近にせず、`current: false` を
-  付ける。上限は読み込み中の受付も 1 本と数える。
-- **長い道具の受付番号。** `pathway_project` と `dataset_homolog_check` も `wait_seconds`（既定 20。0〜30 秒）を持ち、
-  その中で終わらなければ仕事を続けたまま `{"status": "running", "job_id": "job_…", "tool", "dataset_handle", "next"}` を
-  返す（`dataset_handle` はその仕事のハンドルで、ハンドルなしの仕事には付かない。同じハンドルで先の長い仕事を待って
-  いれば `queued_behind: {job_id, tool}`）。ロックは仕事が終わるまで仕事が持つ（ほかの呼び出しは「並行と直列」のとおり
-  `HANDLE_BUSY`。後から呼んだ長い道具の仕事だけは、受付番号を返してからロックを待つ）。
-  - 結果は `job_status(job_id, wait_seconds)`: 走っている間は `status: "running"`・`dataset_handle`・`elapsed_s`、終われば
-    道具の戻り値（JSON のオブジェクトなら先頭に `job_id` と `dataset_handle` を足す）。
+- **受付番号（r2 の 10）。** どの道具も、呼び出しから 20 秒で終わらなければ仕事を続けたまま受付番号を返す。待つ秒数は
+  道具が決め、引数は無い（古い手順書の `wait_seconds` は外して、戻り値の `notes` に使っていないと書く）。
+  - `load_dataset` は `{"status": "loading", "load_id": "ld_…", "next"}`。`dataset_load_status(load_id)` は読み込みが
+    終わるのを最長 20 秒待ち（終わればすぐ返す）、読み込み中なら `status: "loading"`、終われば `load_dataset` の戻り値
+    そのもの（1 時間覚える）。`load_id` を省くと、受付番号を渡し済みで結果を渡していない読み込み（自分の待ちの中で
+    待っている呼び出しのものは除く）が 1 本ならそれ、2 本以上なら `needs_input`（受付の一覧つき）、無ければ
+    `missing_state`。受付番号を返した後に別のハンドルが直近になっていたら直近にせず、`current: false` を付ける。
+    上限は読み込み中の受付も 1 本と数える。
+  - ほかの道具は `{"status": "running", "job_id": "job_…", "tool", "dataset_handle", "note", "next"}`（`dataset_handle` は
+    その仕事のハンドルで、ハンドルなしの仕事には付かない。同じハンドルで先の仕事を待っていれば
+    `queued_behind: {job_id, tool}`）。ロックは仕事が終わるまで仕事が持つ（ほかの呼び出しは「並行と直列」のとおり
+    `HANDLE_BUSY`）。
+  - 結果は `job_status(job_id)`: 終わるのを最長 20 秒待ち（終わればすぐ返す）、走っている間は `status: "running"`・
+    `dataset_handle`・`elapsed_s`、終われば道具の戻り値（JSON のオブジェクトなら先頭に `job_id` と `dataset_handle` を
+    足す）。
   - `job_id` を省くと、受付番号を渡し済みで結果を渡していない仕事が 1 本で、それが直近のハンドルかハンドルなしの
     仕事ならそれ。直近でないハンドルの仕事 1 本や 2 本以上なら `needs_input`（選択肢の label にハンドル）、無ければ
     `missing_state`。
   - 知らない番号は `JOB_NOT_FOUND`（終わって 1 時間を過ぎた・件数の上限で古いものから捨てた・サーバが再起動した。
-    道具を呼び直す）。走っている受付が上限なら、長い道具が `JOB_LIMIT`（`details.running` と `max_entries`。
-    `job_status` でどれかが終わるのを待って呼び直す）。道具が `DomainError` 以外で止まれば、その結果（道具の戻り値か
-    `job_status`）が `JOB_FAILED`（`details.exception` は例外の種類だけ。本文はサーバのログ）。
+    道具を呼び直す）。走っている受付が上限（64）なら、道具が `JOB_LIMIT`（`details.running` と `max_entries`。
+    `job_status` でどれかが終わるのを待って呼び直す）。受付番号を返した後に道具が止まれば、`job_status` の結果が誤りの
+    封筒（`DomainError` はその封筒、ほかは `JOB_FAILED`。`details.exception` は例外の種類だけ。本文はサーバのログ）。
+    20 秒の中で止まれば、その呼び出しの誤り（包む前と同じ）。
 - **ハンドルを見失う条件。** 閉じた・無いハンドルを渡した呼び出しは `DATASET_HANDLE_NOT_FOUND`（`details.open_handles` に
   開いているハンドル）で、直近や別のハンドルへは落ちない。ハンドルが無くなるのは:
   (1) `dataset_close` で閉じた（戻り値の `source` が閉じたものの入口の種類・入力の名前・極性）、
@@ -151,7 +154,6 @@
 | `summary` | 特徴・試料の数、定量種別、検出状態、同定の内訳、出所の裏取り、読み込みの注記（行の配列） |
 | `sample_counts` | `{groups, roles, n_ungrouped}`: 群（Class ID）ごと・役割ごとの試料数と、群の宣言が無い試料の数。`groups` と `n_ungrouped` は統計に入る試料だけを数え、シートの `include=false` の試料は `excluded_by_sheet`（シートの群 → 件数。無ければ鍵ごと無い）に分ける（`dataset_status` の要約と同じ。`excluded_by_dataset_exclude` は `dataset_status` にだけ出る） |
 | `overview` | `overview=True` のときだけ。最初の概観（[dataset.md](dataset.md) §11.9） |
-| `wait_seconds_note` | `wait_seconds` を 0〜30 秒に丸めたときだけ |
 | `next` | 次の一手の例（3 行。最初が `dataset_overview()`） |
 
 ライブラリは、データセットが同定に使ったものの記憶（`library_record`。[library.md](library.md)）から引く。実体の sha256 を

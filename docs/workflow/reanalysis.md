@@ -7,12 +7,13 @@
 `session_state.session` は直近のハンドル（`current_handle_id`）を指すだけ（`session.dataset` / `session.library` は property）。
 `DatasetHandle` は `dataset` / `library` を `AnalysisSession` と同じ名前で持ち、ツールは `holder_for(dataset_handle)` が返したものを読む。
 
-`metabolomix/core/handle_dispatch.py` の `install()` が包んだツールは、ワーカースレッドで、`dataset_handle` を渡せば
-そのハンドルの、省けば直近のハンドルの `lock` の下で回る（省いたときは `session_state.pinned_handle()` で固定）。
-`dataset_handle` を持たずに `session.dataset` / `.library` を読むツール（`handle_dispatch.SESSION_READERS`）も同じ。
-直近のハンドルが無ければイベントループのスレッドで同期に呼ぶ。ロックは最長 `HANDLE_LOCK_WAIT`（25 秒）待ち
-（`_acquire()`）、空かなければツールを呼ばずに `HANDLE_BUSY`（`mcp_errors.handle_busy()`。ロックを持つ長い道具の仕事が
-あればその受付番号と道具。`DatasetHandle.running_job`）、取った時点でハンドルが閉じていればツールを呼ばずに `missing_state`。
+`metabolomix/core/handle_dispatch.py` の `install()` が包んだツール（`OWN_WAIT` と元から async の道具を除くすべて）は、受付の
+スレッドで、`dataset_handle` を渡せばそのハンドルの、省けば開いているただ 1 つのハンドルの `lock` の下で回る（省いたときは
+`session_state.pinned_handle()` で固定。2 つ以上開いていれば `needs_input`）。`dataset_handle` を持たずに `session.dataset` /
+`.library` を読むツール（`handle_dispatch.SESSION_READERS`）も同じ。ハンドルが無ければ受付のスレッドでそのまま呼ぶ。
+20 秒（`CALL_WAIT_SECONDS`）で終わらなければ受付番号（`job_…`）を返す（r2 の 10）。ロックは最長 `HANDLE_LOCK_WAIT`（15 秒）待ち
+（`_acquire()`）、空かなければツールを呼ばずに `HANDLE_BUSY`（`mcp_errors.handle_busy()`。ロックを持つ呼び出しがあればその
+受付番号と道具。`DatasetHandle.running_job`）、取った時点でハンドルが閉じていればツールを呼ばずに `missing_state`。
 
 ## ハンドルを開く（load_dataset）
 

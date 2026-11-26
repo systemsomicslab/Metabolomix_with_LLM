@@ -2,7 +2,8 @@
 
 `list_data_files(all_files=True)` と `pipeline_sample_sheet` は raw ごとに見出しを開く（.wiff の OLE・Thermo の
 見出し・Bruker の sqlite・mzML）。数百のファイルやネットワークの共有では数十秒かかりうるので、
-`handle_dispatch.ALWAYS_THREADED` に載せてワーカースレッドで回す（その間も `job_status` などが答えられる）。
+ほかの道具と同じく `handle_dispatch` の包みが受付のスレッドで回す（その間も `job_status` などが答えられる。
+20 秒で終わらなければ受付番号を返す。r2 の 10）。
 見出しの読み取りを遅くして、呼び出しの間にイベントループが進むかを数える。fixture はテスト自身が tmp に作る。
 """
 from __future__ import annotations
@@ -61,7 +62,7 @@ def _ticks_during(name: str, args: dict) -> tuple[int, str]:
 
 @pytest.mark.parametrize("name", ["list_data_files", "pipeline_sample_sheet"])
 def test_raw_scanning_tools_are_threaded(name):
-    assert name in handle_dispatch.ALWAYS_THREADED
+    assert name not in handle_dispatch.OWN_WAIT   # 包みの受付で回る
     assert server.mcp._tool_manager._tools[name].is_async
 
 

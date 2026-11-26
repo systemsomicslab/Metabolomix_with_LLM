@@ -1,21 +1,21 @@
-"""長い道具の受付番号（`job_…`）と `job_status`、`wait_seconds` の丸め（棚卸し B10-T27-T43・C6-M09-M10）。
+"""道具の受付番号（`job_…`）と `job_status`（棚卸し B10-T27-T43・C6-M09-M10・r2 の 10）。
 
-`handle_dispatch.LONG_RUNNING` のツール（`pathway_project` / `dataset_homolog_check`）は、`wait_seconds` の中で
-終わらなければ仕事を続けたまま `{"status": "running", "job_id"}` を返す。包みの振る舞いは、同じ名前の小さな
-ツールを登録した FastMCP に `install` を当てて確かめる（本物の道具の中身に依らない）。待つところにはすべて
-期限を付ける。
+どの道具も `handle_dispatch.CALL_WAIT_SECONDS`（20 秒）の中で終わらなければ、仕事を続けたまま
+`{"status": "running", "job_id"}` を返す（待つ秒数の引数は無い）。包みの振る舞いは、同じ名前の小さな
+ツールを登録した FastMCP に `install` を当てて確かめる（本物の道具の中身に依らない）。待ちの秒数は
+`tests.wait_helpers._waited` で 1 回の呼び出しの間だけ変える。待つところにはすべて期限を付ける。
 """
 from __future__ import annotations
 
 import asyncio
 import json
-import math
 import threading
 
 import pytest
 from mcp.server.fastmcp import FastMCP
 
 import server
+from tests.wait_helpers import _waited
 from metabolomix.core import handle_dispatch, handles, pending_loads, session_state
 from metabolomix.core.atomic_io import DomainError
 from metabolomix.mztab.dataset_state import DatasetState
@@ -42,8 +42,7 @@ def mini():
              "seen_handle": None, "lock_held": None}
 
     @app.tool(structured_output=False)
-    def dataset_homolog_check(spec: str = "x", dataset_handle: str | None = None,
-                              wait_seconds: float = 20.0) -> str:
+    def dataset_homolog_check(spec: str = "x", dataset_handle: str | None = None) -> str:
         state["started"].set()
         handle = handles.registry.peek(dataset_handle or session_state.session.current_handle_id)
         if handle is not None:
@@ -63,7 +62,7 @@ def mini():
         assert state["release"].wait(_TIMEOUT), "テストが Event を放さなかった"
         if state["error"] is not None:
             raise state["error"]
-        return json.dumps({"status": "success", "spec": spec, "wait_seconds": wait_seconds})
+        return json.dumps({"status": "success", "spec": spec})
 
     assert handle_dispatch.install(app) == ["dataset_homolog_check"]
     try:
@@ -78,68 +77,33 @@ def _call(app, name, args) -> dict:
     return json.loads(blocks[0].text)
 
 
-# ---------- wait_seconds の丸め ----------
-
-
-@pytest.mark.parametrize("value, used, noted", [
-    (0, 0.0, False), (5, 5.0, False), (30, 30.0, False), (2.5, 2.5, False),
-    (-1, 0.0, True), (-math.inf, 0.0, True), (31, 30.0, True), (60, 30.0, True),
-    (math.inf, 30.0, True),
-    # 浮動小数に収まらない巨大な整数も断らずに丸める（OverflowError で落ちない）
-    (10 ** 400, 30.0, True), (-(10 ** 400), 0.0, True)])
-def test_clamp_wait_clamps_numbers(value, used, noted):
-    got, note = pending_loads.clamp_wait(value)
-    assert got == used
-    assert (note is not None) is noted
-    if noted:
-        assert f"{used:g} 秒に丸めた" in note
-
-
-@pytest.mark.parametrize("value", [math.nan, True, False, "20", None, [1]])
-def test_clamp_wait_rejects_non_numbers(value):
-    with pytest.raises(DomainError) as info:
-        pending_loads.clamp_wait(value)
-    assert info.value.code == "DATASET_BAD_REQUEST"
-    assert info.value.details == {"field": "wait_seconds"}
-
-
-def test_with_wait_note_adds_to_json_objects_only():
-    assert json.loads(pending_loads.with_wait_note('{"a": 1}', "丸めた")) == {
-        "a": 1, "wait_seconds_note": "丸めた"}
-    assert pending_loads.with_wait_note('{"a": 1}', None) == '{"a": 1}'
-    assert pending_loads.with_wait_note("[1, 2]", "丸めた") == "[1, 2]"
-    assert pending_loads.with_wait_note("not json", "丸めた") == "not json"
-    blocks = [object()]
-    assert pending_loads.with_wait_note(blocks, "丸めた") is blocks
-
-
-# ---------- 包み（_wrap_job） ----------
+# ---------- 包み（_wrap_call） ----------
 
 
 def test_fast_job_returns_the_result_and_is_not_remembered(fresh, mini):
     app, state = mini
     state["release"].set()
-    out = _call(app, "dataset_homolog_check", {"spec": "s", "wait_seconds": 5})
-    assert out == {"status": "success", "spec": "s", "wait_seconds": 5.0}
+    out = _call(app, "dataset_homolog_check", {"spec": "s"})
+    assert out == {"status": "success", "spec": "s"}
     assert fresh._entries == {}
 
 
 def test_slow_job_returns_job_id_then_the_result(fresh, mini):
     app, state = mini
-    out = _call(app, "dataset_homolog_check", {"spec": "s", "wait_seconds": 0.05})
+    out = _waited(0.05, _call, app, "dataset_homolog_check", {"spec": "s"})
     assert out["status"] == "running" and out["tool"] == "dataset_homolog_check"
     job_id = out["job_id"]
     assert job_id.startswith("job_")
-    assert out["next"] == f'job_status(job_id="{job_id}", wait_seconds=30)'
+    assert out["next"] == f'job_status(job_id="{job_id}")'
 
     running = json.loads(handle_tools.job_status(job_id))
     assert running["status"] == "running" and running["job_id"] == job_id
     assert running["tool"] == "dataset_homolog_check" and running["elapsed_s"] >= 0
 
     state["release"].set()
-    done = json.loads(handle_tools.job_status(job_id, wait_seconds=_TIMEOUT))
+    done = json.loads(_waited(_TIMEOUT, handle_tools.job_status, job_id))
     # 道具の戻り値の先頭に job_id（ハンドルが無ければ dataset_handle は付かない）。
-    assert done == {"job_id": job_id, "status": "success", "spec": "s", "wait_seconds": 0.05}
+    assert done == {"job_id": job_id, "status": "success", "spec": "s"}
     assert list(done)[0] == "job_id"
     # 番号を渡せば何度でも同じ結果。省いた問い合わせからは外れる（結果を渡した）。
     assert json.loads(handle_tools.job_status(job_id)) == done
@@ -147,28 +111,12 @@ def test_slow_job_returns_job_id_then_the_result(fresh, mini):
     assert missing["error"]["code"] == "missing_state" and missing["error"]["state"] == "job"
 
 
-def test_job_wait_is_clamped_with_a_note(fresh, mini):
-    app, state = mini
-    state["release"].set()
-    out = _call(app, "dataset_homolog_check", {"wait_seconds": 45})
-    assert out["status"] == "success" and out["wait_seconds"] == 30.0
-    assert "30 秒に丸めた" in out["wait_seconds_note"]
-
-
-def test_job_bad_wait_is_bad_request_and_does_not_start(fresh, mini):
-    app, state = mini
-    out = _call(app, "dataset_homolog_check", {"wait_seconds": math.nan})   # 型の検査は MCP 層が先にする
-    assert out["error"]["code"] == "DATASET_BAD_REQUEST"
-    assert not state["started"].is_set()
-    assert fresh._entries == {}
-
-
 def test_job_failure_is_an_envelope(fresh, mini):
     app, state = mini
     state["error"] = RuntimeError("secret path C:/lab/x")
-    out = _call(app, "dataset_homolog_check", {"wait_seconds": 0.05})
+    out = _waited(0.05, _call, app, "dataset_homolog_check", {})
     state["release"].set()
-    done = json.loads(handle_tools.job_status(out["job_id"], wait_seconds=_TIMEOUT))
+    done = json.loads(_waited(_TIMEOUT, handle_tools.job_status, out["job_id"]))
     assert done["error"]["code"] == "JOB_FAILED"
     assert "secret" not in json.dumps(done, ensure_ascii=False)   # 例外の文言は出さない
 
@@ -178,12 +126,12 @@ def test_job_holds_the_current_handle_lock_until_it_finishes(fresh, mini):
     ds = DatasetState()
     session_state.session.dataset = ds
     handle = handles.registry.peek(session_state.session.current_handle_id)
-    out = _call(app, "dataset_homolog_check", {"wait_seconds": 0.05})
+    out = _waited(0.05, _call, app, "dataset_homolog_check", {})
     assert out["status"] == "running"
     assert state["started"].wait(_TIMEOUT)
     assert not handle.lock.acquire(timeout=0.05)   # 走っている間はロックを取れない
     state["release"].set()
-    assert json.loads(handle_tools.job_status(out["job_id"], wait_seconds=_TIMEOUT))[
+    assert json.loads(_waited(_TIMEOUT, handle_tools.job_status, out["job_id"]))[
         "status"] == "success"
     assert state["lock_held"] is True
     assert handle.lock.acquire(timeout=_TIMEOUT)    # 終われば放す
@@ -197,7 +145,8 @@ def test_job_status_without_jobs_is_missing_state(fresh):
     out = json.loads(handle_tools.job_status())
     assert out["error"]["code"] == "missing_state"
     assert out["error"]["state"] == "job"
-    assert out["error"]["required_tools"] == ["pathway_project", "dataset_homolog_check"]
+    # どの道具も受付番号を返しうるが、作れる道具の候補には長くかかると分かっているものを挙げる
+    assert out["error"]["required_tools"] == ["dataset_homolog_check", "pathway_project"]
 
 
 def test_job_status_unknown_id_is_not_found(fresh):
@@ -207,11 +156,11 @@ def test_job_status_unknown_id_is_not_found(fresh):
 
 def test_job_status_picks_the_only_open_job(fresh, mini):
     app, state = mini
-    job_id = _call(app, "dataset_homolog_check", {"wait_seconds": 0.05})["job_id"]
+    job_id = _waited(0.05, _call, app, "dataset_homolog_check", {})["job_id"]
     out = json.loads(handle_tools.job_status())
     assert out["status"] == "running" and out["job_id"] == job_id
     state["release"].set()
-    assert json.loads(handle_tools.job_status(wait_seconds=_TIMEOUT))["status"] == "success"
+    assert json.loads(_waited(_TIMEOUT, handle_tools.job_status))["status"] == "success"
 
 
 def test_job_status_asks_when_several_jobs_are_open(fresh):
@@ -228,26 +177,19 @@ def test_job_status_asks_when_several_jobs_are_open(fresh):
         gate.set()
 
 
-@pytest.mark.parametrize("value", [math.nan, True, "1"])
-def test_job_status_bad_wait_is_bad_request(fresh, mini, value):
-    app, state = mini
-    job_id = _call(app, "dataset_homolog_check", {"wait_seconds": 0.05})["job_id"]
-    out = json.loads(handle_tools.job_status(job_id, wait_seconds=value))
-    assert out["error"]["code"] == "DATASET_BAD_REQUEST"
-    state["release"].set()
-
-
 # ---------- 公開面 ----------
 
 
-def test_long_running_tools_are_wrapped_in_the_server():
+def test_every_tool_runs_off_the_event_loop_and_none_takes_wait_seconds():
+    """どの道具もイベントループの外で回り（包まれて async）、待つ秒数の引数を持たない（r2 の 10）。"""
     assert handle_dispatch.LONG_RUNNING == frozenset({"pathway_project", "dataset_homolog_check"})
     tools = server.mcp._tool_manager._tools
-    for name in handle_dispatch.LONG_RUNNING:
-        assert tools[name].is_async, name
-        assert "wait_seconds" in tools[name].parameters["properties"], name
-    assert tools["job_status"].is_async
+    for name, tool in tools.items():
+        assert tool.is_async, name
+        assert "wait_seconds" not in tool.parameters["properties"], name
     assert tools["job_status"].annotations.readOnlyHint is True
+    assert handle_dispatch.HANDLE_LOCK_WAIT < handle_dispatch.CALL_WAIT_SECONDS <= pending_loads.MAX_WAIT_SECONDS
+    assert pending_loads.POLL_WAIT_SECONDS <= pending_loads.MAX_WAIT_SECONDS
 
 
 # ---------- 受付番号を省いた job_status が他人の仕事を引かない・仕事がハンドルを名乗る（レビュー指摘 R16） ----------
@@ -257,25 +199,24 @@ def test_running_envelope_status_and_result_name_the_handle(fresh, mini):
     app, state = mini
     session_state.session.dataset = DatasetState()
     hid = session_state.session.current_handle_id
-    out = _call(app, "dataset_homolog_check", {"spec": "s", "wait_seconds": 0.05})
+    out = _waited(0.05, _call, app, "dataset_homolog_check", {"spec": "s"})
     assert out["status"] == "running" and out["dataset_handle"] == hid
     running = json.loads(handle_tools.job_status(out["job_id"]))
     assert running["dataset_handle"] == hid and running["status"] == "running"
     state["release"].set()
-    done = json.loads(handle_tools.job_status(out["job_id"], wait_seconds=_TIMEOUT))
+    done = json.loads(_waited(_TIMEOUT, handle_tools.job_status, out["job_id"]))
     assert list(done)[:2] == ["job_id", "dataset_handle"]
     assert done["job_id"] == out["job_id"] and done["dataset_handle"] == hid
     assert done["status"] == "success" and done["spec"] == "s"
 
 
 def test_job_still_inside_its_callers_wait_is_not_picked(fresh, mini):
-    """受け付けた呼び出しがまだ自分の `wait_seconds` の中で待っている仕事は、省いた job_status の候補に並ばない
+    """受け付けた呼び出しがまだ自分の待ち（`CALL_WAIT_SECONDS`）の中で待っている仕事は、省いた job_status の候補に並ばない
     （その呼び出しが結果を直に受け取る。横取りすると持ち主が結果を失う）。"""
     app, state = mini
     box = {}
     caller = threading.Thread(
-        target=lambda: box.setdefault("out", _call(app, "dataset_homolog_check",
-                                                   {"spec": "mine", "wait_seconds": _TIMEOUT})),
+        target=lambda: box.setdefault("out", _call(app, "dataset_homolog_check", {"spec": "mine"})),
         daemon=True)
     caller.start()
     assert state["started"].wait(_TIMEOUT)
@@ -284,7 +225,7 @@ def test_job_still_inside_its_callers_wait_is_not_picked(fresh, mini):
     assert out["error"]["code"] == "missing_state" and out["error"]["state"] == "job"
     state["release"].set()
     caller.join(_TIMEOUT)
-    assert box["out"] == {"status": "success", "spec": "mine", "wait_seconds": _TIMEOUT}
+    assert box["out"] == {"status": "success", "spec": "mine"}
 
 
 def test_lone_job_on_another_handle_is_asked_not_taken(fresh, mini):
@@ -293,7 +234,7 @@ def test_lone_job_on_another_handle_is_asked_not_taken(fresh, mini):
     session_state.session.dataset = DatasetState()
     other = session_state.session.current_handle_id
     session_state.session.dataset = DatasetState()          # 直近は別のハンドル
-    out = _call(app, "dataset_homolog_check", {"dataset_handle": other, "wait_seconds": 0.05})
+    out = _waited(0.05, _call, app, "dataset_homolog_check", {"dataset_handle": other})
     job_id = out["job_id"]
     asked = json.loads(handle_tools.job_status())
     body = asked["needs_input"]
@@ -301,7 +242,7 @@ def test_lone_job_on_another_handle_is_asked_not_taken(fresh, mini):
     assert other in body["options"][0]["label"] and other in body["reason"]
     assert body["argument"] == "job_id" and body["retry_tools"] == ["job_status"]
     state["release"].set()
-    done = json.loads(handle_tools.job_status(job_id, wait_seconds=_TIMEOUT))   # 番号を渡せば引ける
+    done = json.loads(_waited(_TIMEOUT, handle_tools.job_status, job_id))   # 番号を渡せば引ける
     assert done["status"] == "success" and done["dataset_handle"] == other
 
 
@@ -309,9 +250,9 @@ def test_lone_job_on_the_current_handle_is_picked(fresh, mini):
     app, state = mini
     session_state.session.dataset = DatasetState()
     hid = session_state.session.current_handle_id
-    job_id = _call(app, "dataset_homolog_check", {"dataset_handle": hid, "wait_seconds": 0.05})["job_id"]
+    job_id = _waited(0.05, _call, app, "dataset_homolog_check", {"dataset_handle": hid})["job_id"]
     state["release"].set()
-    done = json.loads(handle_tools.job_status(wait_seconds=_TIMEOUT))
+    done = json.loads(_waited(_TIMEOUT, handle_tools.job_status))
     assert done["job_id"] == job_id and done["status"] == "success"
 
 
@@ -338,29 +279,80 @@ def test_with_fields_prepends_without_overriding():
     assert pending_loads.with_fields("[1]", {"job_id": "j"}) == "[1]"
 
 
-# ---------- MCP から見た wait_seconds の型（最終検証 F20。USAGE.md・ツールの説明と同じ振る舞い） ----------
+# ---------- どの道具も同じ包み（r2 の 10） ----------
 
 
-@pytest.mark.parametrize("value, code", [
-    (True, "DATASET_LOAD_NOT_FOUND"),        # 真偽値は MCP の引数検査が数（1 秒）に変えて通す
-    ("10", "DATASET_LOAD_NOT_FOUND"),        # 数に読める文字列も数に変わる
-    ("nan", "DATASET_BAD_REQUEST"),          # NaN は届いて、clamp_wait が断る
-    (math.nan, "DATASET_BAD_REQUEST"),
-])
-def test_wait_seconds_types_over_mcp(value, code):
-    out = _call(server.mcp, "dataset_load_status", {"load_id": "ld_nope", "wait_seconds": value})
-    assert out["error"]["code"] == code
-    if code == "DATASET_BAD_REQUEST":
-        assert out["error"]["details"] == {"field": "wait_seconds"}
+@pytest.fixture
+def plain():
+    """`LONG_RUNNING` でもハンドルも取らない道具（`release` を放すまで終わらない）と、すぐ投げる道具。"""
+    app = FastMCP("plain-test")
+    state = {"release": threading.Event(), "error": None}
+
+    @app.tool(structured_output=False)
+    def slow_probe(value: int = 1) -> str:
+        assert state["release"].wait(_TIMEOUT), "テストが Event を放さなかった"
+        if state["error"] is not None:
+            raise state["error"]
+        return json.dumps({"status": "success", "value": value})
+
+    @app.tool(structured_output=False)
+    def raising_probe() -> str:
+        raise ValueError("boom")
+
+    @app.tool(structured_output=False)
+    async def async_probe() -> str:
+        return json.dumps({"status": "success"})
+
+    assert handle_dispatch.install(app) == ["raising_probe", "slow_probe"]   # 元から async の道具は包まない
+    assert handle_dispatch.install(app) == []
+    try:
+        yield app, state
+    finally:
+        state["release"].set()
+
+
+def test_an_ordinary_tool_returns_a_job_id_when_it_runs_long(fresh, plain):
+    app, state = plain
+    out = _waited(0.05, _call, app, "slow_probe", {"value": 7})
+    assert out["status"] == "running" and out["tool"] == "slow_probe"
+    assert "dataset_handle" not in out
+    assert out["next"] == f'job_status(job_id="{out["job_id"]}")'
+    state["release"].set()
+    done = json.loads(_waited(_TIMEOUT, handle_tools.job_status, out["job_id"]))
+    assert done == {"job_id": out["job_id"], "status": "success", "value": 7}
+
+
+def test_an_exception_inside_the_wait_reaches_the_caller_as_before(fresh, plain):
+    """待ちの中で投げた例外は、包む前と同じく呼び出し側へ（FastMCP の ToolError）。受付は残らない。"""
+    from mcp.server.fastmcp.exceptions import ToolError
+
+    app, _ = plain
+    with pytest.raises(ToolError, match="boom"):
+        asyncio.run(app.call_tool("raising_probe", {}))
+    assert fresh._entries == {}
+
+
+@pytest.mark.parametrize("error, code", [
+    (DomainError("DATASET_BAD_REQUEST", "引数がおかしい", {"field": "value"}), "DATASET_BAD_REQUEST"),
+    (RuntimeError("secret path C:/lab/x"), "JOB_FAILED")])
+def test_an_exception_after_the_wait_is_an_envelope_in_job_status(fresh, plain, error, code):
+    app, state = plain
+    state["error"] = error
+    out = _waited(0.05, _call, app, "slow_probe", {})
+    state["release"].set()
+    done = json.loads(_waited(_TIMEOUT, handle_tools.job_status, out["job_id"]))
+    assert done["error"]["code"] == code
+    assert "secret" not in json.dumps(done, ensure_ascii=False)
 
 
 @pytest.mark.parametrize("tool, args", [
     ("dataset_load_status", {"load_id": "ld_nope"}),
-    ("load_dataset", {"directory": "no_such_folder"}),
+    ("job_status", {"job_id": "job_nope"}),
 ])
-def test_unreadable_wait_seconds_is_an_argument_error_over_mcp(tool, args):
-    """数に読めない値は封筒（DATASET_BAD_REQUEST）ではなく、ツールに届く前の引数検査のエラー。"""
-    from mcp.server.fastmcp.exceptions import ToolError
+def test_a_passed_wait_seconds_is_dropped_with_a_note_over_mcp(tool, args):
+    """古い手順書が渡す `wait_seconds` は、引数の検査の誤りにせず外して `notes` に書く。"""
+    out = _call(server.mcp, tool, {**args, "wait_seconds": 30})
+    assert out["error"]["code"] in {"DATASET_LOAD_NOT_FOUND", "JOB_NOT_FOUND"}
+    assert any("wait_seconds" in note and "r2 の 10" in note for note in out["notes"])
 
-    with pytest.raises(ToolError, match="wait_seconds"):
-        asyncio.run(server.mcp.call_tool(tool, {**args, "wait_seconds": "abc"}))
+

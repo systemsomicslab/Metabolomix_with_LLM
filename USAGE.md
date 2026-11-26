@@ -8,6 +8,9 @@ MS-DIAL 出力(`.arf` / `.arf2` / `.dcl` / `.EIC.aef`)と mzTab-M を解析し�
 入口は 2 つで、どちらも MS-DIAL の解析フォルダに合流する。フォルダに MS-DIAL の出力(`.arf` 等)があれば
 `load_dataset`。生データだけなら `pipeline_run` が MS-DIAL Console を回す(極性ごとに数十分。run のフォルダを書く)。
 
+どのツールも、20 秒で終わらなければ仕事を続けたまま受付番号を返す(`load_dataset` は `{"status": "loading", "load_id"}` で
+結果は `dataset_load_status`、ほかは `{"status": "running", "job_id"}` で結果は `job_status`)。待つ秒数の引数は無い。
+
 ```
 list_data_files(directory) → load_dataset(directory=...)
    (戻り値の `caveat` は意味論の要約。未読なら 1 回だけ載る。`assay_kind` が未確定のうちは「未確定」の行つき)
@@ -30,9 +33,9 @@ pipeline_run → pipeline_status → load_dataset(pipeline_path=..., polarity=..
 | ツール | 機能 |
 |--------|------|
 | `list_data_files` | フォルダ(`directory`。必須)のファイルを拡張子別に一覧する。既定は解析できる拡張子(.arf/.arf2/.pai2/.dcl/.EIC.aef/.mddata/.mdproject と、MS-DIAL を回した形跡の `.mzTab`・`analysis-job.json`)だけ。`all_files=True` で生データも並べ、raw ごとの取得時刻・取得順・40 分を超える間隔の数と、`sample-manifest.tsv` があれば群と取得順の重なり(`complete` = 範囲が重ならず測定順と交絡 / `independent` / `partial` = それ以外 / `unknown`)と群ごとの取得順の範囲を返す。`.d` と Waters の `.raw` はフォルダが 1 検体(末尾に `/`。ほかの拡張子の同名フォルダは数えない)。`extension` で絞る。次は `load_dataset(directory=...)`、生データだけなら `pipeline_run`。 |
-| `load_dataset` | データセットを読み、新しいハンドル(`dh_…`)を開いて直近にする。入口は `directory`(解析フォルダか中の `.arf` / `.arf2`)・`mztab_path`・`job_path`・`pipeline_path` のどれか 1 つ。Console の実行後は `pipeline_path`(`pipeline_status` の `receipt.next` がそのままの呼び出し。2 極性の run で `polarity` を省くと `needs_input`(`field=polarity`))、既存のジョブは `job_path`(ジョブの宣言で正準 mzTab-M を 1 つに選び、曖昧なら止まる。生成物のパスは記録の `root` から復元する)。run の試料の対応表だけを別に載せる入口は無い。主な引数は `source`(`auto` / `folder` / `mztab`)・`measure`・`allow_incomplete`(読んだデータセットは探索専用で、警告の先頭に中断された実行の生成物である旨が入る)・`library`(`auto` / `none`)・`arf2_path`・`overview`(`dataset_overview` と同じ 4 段から `counts` を省いたもの)・`wait_seconds`(既定 20 秒。終わらなければ `{"status": "loading", "load_id"}` を返し、結果は `dataset_load_status`)。戻り値と注記の意味は [docs/output_format/dataset.md](docs/output_format/dataset.md)。次は `record_objective(assay_kind=...)` と `dataset_overview()`。 |
-| `dataset_load_status` | `load_dataset` の受付番号(`ld_…`)の読み込みを引く(`load_id`。省けばまだ結果を渡していない 1 本)。`wait_seconds`(既定 0。最長 30 秒)だけ待つ。読み込み中は `{"status": "loading", ...}`、終われば `load_dataset` の戻り値そのもの。知らない番号は `DATASET_LOAD_NOT_FOUND`。 |
-| `job_status` | 長い道具(`pathway_project` / `dataset_homolog_check`)の受付番号(`job_…`)を引く(`job_id`・`wait_seconds` 既定 0、最長 30 秒)。走っている間は `{"status": "running", ...}`、終わればその道具の戻り値。仕事の間、同じハンドルへのほかの呼び出し(`dataset_close` も)は最長 25 秒待って `HANDLE_BUSY` を返すので、このツールで終わりを待ってから呼び直す。知らない番号は `JOB_NOT_FOUND`。 |
+| `load_dataset` | データセットを読み、新しいハンドル(`dh_…`)を開いて直近にする。入口は `directory`(解析フォルダか中の `.arf` / `.arf2`)・`mztab_path`・`job_path`・`pipeline_path` のどれか 1 つ。Console の実行後は `pipeline_path`(`pipeline_status` の `receipt.next` がそのままの呼び出し。2 極性の run で `polarity` を省くと `needs_input`(`field=polarity`))、既存のジョブは `job_path`(ジョブの宣言で正準 mzTab-M を 1 つに選び、曖昧なら止まる。生成物のパスは記録の `root` から復元する)。run の試料の対応表だけを別に載せる入口は無い。主な引数は `source`(`auto` / `folder` / `mztab`)・`measure`・`allow_incomplete`(読んだデータセットは探索専用で、警告の先頭に中断された実行の生成物である旨が入る)・`library`(`auto` / `none`)・`arf2_path`・`overview`(`dataset_overview` と同じ 4 段から `counts` を省いたもの)。20 秒で終わらなければ `{"status": "loading", "load_id"}` を返し、結果は `dataset_load_status`。戻り値と注記の意味は [docs/output_format/dataset.md](docs/output_format/dataset.md)。次は `record_objective(assay_kind=...)` と `dataset_overview()`。 |
+| `dataset_load_status` | `load_dataset` の受付番号(`ld_…`)の読み込みを引く(`load_id`。省けばまだ結果を渡していない 1 本)。終わるのを最長 20 秒待つ。読み込み中は `{"status": "loading", ...}`、終われば `load_dataset` の戻り値そのもの。知らない番号は `DATASET_LOAD_NOT_FOUND`。 |
+| `job_status` | 20 秒で終わらなかったツールの受付番号(`job_…`)を引く(`job_id`。終わるのを最長 20 秒待つ)。走っている間は `{"status": "running", ...}`、終わればその道具の戻り値。仕事の間、同じハンドルへのほかの呼び出し(`dataset_close` も)は最長 15 秒待って `HANDLE_BUSY` を返すので、このツールで終わりを待ってから呼び直す。知らない番号は `JOB_NOT_FOUND`。 |
 
 ## 2. MS/MS(`.dcl`)
 
@@ -181,7 +184,7 @@ MCP Apps で会話内にビューアを出す経路は、Claude Desktop のロ�
 
 | ツール | 機能 |
 |--------|------|
-| `pathway_project` | 統計エンジンの行列(`matrix_id`。省略時は `dataset_compare` と同じ)から最小 mzTab-M を書き、MSLipidMapper でサブクラス(と任意の `acyl_chains`)をノードへ集計して 2 群(`group_a` / `group_b`)を `method` と BH で比べる。ノード表と「逆向きに動く隣接ペア」を TSV で返し、JSON-LD・mzTab・manifest は解析フォルダの `reports/pathway/<run_id>/`。ノードの値の和はクラスの総量ではない。`wait_seconds`(既定 20 秒)を超えれば `job_id` を返す(結果は `job_status`)。次は `pathway_plot`。 |
+| `pathway_project` | 統計エンジンの行列(`matrix_id`。省略時は `dataset_compare` と同じ)から最小 mzTab-M を書き、MSLipidMapper でサブクラス(と任意の `acyl_chains`)をノードへ集計して 2 群(`group_a` / `group_b`)を `method` と BH で比べる。ノード表と「逆向きに動く隣接ペア」を TSV で返し、JSON-LD・mzTab・manifest は解析フォルダの `reports/pathway/<run_id>/`。ノードの値の和はクラスの総量ではない。20 秒を超えれば `job_id` を返す(結果は `job_status`)。次は `pathway_plot`。 |
 | `pathway_plot` | `pathway_project` の run を PDF に描き、1 ページ目を PNG(長辺 1600px)にする。既定はファイルの場所と要約だけ、`inline_image=true` で画像も返す(1 枚約 2,400 画像トークン)。図中の p 値は MSLipidMapper のもの。 |
 
 ## 12. サーバの版と出力の意味の文書
@@ -211,10 +214,10 @@ MCP Apps で会話内にビューアを出す経路は、Claude Desktop のロ�
 | ツール | 機能 |
 |--------|------|
 | `dataset_list` | 使えるハンドルの一覧(TSV)。`state` は `loaded`(メモリにある)/ `evicted`(追い出した。使えば読み直す)/ `on_disk`(起動の前に開いたもの)。`current` は直近のハンドル、`assay_kind` はハンドルごとの種別。 |
-| `dataset_close` | ハンドルを閉じ、ディスクの記録も消す(二度と使わないときだけ。閉じなくてよい)。直近を閉じても別のハンドルへは落ちない。長い道具が走っている間は何も閉じずに `HANDLE_BUSY`(`job_status` で待ってから閉じ直す)。戻り値の `source` は開き直すときの手がかり。 |
+| `dataset_close` | ハンドルを閉じ、ディスクの記録も消す(二度と使わないときだけ。閉じなくてよい)。直近を閉じても別のハンドルへは落ちない。仕事が走っている間は何も閉じずに `HANDLE_BUSY`(`job_status` で待ってから閉じ直す)。戻り値の `source` は開き直すときの手がかり。 |
 | `dataset_analysis_run` | 論文の方法を写した spec で行列を作って検定する(数字と `rule_hash` を返し、再現したかの判定は返さない)。`spec.schema` が `analysis-spec.v2` なら統計エンジン(compare / composition / pca / plsda)、`analysis-spec.v1` なら行列の recipe・検定(`student` / `welch` / `mannwhitney` / `ols`)・`aggregate`・`correlate` を spec に書く。spec だけで再現する実行で、`dataset_exclude` の除外とハンドルの `dataset_alignment_qc` の結果は使わない。入力はデータセットか外部の表(TSV・MetaboLights の MAF・mwTab・xlsx)。戻り値の行は TSV(解析ごとに 50 行まで)。呼ぶたびに `reports/stats/` へ記録を 1 件書き、隣に解析ごとの全行の表と全量の JSON(表 `result`)を書く(戻り値の `record`。`read_report` で読む)。spec の形は [docs/output_format/reanalysis.md](docs/output_format/reanalysis.md) の「2. 統計の spec」。 |
 | `library_msms_qualify` | MS/MS の照合(`library_match_feature` と同じ)に spec の合否の規則(msms-rules.v1)を当て、`verdict`(`qualified` / `not_qualified` / `not_evaluable`)・検査ごとの結果・`rule_hash` を返す。目標は `inchikey` か `lipid_species`。「明らかに別物か」は判断しない。`spot_id` で判定すると、その特徴の同定の証拠の水準を置き換える(`identity_update`。`qualified` → `msms_matched`、今の同定を目標にした `not_qualified` → `msms_low_score`)。 |
-| `dataset_homolog_check` | 同族列の RT の単調性(同じ二重結合数で炭素数が増えると RT が遅れ、同じ炭素数で二重結合が増えると早まる)を検査する(homolog-check.v1)。特徴を `members` で並べるか、`auto` で脂質クラスの SME 名から集める(プラスマローゲンの列は `lipid_class="PE O-"`)。`verdict`(`pass` / `fail` / `not_evaluable`)・`n_pairs`・違反・重複・`rule_hash`。`wait_seconds` を超えれば `job_id`(結果は `job_status`)。 |
+| `dataset_homolog_check` | 同族列の RT の単調性(同じ二重結合数で炭素数が増えると RT が遅れ、同じ炭素数で二重結合が増えると早まる)を検査する(homolog-check.v1)。特徴を `members` で並べるか、`auto` で脂質クラスの SME 名から集める(プラスマローゲンの列は `lipid_class="PE O-"`)。`verdict`(`pass` / `fail` / `not_evaluable`)・`n_pairs`・違反・重複・`rule_hash`。20 秒を超えれば `job_id`(結果は `job_status`)。 |
 | `dataset_feature_relations` | 特徴 1 つについて、同時溶出の特徴(`coeluting`)と付加体・同位体・源内断片の関係を返す(キュレーションの関係と同じ規則。裏付けは試料間の強度の相関で、MS-DIAL のリンクは使わない)。`as_ion_of`(この特徴が相手のイオン)と `ions_of_this`(相手がこの特徴のイオン)の TSV に `strong` / `ambiguous` / `informational` の印。主な引数は `rt_window`・`mz_tol`・`min_r`(既定 0.7)・`adducts`。 |
 | `dataset_claim_evidence` | 1 主張の証拠の束(claim-evidence.v1): 規則で選んだ既定の特徴(`dataset_feature_search` の目標照合と同じ規則)・幅(較正の中心のまわり)や付加体を広げた走査・候補ごとの MS/MS の照合と合否・関係。特徴は決めない。同じ spec・同じ入力なら同じ JSON。`output_path` に束を書いて要約を返す(省けば束を返し、候補は 10 件まで載せる)。欄の意味は [docs/output_format/reanalysis.md](docs/output_format/reanalysis.md) の「7. 証拠の束」。 |
 | `dataset_mass_accuracy` | SME の質量誤差(ppm)の分布を m/z 帯(`band_edges`)ごとに返し、勧める許容幅(`recommended_mz_tol_ppm` / `recommended_tolerance`)と、照合に自動で当てている較正 `calibration`(読み込みの後に 1 度、極性・m/z の帯ごとに測った中心と幅)を返す。`subset="msms_matched"` で MS/MS が照合された同定に絞る。試料ごとの誤差と注入順の相関は `injection_trend`、理論 m/z の出所は `theoretical_mz_source`。呼ぶたびに記録を 1 件書き、同定ごとの誤差の表 `rows` を隣に書く。 |

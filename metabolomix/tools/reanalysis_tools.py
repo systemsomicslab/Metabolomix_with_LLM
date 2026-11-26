@@ -746,8 +746,7 @@ def _requalify_identity(holder, spot_id, outcome: dict, rules: dict, scored: lis
 # ---------- 同族列 ----------
 
 @mcp.tool(annotations=ToolAnnotations(readOnlyHint=True), structured_output=False)
-def dataset_homolog_check(spec: dict, dataset_handle: str | None = None,
-                          wait_seconds: float = 20.0) -> str:
+def dataset_homolog_check(spec: dict, dataset_handle: str | None = None) -> str:
     """同族列の RT の単調性を検査する（homolog-check.v1）。
 
     spec は `members`（`feature_id`・`carbons`・`double_bonds` を手で並べる）か `auto`（`lipid_class` の SME rank 1 の名前を
@@ -760,8 +759,6 @@ def dataset_homolog_check(spec: dict, dataset_handle: str | None = None,
     `docs_read(topic="reanalysis", section="同族列")`。
 
     dataset_handle: ハンドルのデータセット。省略時は対話のセッション。
-    wait_seconds: 待つ秒数（既定 20。0〜30 秒）。超えたら仕事を続けたまま `status: "running"` と `job_id` を返す
-        （結果は `job_status(job_id=...)`）。
     """
     from metabolomix.analysis import homolog
 

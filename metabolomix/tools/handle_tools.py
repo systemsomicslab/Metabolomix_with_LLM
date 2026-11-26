@@ -14,10 +14,10 @@ sha256 だけを出し、パスは出さない。
 データセットの数で、超えたら古く使ったものを追い出し、次に使うときに読み直す。閉じなくてよく、サーバを
 起動し直しても同じ ID で続けられる。`dataset_close` は記録ごと消す。
 
-読み込みは受付（`core.pending_loads`）のスレッドで回す。`wait_seconds` の中で終われば戻り値を
-そのまま返し、終わらなければ受付番号（`ld_…`）を返して `dataset_load_status` で引かせる
+読み込みは受付（`core.pending_loads`）のスレッドで回す。`handle_dispatch.CALL_WAIT_SECONDS`（20 秒）の中で終われば
+戻り値をそのまま返し、終わらなければ受付番号（`ld_…`）を返して `dataset_load_status` で引かせる
 （デスクトップアプリの中継が 36〜60 秒ほどで呼び出しを打ち切るため）。本体は `_load_now`。
-長い道具（`handle_dispatch.LONG_RUNNING`）の受付番号（`job_…`）は `job_status` で引く。
+ほかの道具が返す受付番号（`job_…`。どの道具も 20 秒で終わらなければ返す）は `job_status` で引く。
 """
 from __future__ import annotations
 
@@ -145,8 +145,7 @@ def load_dataset(directory: str | None = None, mztab_path: str | None = None,
                  polarity: str | None = None,
                  allow_incomplete: bool = False, source: str = "auto",
                  measure: str = "peak_height", arf2_path: str | None = None,
-                 library: str = "auto", overview: bool = False,
-                 wait_seconds: float = 20.0) -> str:
+                 library: str = "auto", overview: bool = False) -> str:
     """データセットを読み込み、新しいハンドル（`dh_…`）として開いて直近にする。
 
     入口（どれか 1 つ。全省略・2 つ以上は誤り）:
@@ -191,13 +190,11 @@ def load_dataset(directory: str | None = None, mztab_path: str | None = None,
     overview: True なら最後に最初の概観（`dataset_overview` と同じ）を計算して `overview` に載せる（既定 False。
         bool 以外は `DATASET_BAD_REQUEST`）。概観が失敗しても読み込みは成功し、`overview` に
         `status:"unavailable"` と理由が載る。
-    wait_seconds: 待つ秒数（既定 20。0〜30。範囲の外は丸めて `wait_seconds_note`。NaN は `DATASET_BAD_REQUEST`。
-        真偽値と数に読める文字列は MCP の引数検査が数に変え（true は 1 秒）、読めない値は封筒でない引数検査の
-        誤り）。終わらなければ読み込みを続け、`{"status": "loading", "load_id": "ld_…",
-        "next": "dataset_load_status(load_id=…)"}` を返す。0 は「終わっていなければすぐ受付番号」。
-        ハンドルの登録と直近の切り替えは読み込みが終わったときに 1 回だけ（受付の後に失敗すれば登録しない。
-        その間に別のハンドルが直近になっていたら、登録だけして直近にせずライブラリも移さず、`current: false` と
-        `note`）。引数の誤りと上限（`DATASET_HANDLE_LIMIT`。読み込み中の受付も 1 本と数える）は受け付ける前に返す。
+    20 秒（`handle_dispatch.CALL_WAIT_SECONDS`）で終わらなければ読み込みを続け、`{"status": "loading",
+    "load_id": "ld_…", "next": "dataset_load_status(load_id=…)"}` を返す（待つ秒数の引数は無い）。
+    ハンドルの登録と直近の切り替えは読み込みが終わったときに 1 回だけ（受付の後に失敗すれば登録しない。
+    その間に別のハンドルが直近になっていたら、登録だけして直近にせずライブラリも移さず、`current: false` と
+    `note`）。引数の誤りと上限（`DATASET_HANDLE_LIMIT`。読み込み中の受付も 1 本と数える）は受け付ける前に返す。
 
     成功すると新しいハンドルを直近にする（`dataset_handle` を省いた `dataset_*` / `library_*` が使う）。並行の
     エージェントは返った `dataset_handle` を渡す。前のハンドルは閉じずに残る（`dataset_list` / `dataset_close`）。
@@ -219,7 +216,6 @@ def load_dataset(directory: str | None = None, mztab_path: str | None = None,
     if bad is not None:
         return bad
     try:
-        wait, wait_note = pending_loads.clamp_wait(wait_seconds)
         # 上限なら受け付けない。読み込み中の受付も 1 本と数える（登録で必ず断られる読み込みを
         # 何本も回さない）。登録（adopt_handle）でもう一度確かめる。
         reservation = handles.registry.reserve()
@@ -240,20 +236,14 @@ def load_dataset(directory: str | None = None, mztab_path: str | None = None,
     except DomainError as exc:
         return mztab_error(exc.code, exc.message, exc.details or None)
     # 受付そのものを待つ（受付簿から捨てられても結果を失わない）。
-    payload = pending.wait(wait)
+    payload = pending.wait(handle_dispatch.CALL_WAIT_SECONDS)
     if payload is not None:
         pending_loads.registry.discard(pending.load_id)  # 受付番号を誰にも渡していないので覚えない
-        return pending_loads.with_wait_note(payload, wait_note)
+        return payload
     ticket.detach()  # ここから後に終わる読み込みは、受け付けた後の直近の動きを見る
     pending_loads.registry.announce(pending.load_id)
     return json_payload({"status": "loading", "load_id": pending.load_id,
-                         **({"wait_seconds_note": wait_note} if wait_note else {}),
-                         "next": f'dataset_load_status(load_id="{pending.load_id}", '
-                                 f'wait_seconds={MAX_WAIT_SECONDS:g})'})
-
-
-#: `wait_seconds` の上限（秒）。正準は `pending_loads.MAX_WAIT_SECONDS`。
-MAX_WAIT_SECONDS = pending_loads.MAX_WAIT_SECONDS
+                         "next": f'dataset_load_status(load_id="{pending.load_id}")'})
 
 
 def _input_name(path) -> str | None:
@@ -559,7 +549,7 @@ _NEXT_STEPS = (
 
 def _pick_pending(book, given: str | None, *, field: str, tool: str,
                   start_tools: list[str], state: str,
-                  foreign=None) -> tuple[str | None, str | None]:
+                  foreign=None, note: str = "") -> tuple[str | None, str | None]:
     """受付番号を決める。(番号, 封筒)。省いたら、まだ結果を渡していない受付から選ぶ。
 
     並ぶのは受付番号を呼び出し側へ渡した受付だけ（`PendingCalls.unclaimed`）。ちょうど 1 本ならそれ、
@@ -580,7 +570,7 @@ def _pick_pending(book, given: str | None, *, field: str, tool: str,
         return None, missing_state(
             state, start_tools,
             f"結果を渡していない受付がありません（{field} を渡すか、"
-            f"{' / '.join(start_tools)} を先に呼ぶ）。")
+            f"{' / '.join(start_tools)} を先に呼ぶ）。" + note)
     options = [{"value": e["id"],
                 "label": " ".join(str(part) for part in (
                     e["tool"], e["label"], e["state"], f"{e['elapsed_s']}s") if part)}
@@ -591,12 +581,12 @@ def _pick_pending(book, given: str | None, *, field: str, tool: str,
                              argument=field, retry_tools=[tool])
 
 
-def _poll(book, entry_id: str, wait_seconds, running, done_fields: dict | None = None) -> str:
-    """受付を引く（最長 `wait_seconds` 秒待つ）。終わっていれば戻り値（渡した印を付ける。JSON の dict なら
-    `done_fields` を先頭へ足す）、走っていれば `running`（dict か、待った後に dict を組む関数）に
-    `elapsed_s` を足したもの。"""
+def _poll(book, entry_id: str, running, done_fields: dict | None = None) -> str:
+    """受付を引く（終わるのを最長 `pending_loads.POLL_WAIT_SECONDS` 秒待つ。終わればすぐ返す）。終わっていれば
+    戻り値（渡した印を付ける。JSON の dict なら `done_fields` を先頭へ足す。道具が投げた例外は封筒にする）、
+    走っていれば `running`（dict か、待った後に dict を組む関数）に `elapsed_s` を足したもの。"""
     try:
-        wait, wait_note = pending_loads.clamp_wait(wait_seconds)
+        wait = pending_loads.POLL_WAIT_SECONDS
         if wait > 0:
             # 受付そのものを待つ（`PendingCalls.wait`）。終わればその戻り値をそのまま返す。
             book.wait(entry_id, wait)
@@ -605,21 +595,17 @@ def _poll(book, entry_id: str, wait_seconds, running, done_fields: dict | None =
         return mztab_error(exc.code, exc.message, exc.details or None)
     if state == "done":
         book.claim(entry_id)
-        payload = pending_loads.with_fields(payload, done_fields or {})
-        return pending_loads.with_wait_note(payload, wait_note)
-    return json_payload({**(running() if callable(running) else running), "elapsed_s": round(elapsed, 1),
-                         **({"wait_seconds_note": wait_note} if wait_note else {})})
+        return pending_loads.with_fields(handle_dispatch.settled(payload), done_fields or {})
+    return json_payload({**(running() if callable(running) else running), "elapsed_s": round(elapsed, 1)})
 
 
 @mcp.tool(annotations=ToolAnnotations(readOnlyHint=True), structured_output=False)
-def dataset_load_status(load_id: str | None = None, wait_seconds: float = 0.0) -> str:
+def dataset_load_status(load_id: str | None = None) -> str:
     """`load_dataset` が返した受付番号（`ld_…`）の読み込みを引く。引いても待っても状態は変わらない。
 
     load_id: 省くと、まだ結果を渡していない読み込みが 1 本ならそれ、2 本以上なら `needs_input`（受付の一覧つき）、
         無ければ `missing_state`（`load_dataset`）。
-    wait_seconds: 終わるのを待つ秒数（既定 0 はすぐ返す。0〜30。範囲の外は丸めて `wait_seconds_note`。NaN は
-        `DATASET_BAD_REQUEST`。真偽値と数に読める文字列は MCP の引数検査が数に変え、読めない値は封筒でない
-        引数検査の誤り）。
+    読み込みが終わるのを最長 20 秒待つ（終わればすぐ返す。待つ秒数の引数は無い）。
 
     読み込み中は `{"status": "loading", "load_id", "elapsed_s"}`（受け付けてからの秒）。終われば `load_dataset`
     の戻り値そのもの: 成功ならそのハンドルが直近になっている（受付の後に別のハンドルが直近になっていたら直近に
@@ -632,24 +618,21 @@ def dataset_load_status(load_id: str | None = None, wait_seconds: float = 0.0) -
         start_tools=["load_dataset"], state="load")
     if envelope is not None:
         return envelope
-    return _poll(pending_loads.registry, load_id, wait_seconds,
-                 {"status": "loading", "load_id": load_id})
+    return _poll(pending_loads.registry, load_id, {"status": "loading", "load_id": load_id})
 
 
 @mcp.tool(annotations=ToolAnnotations(readOnlyHint=True), structured_output=False)
-def job_status(job_id: str | None = None, wait_seconds: float = 0.0) -> str:
-    """長い道具（`pathway_project` / `dataset_homolog_check`）が返した受付番号（`job_…`）を引く。
+def job_status(job_id: str | None = None) -> str:
+    """道具が返した受付番号（`job_…`）を引く。終わるのを最長 20 秒待つ（終わればすぐ返す。待つ秒数の引数は無い）。
 
-    その道具は自分の `wait_seconds`（既定 20 秒）で終わらなければ、仕事を続けたまま
-    `{"status": "running", "job_id": "job_…", "tool", "dataset_handle", "next"}` を返す。仕事はそのハンドルの
-    ロックの下で続き、同じハンドルへのほかの呼び出しは最長 25 秒待って何もせず `HANDLE_BUSY`（`details.job_id`
+    どの道具も 20 秒（`handle_dispatch.CALL_WAIT_SECONDS`）で終わらなければ、仕事を続けたまま
+    `{"status": "running", "job_id": "job_…", "tool", "dataset_handle", "next"}` を返す（r2 の 10）。仕事はそのハンドルの
+    ロックの下で続き、同じハンドルへのほかの呼び出しは最長 15 秒待って何もせず `HANDLE_BUSY`（`details.job_id`
     がこの仕事）を返すので、ここで終わりを待ってから呼び直す。
 
     job_id: 省くと、まだ結果を渡していない受付が 1 本で、直近のハンドル（かハンドルなし）の仕事ならそれ。
         直近でないハンドルの仕事 1 本や 2 本以上は `needs_input`（label にハンドル）、無ければ `missing_state`。
         受け取った番号を渡すのが確実。
-    wait_seconds: 終わるのを待つ秒数（既定 0。0〜30。範囲の外は丸めて `wait_seconds_note`）。
-
     走っている間は `{"status": "running", "job_id", "tool", "dataset_handle", "elapsed_s"}`（別の長い仕事の
     ロック待ちなら `queued_behind`）。終われば道具の戻り値（成功か誤りの封筒。JSON のオブジェクトなら先頭に
     `job_id` と `dataset_handle` を足す）。終わった受付は 1 時間覚え、何度引いても同じ戻り値を返す。知らない
@@ -666,7 +649,8 @@ def job_status(job_id: str | None = None, wait_seconds: float = 0.0) -> str:
 
     job_id, envelope = _pick_pending(
         pending_loads.jobs, job_id, field="job_id", tool="job_status",
-        start_tools=["pathway_project", "dataset_homolog_check"], state="job", foreign=foreign)
+        start_tools=sorted(handle_dispatch.LONG_RUNNING), state="job", foreign=foreign,
+        note="受付番号は、20 秒で終わらなかった呼び出しならどの道具も返す（よく長くかかるのが上の道具）。")
     if envelope is not None:
         return envelope
     tool = pending_loads.jobs.tool_of(job_id)
@@ -677,7 +661,7 @@ def job_status(job_id: str | None = None, wait_seconds: float = 0.0) -> str:
                 **({"dataset_handle": handle_id} if handle_id else {}),
                 **handle_dispatch.queued_behind(handle_id, job_id)}
 
-    return _poll(pending_loads.jobs, job_id, wait_seconds, running,
+    return _poll(pending_loads.jobs, job_id, running,
                  done_fields={"job_id": job_id, "dataset_handle": handle_id})
 
 
@@ -759,7 +743,7 @@ def dataset_close(dataset_handle: str) -> str:
     次に使うときに記録から読み直す（r2 の 8）。閉じるのは、そのハンドルを二度と使わないときだけ（閉じた ID は
     サーバを起動し直しても開き直せない）。ディスクにだけある（起動の前に開いた）ハンドルも閉じられる。
     直近のハンドル（`dataset_list` の `current`）を閉じても、開いている別のハンドルを直近にはしない。
-    そのハンドルで長い道具（`pathway_project` / `dataset_homolog_check`）が走っていれば、最長 25 秒待って
+    そのハンドルで仕事（20 秒で終わらずに受付番号を返した呼び出しなど）が走っていれば、最長 15 秒待って
     何も閉じずに `HANDLE_BUSY`（`details.job_id` / `tool`）を返す（仕事は止めず、後で黙って閉じることもない）。
     `job_status(job_id)` で終わりを待ってから閉じ直す。
 

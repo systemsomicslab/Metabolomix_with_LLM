@@ -14,10 +14,14 @@ import json
 __all__ = ["RETIRED", "install", "annotate"]
 
 #: ツール名 → 廃止した引数 → 要らなくなった理由（notes にそのまま書く）
+_WAIT = ("どの道具も 20 秒で終わらなければ仕事を続けたまま受付番号を返し、受付を引く道具は終わるのを最長 20 秒待つ。"
+         "待つ秒数は道具が決める（r2 の 10）")
 RETIRED: dict[str, dict[str, str]] = {
     "dataset_feature_search": {
         "ppm_offset": "質量の窓の中心と幅は、読み込んだデータの質量のずれの較正（極性・m/z の帯ごと）で決まる（r2 の 4）",
     },
+    **{tool: {"wait_seconds": _WAIT} for tool in ("load_dataset", "dataset_load_status", "job_status",
+                                                   "pathway_project", "dataset_homolog_check")},
 }
 
 

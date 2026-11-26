@@ -243,7 +243,8 @@ worker identity の生存を確かめ、結果は `status` を変えずに `obse
 
 前提: なし(データセットも run も要らない)。状態変更: なし(セッションに書かない)。raw フォルダに `sample-manifest.tsv`
 (`output_name`)を 1 つ書く。raw ごとに取得時刻の見出しを開く(数百のファイルやネットワークの共有では数十秒)ので、
-`handle_dispatch.ALWAYS_THREADED` でワーカースレッドに回す(その間もイベントループは `job_status` などに答える)。
+ほかの道具と同じく `handle_dispatch` の包みが受付のスレッドで回す(その間もイベントループは `job_status` などに答え、20 秒を
+超えれば受付番号を返す。r2 の 10)。
 
 1. metabolomix/tools/sample_sheet_tools.py  pipeline_sample_sheet()
 2. └─ metabolomix/pipeline/inputs.py  list_primary_names()

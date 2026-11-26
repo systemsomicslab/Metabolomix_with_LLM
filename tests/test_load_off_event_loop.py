@@ -75,7 +75,7 @@ def test_dataset_load_does_not_block_loop(monkeypatch, pos_mztab):
 
 
 def test_load_dataset_runs_in_a_worker_thread():
-    """`load_dataset` は常にワーカースレッドで走る（`handle_dispatch.ALWAYS_THREADED`）。"""
+    """`load_dataset` は常にワーカースレッドで走る（`handle_dispatch.OWN_WAIT`）。"""
     assert server.mcp._tool_manager._tools["load_dataset"].is_async
 
 
