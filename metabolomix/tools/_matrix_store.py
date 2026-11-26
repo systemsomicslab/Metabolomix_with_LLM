@@ -2,11 +2,12 @@
 `pathway_project` が共有する、ツールではない部品。`tools/_holder.py` と同じ位置づけ）。
 
 行列は `ds.stat_matrices` へ登録し、前処理の記録を `reports/stats/` に 1 件追記する
-（書けないときも登録は成功し、`record.written=false` で理由を返す）。
+（書けないときも登録は成功し、`record.written=false` で理由を返す）。記録の隣には全特徴の表 `features`
+（行列に残したか・落とした段・検出と埋め値の個体の数・同定の水準。`record_tables.preprocess_features`）を書く。
 """
 from __future__ import annotations
 
-from metabolomix.analysis import stats_records, stats_results
+from metabolomix.analysis import record_tables, stats_records, stats_results
 from metabolomix.core import mcp_core
 from metabolomix.core.atomic_io import DomainError
 from metabolomix.core.serialization import json_safe, round_floats, truncate_lists
@@ -66,14 +67,16 @@ def _warning_summary(warnings: list[dict]) -> list[dict]:
     return truncate_lists(json_safe(warnings), _STEP_LIST_LIMIT, keys=("samples", "sample_ids"))
 
 
-def _write_record(holder, ds, prepared, config, inputs, summary) -> dict:
-    """記録を書く。書き先が決まらない・書けないときは `{"written": False, "reason": ...}`。"""
+def _write_record(holder, ds, study, prepared, config, inputs, summary) -> dict:
+    """記録と特徴の表を書く。書き先が決まらない・書けないときは `{"written": False, "reason": ...}`。"""
     try:
         reports_dir = mcp_core._resolve_report_dir(holder)
         parents = []
         record_id = (getattr(ds, "quant_state", None) or {}).get("record_id")
         if record_id:
             parents.append(record_id)
+        table = record_tables.preprocess_features(ds, ds.feature_ids or study.feature_ids, prepared,
+                                                  inputs.get("exclude_features") or ())
         written = stats_records.write_stats_record(
             reports_dir, "preprocess",
             inputs={"dataset_hash": prepared.dataset_hash, "matrix_id": prepared.matrix_id},
@@ -81,12 +84,12 @@ def _write_record(holder, ds, prepared, config, inputs, summary) -> dict:
             settings={"config": config, "group_overrides": inputs["group_overrides"],
                       "exclusions": {"samples": inputs["exclude_samples"],
                                      "features": inputs["exclude_features"]}},
-            summary=summary)
+            summary=summary, tables=[table])
     except DomainError as exc:
         return {"written": False, "reason": f"{exc.code}: {exc.message}"}
     except OSError as exc:
         return {"written": False, "reason": f"OSError: {exc}"}
-    return {"written": True, "record_id": written["record_id"], "path": written["path"]}
+    return stats_records.written_info(written)
 
 
 def preprocess_summary(study, prepared) -> dict:
@@ -131,7 +134,7 @@ def store_matrix(holder, ds, study, prepared, config, inputs, *,
     except ValueError as exc:
         raise DomainError("STUDY_DATA_INVALID", str(exc)) from exc
     summary = preprocess_summary(study, prepared)
-    record = _write_record(holder, ds, prepared, config, inputs, summary)
+    record = _write_record(holder, ds, study, prepared, config, inputs, summary)
     if record.get("written"):
         entry["record_id"] = record["record_id"]
     return entry, summary, record

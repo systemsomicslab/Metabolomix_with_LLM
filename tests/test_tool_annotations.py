@@ -70,10 +70,11 @@ EXPECTED_ANNOTATIONS = {
     "dataset_list": READ_ONLY,
     "dataset_close": LOCAL_DELETE,
     # 再解析の spec のツール。output_path を渡したときだけ JSON を書く（同じ spec なら同じ内容）。
-    # dataset_analysis_run は呼ぶたびに reports/stats/ へ記録を 1 件足す（dataset_compare と同じ）→ 非冪等。
+    # 統計を出すもの（analysis_run・novel_candidates・mass_accuracy）は呼ぶたびに reports/stats/ へ記録と全行の表を
+    # 1 件足す（dataset_compare と同じ）→ 非冪等。
     "dataset_analysis_run": LOCAL_WRITE_APPEND,
     "dataset_claim_evidence": LOCAL_WRITE,
-    "dataset_novel_candidates": LOCAL_WRITE,
+    "dataset_novel_candidates": LOCAL_WRITE_APPEND,
     "dataset_alignment_qc": LOCAL_WRITE,
     # output_path を渡したときだけ TSV を書く（既存のファイルを置き換える。同じ引数なら同じ内容）。
     "dataset_sample_peaks": LOCAL_WRITE,
@@ -86,7 +87,7 @@ EXPECTED_ANNOTATIONS = {
     "library_msms_qualify": LOCAL_WRITE,
     "dataset_homolog_check": READ_ONLY,
     "dataset_feature_relations": READ_ONLY,
-    "dataset_mass_accuracy": READ_ONLY,
+    "dataset_mass_accuracy": LOCAL_WRITE_APPEND,
     "docs_read": READ_ONLY,
     "dcl_diagnostic_ions": READ_ONLY,
     # --- Console のメソッドファイル（計画・実行・状態は pipeline 系） ---

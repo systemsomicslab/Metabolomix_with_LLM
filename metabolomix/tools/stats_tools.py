@@ -4,19 +4,19 @@
 `ds.stat_matrices[matrix_id]` に設定・群の上書き・除外・データの指紋と一緒に置く。同じ入力と設定は同じ `matrix_id`。後続の比較・PCA はこの ID を名指しできる。
 
 戻り値は要約だけ（工程ごとの名前・状態・件数）。全量は `ds.stat_matrices` に保持する。
-1 回の呼び出しは `reports/stats/` に記録を 1 件追記する（書けないときも前処理は成功し、
-`record.written=false` で理由を返す）。
+1 回の呼び出しは `reports/stats/` に記録を 1 件追記し、その隣に全行の表を書く（前処理は `features`、比較は
+`rows` / `ftests`、PCA は `scores` / `loadings`。`read_report(analysis_id=<record_id>, table=...)` で読み戻す）。
+書けないときも計算は成功し、`record.written=false` で理由を返す。
 """
 from __future__ import annotations
 
 import itertools
 import math
 import re
-from pathlib import Path
 
 from mcp.types import ToolAnnotations
 
-from metabolomix.analysis import compare_table, stats_records, stats_results
+from metabolomix.analysis import compare_table, record_tables, stats_records, stats_results
 from metabolomix.analysis.stats import preprocess as stats_preprocess
 from metabolomix.analysis.stats import pca as stats_pca
 from metabolomix.analysis.stats import spec_v2
@@ -249,19 +249,6 @@ def _with_matrix(exc: DomainError, matrix_id, matrix_source) -> DomainError:
         details["matrix_note"] = ("matrix_id を省いたので、このハンドルで dataset_preprocess が最後に作った行列を"
                                   "使った（群・除外・設定はその前処理のもの）。別の行列は matrix_id で名指しする。")
     return DomainError(exc.code, exc.message, details)
-
-
-def _output_path(output_path):
-    """`output_path` の検証（比較を回す前に済ませる）。無ければ None。"""
-    if output_path is None:
-        return None
-    if not isinstance(output_path, str) or not output_path.strip():
-        raise _bad_request("output_path は書き出し先のファイルのパスです。", output_path=output_path)
-    path = Path(output_path)
-    if path.is_dir():
-        raise _bad_request("output_path がフォルダです。ファイルのパスを渡してください。",
-                           output_path=output_path)
-    return path
 
 
 def _design_and_comparisons(reference_group, test_group, groups, comparisons, factors):
@@ -669,11 +656,13 @@ def _matrix_not_found(matrix_id) -> str:
         "dataset_preprocess を実行し直して、その matrix_id を渡してください。")
 
 
-def _write_compare_record(holder, entry, record, spec, summary, matrix_source: str) -> dict:
-    """比較の記録を書く（親は行列の前処理の記録）。書けないときは `{"written": False, "reason"}`。"""
+def _write_compare_record(holder, ds, entry, record, spec, summary, matrix_source: str) -> dict:
+    """比較の記録と全行の表（`rows` / `ftests`）を書く（親は行列の前処理の記録）。書けないときは
+    `{"written": False, "reason"}`。"""
     try:
         reports_dir = mcp_core._resolve_report_dir(holder)
         parents = [entry["record_id"]] if entry.get("record_id") else []
+        tables = compare_table.record_tables(ds, record["engine"], steps=entry["prepared"].steps)
         written = stats_records.write_stats_record(
             reports_dir, "compare",
             inputs={"dataset_hash": entry["dataset_hash"], "matrix_id": record["matrix_id"],
@@ -681,12 +670,12 @@ def _write_compare_record(holder, entry, record, spec, summary, matrix_source: s
             parent_ids=parents,
             settings={"spec": spec, "log2fc_threshold": record["log2fc_threshold"],
                       "matrix_source": matrix_source},
-            summary=summary)
+            summary=summary, tables=tables)
     except DomainError as exc:
         return {"written": False, "reason": f"{exc.code}: {exc.message}"}
     except OSError as exc:
         return {"written": False, "reason": f"OSError: {exc}"}
-    return {"written": True, "record_id": written["record_id"], "path": written["path"]}
+    return stats_records.written_info(written)
 
 
 @mcp.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False,
@@ -713,7 +702,6 @@ def dataset_compare(
     group_levels: list[str] | None = None,
     group_factors: list[list[str]] | None = None,
     top_n: int = 10,
-    output_path: str | None = None,
     dataset_handle: str | None = None,
 ) -> str:
     """2 群・多群・2 因子の比較を統計エンジン（analysis-spec v2）で行い、要約を返す。
@@ -728,8 +716,11 @@ def dataset_compare(
     どちらかの群で実検出（gap-fill を除く）の割合が半分に届かない特徴は量で比べない: log2fc・q を出さず（status=not_quantified、
     verdict_reason=quantity_not_judgeable）、効果は検出の比較（detected_* / n_units_* と Fisher の presence_q。上位は presence_top）。
     対比ごとの verdict_reasons が判定の理由ごとの件数。
-    `reports/stats/` に記録を 1 件追記する（書けないときは record.written=false。比較は成功）。戻り値の先頭は `confounding`（群と
-    バッチの交絡。対比ごとの `by_contrast`）。戻り値と needs_input の選択肢は `docs_read(topic="dataset")` の 11.2。
+    `reports/stats/` に記録を 1 件追記し、その隣に全特徴 × 全対比の全列の表 `rows`（統計量・df・CI・SE・群ごとの n・検出と
+    埋め値の個体の数・補正の母集団に入ったか・同定の列。前提の行に正規化と補正の母集団）と、F 検定があれば `ftests` を書く
+    （`read_report(analysis_id=record.record_id, table="rows")` で読み戻す。書けないときは record.written=false。比較は成功）。
+    戻り値の先頭は `confounding`（群とバッチの交絡。対比ごとの `by_contrast`）。戻り値と needs_input の選択肢は
+    `docs_read(topic="dataset")` の 11.2。
 
     covariates: 試料の表の列名。値がすべて数値なら numeric、さもなくば categorical。
     block: "subject_id" だけ（個体の固定効果。同じ個体が複数の群・cell に出る対応のある計画で個体差を除く）。既定のまとめた行列
@@ -757,8 +748,6 @@ def dataset_compare(
     top_n: 対比ごとに changed の上位（q の小さい順）を top に載せる件数（既定 10。F 検定があれば効果ごとの上位を f_top に）。50 を
         超える値は断らず 50 に下げて notes に書き、50 行で切った対比・効果があれば top_truncated: true と top_n_more / f_top_n_more。
         整数でない・負の値は DATASET_BAD_REQUEST。
-    output_path: 全特徴 × 全対比の全列（統計量・df・CI・SE・群ごとの n と検出数・同定の列）を TSV で書く先。F 検定があれば
-        `<stem>.ftests<拡張子>` にも書く。dataset_export_differential の契約の列とは別物。書けなくても比較は成功し output.written=false。
     dataset_handle: `load_dataset` が返したハンドル。省略時は対話のセッションのデータセット。
     """
     holder = resolve_holder(dataset_handle)
@@ -776,12 +765,12 @@ def dataset_compare(
         top_capped = top_n > _TOP_N_MAX
         if top_capped:
             # 長いだけの指定は断らない: 上限に下げて比べ、全行の取り出し方を書く
-            notes.append(f"top_n={top_n} は上限の {_TOP_N_MAX} に下げた（戻り値を肥大させない）。全行は result_id・"
-                         "output_path（全列の TSV）・dataset_export_differential で取り出せる。")
+            notes.append(f"top_n={top_n} は上限の {_TOP_N_MAX} に下げた（戻り値を肥大させない）。全行は記録の表"
+                         "（read_report(analysis_id=record.record_id, table=\"rows\")）・result_id・"
+                         "dataset_export_differential で取り出せる。")
             top_n = _TOP_N_MAX
         if p_adjust not in P_ADJUST_METHODS:
             raise _bad_request(f"p_adjust は {list(P_ADJUST_METHODS)} のどれかです。", p_adjust=p_adjust)
-        out_path = _output_path(output_path)
         if (isinstance(log2fc_threshold, bool) or not isinstance(log2fc_threshold, (int, float))
                 or not math.isfinite(log2fc_threshold) or log2fc_threshold < 0):
             raise _bad_request("log2fc_threshold は 0 以上の有限の数です。",
@@ -868,13 +857,7 @@ def dataset_compare(
     }
     summary = truncate_lists(json_safe(round_floats(summary)), _STEP_LIST_LIMIT,
                              keys=_WARNING_LIST_KEYS)
-    output = None
-    if out_path is not None:
-        try:
-            output = {"written": True, **compare_table.write_compare_tables(out_path, ds, record)}
-        except OSError as exc:
-            output = {"written": False, "path": str(out_path), "reason": f"OSError: {exc}"}
-    written = _write_compare_record(holder, entry, record, spec, summary, matrix_source)
+    written = _write_compare_record(holder, ds, entry, record, spec, summary, matrix_source)
     if preprocess_record is not None:
         written = {**written, "preprocess_record": preprocess_record}
     cids = [c["id"] for c in spec["comparisons"]]
@@ -895,10 +878,10 @@ def dataset_compare(
         **({"presence_top": presence_top} if presence_top else {}),
         **({"f_top": f_top} if f_top else {}),
         **cut,
-        **({"output": output} if output is not None else {}),
         **({"notes": notes} if notes else {}),
         "record": written,
-        "next": ("全行は result_id で保持した（直近の結果として書き出し・図の既定になる）。対比が複数の結果は"
+        "next": ("全行は記録の表（read_report(analysis_id=record.record_id, table=\"rows\")）にあり、result_id でも保持した"
+                 "（直近の結果として書き出し・図の既定になる）。対比が複数の結果は"
                  "dataset_export_differential・dataset_export_evidence_bundle・dataset_plot(kind=volcano)・"
                  "dataset_feature_search には contrast_id を渡して対比を選ぶ（交互作用の対比は 2 群の形にならない）"),
     }))
@@ -906,8 +889,8 @@ def dataset_compare(
 
 # --- dataset_pca -------------------------------------------------------------------------
 
-def _write_pca_record(holder, entry, record, settings, summary) -> dict:
-    """PCA の記録を書く（親は行列の前処理の記録）。書けないときは `{"written": False, "reason"}`。"""
+def _write_pca_record(holder, ds, entry, record, result, labels, settings, summary) -> dict:
+    """PCA の記録とスコア・ローディングの表を書く（親は行列の前処理の記録）。書けないときは `{"written": False, "reason"}`。"""
     try:
         reports_dir = mcp_core._resolve_report_dir(holder)
         parents = [entry["record_id"]] if entry.get("record_id") else []
@@ -915,12 +898,13 @@ def _write_pca_record(holder, entry, record, settings, summary) -> dict:
             reports_dir, "pca",
             inputs={"dataset_hash": entry["dataset_hash"], "matrix_id": record["matrix_id"],
                     "result_id": record["result_id"]},
-            parent_ids=parents, settings=settings, summary=summary)
+            parent_ids=parents, settings=settings, summary=summary,
+            tables=record_tables.pca_tables(ds, result, labels))
     except DomainError as exc:
         return {"written": False, "reason": f"{exc.code}: {exc.message}"}
     except OSError as exc:
         return {"written": False, "reason": f"OSError: {exc}"}
-    return {"written": True, "record_id": written["record_id"], "path": written["path"]}
+    return stats_records.written_info(written)
 
 
 @mcp.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False,
@@ -939,7 +923,8 @@ def dataset_pca(
 
     軸は生体の個体だけで決め、QC は同じ軸へ投影する。欠測は PCA のためだけに補う（行列は変えない）。値は log2 のまま。スコア・
     ローディングの全量は戻り値に載せず result_id でセッションに保持し、直近の PCA（図の既定）にもなる。`reports/stats/` に記録を
-    1 件追記する（書けないときは record.written=false。PCA は成功）。
+    1 件追記し、その隣にスコア `scores` とローディング `loadings` の全量の表を書く（`read_report(analysis_id=record.record_id,
+    table=...)` で読み戻す。書けないときは record.written=false。PCA は成功）。
 
     matrix_id: dataset_preprocess が返した行列 ID。省略時は、このハンドルで dataset_preprocess が最後に作った行列、無ければ既定の
         前処理で行列を作って登録する（drift=auto が補正を当てなかったら警告 drift_not_applied_by_default。補正するなら
@@ -1002,7 +987,7 @@ def dataset_pca(
         "groups": dict(sorted(groups.items())),
     })), _STEP_LIST_LIMIT)
     written = _write_pca_record(
-        holder, entry, record,
+        holder, ds, entry, record, result, labels,
         {"scaling": scaling, "n_components": n_components, "impute": impute,
          "group_labels": label_overrides, "matrix_source": matrix_source}, summary)
     if preprocess_record is not None:
@@ -1014,7 +999,8 @@ def dataset_pca(
         **summary,
         **({"warnings": held} if held else {}),
         "record": written,
-        "loadings_note": ("スコアとローディングの全量（特徴数 × 主成分数）は本要約に非同梱。result_id で"
-                          "セッションに保持しており、図は dataset_plot(kind=\"pca\" / \"loadings\") で出す。"
+        "loadings_note": ("スコアとローディングの全量（特徴数 × 主成分数）は本要約に非同梱。記録の表 scores / loadings"
+                          "（read_report）にあり、result_id でもセッションに保持している。図は dataset_plot(kind=\"pca\" / "
+                          "\"loadings\") で出す。"
                           "QC は軸の計算に使わず投影だけ（n_qc_projected）。"),
     }))

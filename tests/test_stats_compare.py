@@ -597,8 +597,9 @@ def test_result_states_definitions():
     assert BH_POPULATIONS == ("matrix", "annotated", "reported")
     keys = {"feature_id", "contrast_id", "reference", "test", "status", "reason", "effect_kind",
             "n_reference", "n_test", "n_units_reference", "n_units_test",
-            "detected_reference", "detected_test", "quantity_judgeable", "log2fc", "se",
-            "ci_low", "ci_high", "ci_unavailable_reason", "statistic", "df", "p", "q",
+            "detected_reference", "detected_test", "gap_filled_reference", "gap_filled_test",
+            "quantity_judgeable", "log2fc", "se",
+            "ci_low", "ci_high", "ci_unavailable_reason", "statistic", "df", "p", "in_bh_population", "q",
             "presence_p", "presence_q", "presence_verdict", "verdict", "verdict_reason", "mean_reference",
             "mean_test", "constant_in_group", "confounded"}
     assert all(set(r) == keys for r in res["rows"])

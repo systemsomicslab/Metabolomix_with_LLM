@@ -261,10 +261,11 @@ subject_source, groups: {群: 個体数}, quant, steps, warnings, record, next}`
   - 交絡の判定・比較の共変量 `batch`・反復のまとめは統合したデータセットの試料の表（陽イオンの測定）を使う。`matrix_id` には
     極性の塊（特徴の分け方と極性ごとの測定）が入る（統合でないデータセットの `matrix_id` は変わらない）。
 - `quant` は定量で作ったデータセット（内部標準で換算済み）のときだけ `{normalized, method, unit}`、それ以外は null。
-- `record` は `reports/stats/` への記録 1 件（`{written: true, record_id, path}`）。書けなければ `{written: false, reason}` で、
-  前処理は成功している。記録は追記専用（`lipidmix.stats-record.v1`: `step` は `preprocess` / `compare` / `pca` / `overview` /
-  `analysis_run`〔`dataset_analysis_run`。`reanalysis.md` §2〕、`inputs`・`parent_ids`・`settings`・`summary`）で、比較・PCA の記録は
-  前処理の記録を `parent_ids` に持つ。`server` は計算したサーバの版（起動の時に 1 度だけ測った `label`〔`0.1.0+<短縮 SHA>`、
+- `record` は `reports/stats/` への記録 1 件（`{written: true, record_id, path, tables}`。`tables` は記録の隣に書いた全行の表の
+  名前と行数で、前処理は全特徴の表 `features`）。書けなければ `{written: false, reason}` で、前処理は成功している。記録は追記専用
+  （`lipidmix.stats-record.v1`: `step` は `preprocess` / `compare` / `pca` / `overview` / `analysis_run`〔`dataset_analysis_run`。
+  `reanalysis.md` §2〕/ `mass_accuracy` / `novel_candidates`、`inputs`・`parent_ids`・`settings`・`summary`・`tables`）で、比較・PCA の
+  記録は前処理の記録を `parent_ids` に持つ。表の列と読み戻し方は「統計の記録と全行の表」の節。`server` は計算したサーバの版（起動の時に 1 度だけ測った `label`〔`0.1.0+<短縮 SHA>`、
   未コミットの変更があれば `.dirty`〕・`commit`・`dirty`・`checkout`〔作業ツリーのフォルダ名〕）で、`dataset_status` の
   `server_version` と同じ値。
 - **古くなる**: `dataset_exclude`・試料の表の更新（`dataset_set_sample_metadata`。`group` だけの変更も）・データの入れ替えで、
@@ -440,18 +441,9 @@ output?, record, next, notes?}`。
   `m/z@RT（候補 X、MS1 のみ）` / `m/z@RT（候補 X、MS/MS の一致が弱い）`（RT は分。確かな同定と読ませない）、名前が無ければ空文字。
   `id_evidence` は同定の証拠の水準（`msms_matched` / `msms_low_score` / `ms1_only` / `unannotated`。`identity.md` §12.7）。
   `f_top` は omnibus・要因の効果ごとに `f_q ≤ q_threshold` の上位の TSV（`effect feature_id name id_evidence f df1 df2 f_q`。`effect` は
-  `omnibus` か効果の名前）で、F が無い・該当が無ければ欄ごと無い。**全行は `output_path` か `result_id` からの書き出しで取る**。
-- `output`（`output_path` を渡したときだけ）: `{written, path, n_rows, ftests_path, n_ftest_rows}`。`output_path` に**全特徴 ×
-  全対比の全列**の TSV を書く（列は `contrast_id feature_id` ＋同定の列 `name ontology inchikey id_evidence annotation_source
-  msms_assigned msi_level`〔`name` は MS-DIAL の確からしさの印を外した名前。いつも `id_evidence` と組で読む〕＋比較の行の全欄
-  `reference test status reason effect_kind n_reference n_test n_units_reference n_units_test detected_reference detected_test
-  quantity_judgeable constant_in_group confounded mean_reference mean_test log2fc se ci_low ci_high ci_unavailable_reason statistic
-  df p q presence_p presence_q presence_verdict verdict verdict_reason`。数は有効 10 桁、真偽は `true` / `false`、無い値は空欄、一覧は `,` で結ぶ。
-  メタ行は無い）。omnibus・要因の F があれば `<stem>.ftests<拡張子>` にも書く（`kind effect feature_id name id_evidence f df1 df2
-  f_p f_q`。`kind` は `omnibus` / `factorial`）。`df2`（F の分母の自由度＝`df_prior + df_residual`）が `inf` なのは `df_prior` が ∞
-  のとき（F の参照分布は χ²(df1)/df1 の極限。`f_top` も同じ）。空欄は F を計算していない行。`msi_level` は解析フォルダの
-  データセットだけ（mzTab-M では空欄）。**差次的エクスポート（`dataset_export_differential`。§11.4 の契約の列）とは別物**。
-  書けなくても比較は成功し、`written=false` と `reason`。`output_path` がフォルダ・空文字なら比較の前に `DATASET_BAD_REQUEST`。
+  `omnibus` か効果の名前）で、F が無い・該当が無ければ欄ごと無い。**全行は記録の表**（`record.tables` の `rows` と、F があれば
+  `ftests`。`read_report(analysis_id=record.record_id, table="rows")` で読み戻す。列は「統計の記録と全行の表」の節）か、
+  `result_id` からの書き出しで取る。
 - `bh_population.q_interpretation`: `discovery_fdr`（`p_adjust=bh` で `matrix` / `annotated`）・`fwer`（`bonferroni` / `holm`）・
   `unadjusted`（`none`）・`reproduction_only`（`reported`）。`p_adjust_method` は補正の方法（記録にも残る）。
 - `effect_size`（`log2_mean_difference` 既定 / `arithmetic_mean_ratio`）の定義は `effect_size_definition`（`name` と、全量の記録の
@@ -463,7 +455,7 @@ output?, record, next, notes?}`。
   検定する個体の log2 では探さない（正規化の係数が埋め値を散らし、特徴の少ない PQN は埋め値でない値を一定に見せる）。判定は変えず、
   件数を警告 `constant_in_group`（`{n_rows, n_features, by_contrast, examples}`）に出す。片群が一定だと、群の差は埋め方で決まりうる。
 - エラーと問い:
-  - `DATASET_BAD_REQUEST`: 群の指定が合わない・`top_n`（整数でない・負）/ `log2fc_threshold` / `p_adjust` / `output_path` が不正・
+  - `DATASET_BAD_REQUEST`: 群の指定が合わない・`top_n`（整数でない・負）/ `log2fc_threshold` / `p_adjust` が不正・
     `bh_population=reported` なのに `reported_feature_ids` が無い。`reported` 以外で渡した `reported_feature_ids` は誤りにせず、
     使わずに `notes` に書く。
   - `matrix_id` が古い・無い: `missing_state`（`stat_matrix`）。
@@ -786,11 +778,11 @@ false）。どちらも N.D. パネルとして残し、エラーにしない。
 | `assay_kind` | そのハンドルの種別（`lipid` / `metabolite` / `unknown`）。クラスの段と組成のラベルの規則を決める |
 | `provisional` | 定量の鎖（付加体の選別 `dataset_select_features`）を通る前なら `true`。分子種の数に同じ分子種の複数の付加体・内部標準の行が混ざりうる |
 | `state` | 1 行の状態（キュレーション・正規化・統合・選別の有無、前処理のレシピ、`assay_kind`）。ドリフト補正を飛ばしたら `drift skipped` |
-| `counts` | 役割ごとの試料数・特徴数・同定の水準（`msms` / `ms1` / `none`）の内訳（`dataset_overview` だけ） |
+| `counts` | 役割ごとの試料数・特徴数・同定の証拠の水準 `id_evidence`（`msms_matched` / `msms_low_score` / `ms1_only` / `curated` / `unannotated`）の内訳（`dataset_overview` だけ） |
 | `quality` / `global` / `classes` / `species` | 各段。`facts`（事実の 1 行ずつ。先頭が ID）・`next`（掘る一手。引数は JSON）・省いた段は `omitted`（理由）。品質は `verdict` も |
 | `result_ids` | 概観が登録した `compare` / `pca` の結果 ID（回したものだけ） |
-| `record` | `reports/stats/` への記録（`written` と `record_id`・`path`、書けなければ `reason`） |
-| `notes` | `top_n` を 20 に下げたときだけ。そのとき分子種の上位の表を 20 行で切ったら `species` に `top_truncated: true` と `top_n_more`（載せなかった行数）。全行の引き方を `notes` に書く: 2 群は `result_ids.compare` を `dataset_feature_search`（名指し）・`dataset_export_differential(result_id=...)` で、多群（上位は moderated F の `f_q` の順）は概観の群と行列を名指しした `dataset_compare(groups=[<概観の群>], matrix_id=<概観の行列>, output_path=...)` が書く F 検定の表（`<stem>.ftests.tsv`）で引く（`matrix_id` を省くと直近の `dataset_preprocess` の行列で比べるので、F の母集団と `f_q` が概観と違いうる）。比較を回さなかった概観（群が 1 つ・完全交絡・品質の段だけ）は引き方を書かない |
+| `record` | `reports/stats/` への記録（`written` と `record_id`・`path`・`tables`、書けなければ `reason`）。比較を回した概観は、中の比較の全行の表 `rows` と、多群なら F 検定の表 `ftests` を記録の隣に書く |
+| `notes` | `top_n` を 20 に下げたときだけ。そのとき分子種の上位の表を 20 行で切ったら `species` に `top_truncated: true` と `top_n_more`（載せなかった行数）。全行の引き方を `notes` に書く: 2 群は記録の表 `rows`（`read_report`）か `result_ids.compare` を `dataset_feature_search`（名指し）・`dataset_export_differential(result_id=...)` で、多群（上位は moderated F の `f_q` の順）は記録の F 検定の表 `ftests`（概観と同じ F の母集団）で引く。比較を回さなかった概観（群が 1 つ・完全交絡・品質の段だけ）は引き方を書かない |
 
 **事実の ID**: 段ごとに `Q1, Q2, …` / `G1, …` / `C1, …` / `S1, …`。外からは `<overview_id>#Q1`。解釈は事実と分けて書き、根拠の ID を挙げる。
 
@@ -880,7 +872,40 @@ ci_high verdict_total clr_log2fc verdict_clr` の TSV（`changed` と `unchanged
 比較の記録には `origin: "overview"` が付き、`dataset_feature_search` の既定（`result_ids` 省略）の選択から外れる
 （`result_ids=["<result_id>#<contrast_id>"]` と名指しすれば引ける）。同じ比較を先に `dataset_compare` で回していれば、その記録に印は
 付けない。概観そのものは `ds.results[overview_id]`（`kind: "overview"`）。記録は解析フォルダの `reports/stats/` に、既定の前処理と
-概観の 2 件（概観の記録は前処理の記録を親に持つ）。書き先が無ければ書かずに成功する。
+概観の 2 件（概観の記録は前処理の記録を親に持つ。どちらも全行の表を隣に持つ）。書き先が無ければ書かずに成功する。
+
+## 統計の記録と全行の表（`reports/stats/`。`read_report` で読み戻す）
+
+統計を出すツール（`dataset_preprocess`・`dataset_compare`・`dataset_pca`・`dataset_overview`〔`load_dataset(overview=True)` も〕・
+`dataset_analysis_run`・`dataset_mass_accuracy`・`dataset_novel_candidates`）は、呼ぶたびに `reports/stats/<record_id>.json` へ記録を
+1 件書き、その隣に**全行の表**を書く（`<record_id>.<表の名前>.tsv`、結果の全量の JSON は `.json`）。戻り値の上位の表・先頭の行は
+要約で、確かめに使う数はいつも記録の表から読む（mzTab-M や `.arf` から計算し直さない）。`output_path` の引数は無い（統計のツールは
+任意の場所に書かない。チャットはそのファイルを読めない）。
+
+- **記録**（`lipidmix.stats-record.v1`）: `record_id`（`s_<UTC 時刻>_<乱数 8 桁>`）・`step`・`created_at`・`server`（計算した
+  サーバの版）・`inputs`（データの指紋・行列 ID・結果 ID・ハンドルの身元）・`parent_ids`・`settings`・`summary`（戻り値の要約）・
+  `tables`（`{表の名前: {file, format, n_rows, sha256}}`。`format` は `tsv` / `json`、JSON の表の `n_rows` は null）。表は記録より
+  先に書き、どれかが書けなければ記録も書かない（戻り値は `record.written=false` と `reason`。計算は成功している）。データセットも
+  `[paths] reports_dir` も無い呼び出し（外部の行列だけの `dataset_analysis_run`）は記録の置き場所が無く、書かない。
+- **TSV の表**: 先頭は前提の行（`# キー: 値`。`schema: lipidmix.stats-table.v1`・`record_id`・`step` と、表ごとの前提）、続いて
+  列名の行と値の行。値は数が有効 10 桁、真偽が `true` / `false`、無い値が空欄、一覧が `,` 区切り、dict が JSON、無限大が `inf`。
+  特徴の行の同定の列 `name` は MS-DIAL の確からしさの印を外した名前で、**いつも `id_evidence`（同定の証拠の水準。`identity.md`
+  §12.7）と組で読む**。
+- **読み戻し**: `read_report(analysis_id=<record_id>)` は記録（設定・要約・表の一覧）、`table=<名前>` を足すとその表の行
+  （`meta` に前提の行、`rows` に列名つきの TSV、`n_rows`・`truncated`・`next_offset`）。`offset` / `limit`（既定 50 行、上限 500）・
+  `feature_ids`（`feature_id` 列のある表）・`columns` で絞る。`read_report()`（ID なし）の索引に新しい順に 20 件の記録が並ぶ。
+
+| 工程（`step`） | 表 | 行 | 列・前提の行 |
+|---|---|---|---|
+| `preprocess` | `features` | 読み込んだ全特徴 | `feature_id name id_evidence kept dropped_by n_units n_values n_detected n_gap_filled n_missing`。`dropped_by` は落とした段（`excluded`＝除外の指定、ほかは足切りの名前 `blank_ratio` / `detection` / `qc_rsd` / `d_ratio`、`other`）。数は残した特徴の個体（反復をまとめた単位）ごとで、`n_values` が値のある個体、`n_detected` が検出された個体、`n_gap_filled` が値はあるが検出されていない個体（gap-fill の埋め値）、`n_missing` が欠測。前提に `matrix_id`・`n_units`・`n_qc`・`detection_available`・`normalization` |
+| `compare`・`overview`・`analysis_run`（v2 の compare） | `rows`（`analysis_run` は解析 ID） | 全特徴 × 全対比 | `contrast_id feature_id name ontology inchikey id_evidence annotation_source msms_assigned msi_level reference test status reason effect_kind n_reference n_test n_units_reference n_units_test detected_reference detected_test gap_filled_reference gap_filled_test quantity_judgeable constant_in_group confounded mean_reference mean_test log2fc se ci_low ci_high ci_unavailable_reason statistic df p in_bh_population q presence_p presence_q presence_verdict verdict verdict_reason`。`n_*` は値のある個体、`n_units_*` は群の個体、`detected_*` は検出された個体、`gap_filled_*` は値はあるが検出されていない個体の数（検出状態が無ければ空欄）。`in_bh_population` はその行の p が補正の母集団に入ったか（入った行だけが q を持つ）。前提に `test`・`effect_size`・`ci_level`・`p_adjust_method`・`bh_population`（名前）・`bh_population_n_by_contrast`（対比ごとの母集団の数）・`n_not_judgeable_by_contrast`・`detection_available`・`min_detected_fraction`・`verdict_rule`・`subject_source`・`normalization`（正規化の段: `status`・`method`・`requested`・`reference`・係数の特徴）・`drift` |
+| 同上（F があるとき） | `ftests`（`analysis_run` は `<解析 ID>.ftests`） | omnibus と要因の効果 × 特徴 | `kind effect feature_id name id_evidence f df1 df2 f_p f_q`。`kind` は `omnibus` / `factorial`。`df2` が `inf` なのは事前分布の自由度が ∞ のとき（χ²(df1)/df1 の極限）、空欄は F を計算していない行 |
+| `pca` | `scores` / `loadings` | 個体（`set` = `fit`）と投影した QC（`qc_projected`）/ 軸に使った特徴 | `unit_id set group PC1 …` / `feature_id name id_evidence PC1 …`。前提に `scaling`・`imputation`・`explained_variance_ratio` |
+| `analysis_run` | `result`（JSON）と解析 ID ごとの表 | 結果の全量 / 解析の全行 | v2 の compare は上の `rows` と同じ列、composition は `<解析 ID>.clr` / `<解析 ID>.absolute`（`contrast_id feature_id` ＋比較の行の欄。`feature_id` はクラス）。v1 は `feature_id name id_evidence` ＋ v1 の行の欄（`reanalysis.md` §2。外部の行列は同定の列が空欄）。pca・plsda・correlate・集約の全量は `result` |
+| `mass_accuracy` | `rows` | SME の同定 | `feature_id name id_evidence inchikey adduct theoretical_mz mz ppm`（`name` は SME の候補の名前） |
+| `novel_candidates` | `rows` / `result`（JSON） | 候補 | 戻り値の行の列に `id_evidence` を足したもの / 結果の全量（規則・`rule_hash` つき） |
+
+`dataset_export_differential` の契約の列（§11.4。別リポジトリとの契約）とは別物で、あちらの列・版は変えない。
 
 ## 旧 `arf2` トピック（`.arf2` / スポット代表。§4, §8.2）
 

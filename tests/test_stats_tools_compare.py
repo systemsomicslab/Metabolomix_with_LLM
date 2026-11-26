@@ -664,7 +664,7 @@ def test_top_n_capped(ds):
     assert _cmp(reference_group="C", test_group="T", matrix_id=mx, top_n=50)["status"] == "success"
     big = _cmp(reference_group="C", test_group="T", matrix_id=mx, top_n=51)
     assert big["status"] == "success" and big["result_id"].startswith("cmp_")
-    assert any("top_n=51" in n and "50" in n and "output_path" in n for n in big["notes"])
+    assert any("top_n=51" in n and "50" in n and "read_report" in n for n in big["notes"])
     # changed は 3 行だけなので、上限で切った対比は無い
     changed = _contrast(big, "T_vs_C")["verdicts"]["changed"]
     assert len(big["top"].splitlines()) - 1 == changed
@@ -836,25 +836,33 @@ def test_three_groups_f_top_lists_omnibus(tmp_path):
     assert out["factorial"] is None
 
 
-# --- output_path（全行の TSV） --------------------------------------------------------------
+# --- 記録の隣の全行の表（read_report で読み戻す） ---------------------------------------------
 
-def _read_tsv(path: Path) -> list[dict]:
-    lines = path.read_text(encoding="utf-8").splitlines()
+def _table(out: dict, name: str = "rows") -> tuple[dict, list[dict]]:
+    """戻り値の記録の表を read_report で読み戻す（`(read_report の戻り値, 行の dict)`）。"""
+    from metabolomix.tools.reports import read_report
+
+    got = json.loads(read_report(analysis_id=out["record"]["record_id"], table=name, limit=500))
+    lines = got["rows"].splitlines()
     head = lines[0].split("\t")
-    return [dict(zip(head, line.split("\t"))) for line in lines[1:]]
+    return got, [dict(zip(head, line.split("\t"))) for line in lines[1:]]
 
 
-def test_output_path_writes_all_rows_and_columns(ds, tmp_path):
+def test_record_table_has_all_rows_and_columns(ds, tmp_path):
     from metabolomix.analysis import compare_table
 
     mx = _pre()["matrix_id"]
-    target = tmp_path / "out" / "compare.tsv"
-    out = _cmp(reference_group="C", test_group="T", matrix_id=mx, output_path=str(target), top_n=1)
-    assert out["output"] == {"written": True, "path": str(target), "n_rows": 10,
-                             "ftests_path": None, "n_ftest_rows": 0}
-    head = target.read_text(encoding="utf-8").splitlines()[0].split("\t")
-    assert head == list(compare_table.COLUMNS)
-    rows = _read_tsv(target)
+    out = _cmp(reference_group="C", test_group="T", matrix_id=mx, top_n=1)
+    assert out["record"]["written"] is True and out["record"]["tables"] == {"rows": 10}
+    got, rows = _table(out)
+    assert got["rows"].splitlines()[0].split("\t") == list(compare_table.COLUMNS)
+    assert got["n_rows"] == 10 and got["truncated"] is False and got["step"] == "compare"
+    # 前提の行: 正規化・補正の母集団（対比ごとの数）・検出の判定
+    meta = got["meta"]
+    assert meta["record_id"] == out["record"]["record_id"] and meta["bh_population"] == "matrix"
+    assert json.loads(meta["bh_population_n_by_contrast"]) == {"T_vs_C": 10}
+    assert json.loads(meta["normalization"])["status"] in ("applied", "skipped")
+    assert meta["detection_available"] in ("true", "false")
     assert len(rows) == 10 and {r["feature_id"] for r in rows} == {f"f{k}" for k in range(10)}
     engine = {r["feature_id"]: r for r in ds.last_differential["engine"]["rows"]}
     for r in rows:
@@ -866,39 +874,46 @@ def test_output_path_writes_all_rows_and_columns(ds, tmp_path):
         assert float(r["df"]) == pytest.approx(e["df"], rel=1e-9)
         assert int(r["n_reference"]) == e["n_reference"] == 4
         assert r["detected_test"] == str(e["detected_test"])
+        assert r["gap_filled_test"] == ("" if e["gap_filled_test"] is None else str(e["gap_filled_test"]))
+        assert r["in_bh_population"] == "true"
         assert r["confounded"] == "false"
         assert r["constant_in_group"] == ""
-    # 戻り値の top は切っても、ファイルは全行
+    # 戻り値の top は切っても、記録の表は全行
     assert len(out["top"].splitlines()) == 2
+    # 特徴と列で絞って読める
+    from metabolomix.tools.reports import read_report
+    narrow = json.loads(read_report(analysis_id=out["record"]["record_id"], table="rows",
+                                    feature_ids=["f3"], columns=["feature_id", "q", "nope"]))
+    assert narrow["n_rows"] == 1 and narrow["rows"].splitlines()[0] == "feature_id\tq"
+    assert narrow["rows"].splitlines()[1].startswith("f3\t") and "nope" in narrow["notes"][0]
 
 
-def test_output_path_writes_ftests_for_multi_group(tmp_path):
+def test_record_table_has_ftests_for_multi_group(tmp_path):
     _install(_ds(groups=("C", "T", "U")), tmp_path)
-    target = tmp_path / "multi.tsv"
-    out = _cmp(groups=["C", "T", "U"], matrix_id=_pre()["matrix_id"], output_path=str(target))
-    assert out["output"]["n_rows"] == 20
-    ftests = tmp_path / "multi.ftests.tsv"
-    assert out["output"]["ftests_path"] == str(ftests) and out["output"]["n_ftest_rows"] == 10
-    rows = _read_tsv(ftests)
+    out = _cmp(groups=["C", "T", "U"], matrix_id=_pre()["matrix_id"])
+    assert out["record"]["tables"] == {"rows": 20, "ftests": 10}
+    _got, rows = _table(out, "ftests")
     assert {r["kind"] for r in rows} == {"omnibus"} and {r["effect"] for r in rows} == {""}
     assert all(r["df1"] == "2" for r in rows)
 
 
-def test_output_path_validation_and_write_failure(ds, tmp_path, monkeypatch):
-    from metabolomix.analysis import compare_table
+def test_record_write_failure_keeps_the_comparison(ds, tmp_path, monkeypatch):
+    from metabolomix.analysis import stats_records
 
     mx = _pre()["matrix_id"]
-    folder = _cmp(reference_group="C", test_group="T", matrix_id=mx, output_path=str(tmp_path))
-    assert folder["error"]["code"] == "DATASET_BAD_REQUEST"
-    empty = _cmp(reference_group="C", test_group="T", matrix_id=mx, output_path=" ")
-    assert empty["error"]["code"] == "DATASET_BAD_REQUEST"
+    stats_dir = Path(ds.analysis_dir) / "reports" / "stats"
+    before = set(stats_dir.glob("*.json"))
 
     def boom(*a, **k):
         raise OSError("disk full")
-    monkeypatch.setattr(compare_table, "atomic_write_bytes", boom)
-    out = _cmp(reference_group="C", test_group="T", matrix_id=mx, output_path=str(tmp_path / "x.tsv"))
+    monkeypatch.setattr(stats_records, "write_new_bytes", boom)
+    out = _cmp(reference_group="C", test_group="T", matrix_id=mx)
     assert out["status"] == "success"                         # 比較は成功し、書けなかった理由を返す
-    assert out["output"]["written"] is False and "disk full" in out["output"]["reason"]
+    assert out["record"]["written"] is False and "disk full" in out["record"]["reason"]
+    # 表が書けなければ、表を指す記録も書かない
+    assert set(stats_dir.glob("*.json")) == before
+    import inspect
+    assert "output_path" not in inspect.signature(dataset_compare).parameters
 
 
 def test_japanese_group_names_give_unique_stable_ids(tmp_path):
@@ -998,14 +1013,13 @@ def test_unknown_batches_leave_confounded_unknown_not_false(tmp_path):
             row["batch"] = None
     ds = _install(state, tmp_path)
     mx = _pre()["matrix_id"]
-    path = tmp_path / "rows.tsv"
-    out = _cmp(reference_group="C", test_group="T", matrix_id=mx, output_path=str(path))
+    out = _cmp(reference_group="C", test_group="T", matrix_id=mx)
     assert out["confounding"]["batch_status"] == "not_evaluable"
     assert out["confounding"]["by_contrast"]["T_vs_C"] == {"batch_status": "not_evaluable",
                                                            "confounded": None}
     assert _contrast(out, "T_vs_C")["confounded"] is None
     assert all(r["confounded"] is None for r in ds.last_differential["engine"]["rows"])
-    assert {row["confounded"] for row in _read_tsv(path)} == {""}       # 空欄（false ではない）
+    assert {row["confounded"] for row in _table(out)[1]} == {""}       # 空欄（false ではない）
     assert "comparison" not in stats_results.as_two_group(ds.last_differential)["provenance"]
     # 評価できない交絡は allow_confounded=false でも止めない（完全交絡ではない）
     assert _cmp(reference_group="C", test_group="T", matrix_id=mx,
@@ -1036,15 +1050,14 @@ def test_infinite_df2_is_written_as_inf_not_blank(tmp_path):
     import math
     ds = _install(_ds(groups=("C", "T", "U")), tmp_path)
     mx = _pre()["matrix_id"]
-    path = tmp_path / "rows.tsv"
-    text = dataset_compare(groups=["C", "T", "U"], matrix_id=mx, output_path=str(path), top_n=50)
+    text = dataset_compare(groups=["C", "T", "U"], matrix_id=mx, top_n=50)
     out = _strict(text)
     engine = ds.last_differential["engine"]
     assert math.isinf(engine["prior"]["df_prior"])                  # この合成データは事前分布の自由度が ∞
     assert all(o["df2"] == math.inf for o in engine["omnibus"] if o["f"] is not None)
     f_lines = out["f_top"].splitlines()
     assert len(f_lines) > 1 and all(line.split("\t")[6] == "inf" for line in f_lines[1:])
-    ftests = _read_tsv(Path(out["output"]["ftests_path"]))
+    ftests = _table(out, "ftests")[1]
     assert ftests and {row["df2"] for row in ftests} == {"inf"}
 
 

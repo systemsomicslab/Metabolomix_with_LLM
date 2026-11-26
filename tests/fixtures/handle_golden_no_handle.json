@@ -68,7 +68,7 @@
   },
   "matrix_id": "mx_X",
   "matrix_source": "matrix_id",
-  "next": "全行は result_id で保持した（直近の結果として書き出し・図の既定になる）。対比が複数の結果はdataset_export_differential・dataset_export_evidence_bundle・dataset_plot(kind=volcano)・dataset_feature_search には contrast_id を渡して対比を選ぶ（交互作用の対比は 2 群の形にならない）",
+  "next": "全行は記録の表（read_report(analysis_id=record.record_id, table=\"rows\")）にあり、result_id でも保持した（直近の結果として書き出し・図の既定になる）。対比が複数の結果はdataset_export_differential・dataset_export_evidence_bundle・dataset_plot(kind=volcano)・dataset_feature_search には contrast_id を渡して対比を選ぶ（交互作用の対比は 2 群の形にならない）",
   "omnibus": null,
   "p_adjust_method": "bh",
   "prior": {

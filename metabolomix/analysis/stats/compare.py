@@ -593,10 +593,13 @@ def compare(prepared: PreparedMatrix, *, factors: list[str], comparisons: list[d
         not_judgeable_n[cid] = 0
         for j, fid in enumerate(feature_ids):
             if det is None:
-                det_ref = det_test = judgeable_j = None
+                det_ref = det_test = judgeable_j = fill_ref = fill_test = None
             else:
                 det_ref, det_test = int(det[ref_rows, j].sum()), int(det[test_rows, j].sum())
                 judgeable_j = bool(judgeable[cid][j])
+                # 値はあるが検出されていない個体（gap-fill の埋め値）
+                fill_ref = int((finite[ref_rows, j] & ~det[ref_rows, j]).sum())
+                fill_test = int((finite[test_rows, j] & ~det[test_rows, j]).sum())
             quant_row = quant[cid][j]
             if judgeable_j is False:
                 # 量の比較として計算していない（testable から外した）。効果は検出の比較
@@ -615,6 +618,7 @@ def compare(prepared: PreparedMatrix, *, factors: list[str], comparisons: list[d
                    "n_test": int(finite[test_rows, j].sum()),
                    "n_units_reference": len(ref_rows), "n_units_test": len(test_rows),
                    "detected_reference": det_ref, "detected_test": det_test,
+                   "gap_filled_reference": fill_ref, "gap_filled_test": fill_test,
                    "quantity_judgeable": judgeable_j,
                    "constant_in_group": const_cells or None,
                    "confounded": contrast_confounded}
@@ -627,6 +631,8 @@ def compare(prepared: PreparedMatrix, *, factors: list[str], comparisons: list[d
             else:
                 row["mean_reference"] = row["mean_test"] = None
             row["q"] = _num(qs[j]) if judgeable_j is not False else None
+            # この行の p が補正の母集団に入ったか（q を持つ行。母集団の外・検定していない行は false）
+            row["in_bh_population"] = ps[j] is not None
             row["presence_p"], row["presence_q"] = _num(pres_p[j]), _num(pres_q[j])
             row["presence_verdict"] = (None if row["presence_q"] is None
                                        else "changed" if row["presence_q"] <= q_threshold else "inconclusive")

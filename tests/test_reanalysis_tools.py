@@ -21,6 +21,7 @@ from metabolomix.tools import reanalysis_tools as R
 from tests.dcl_fixture import build_dcl_bytes
 from tests.reanalysis_fixtures import SAMPLES, write_mztab
 from tests.config_fixtures import use_config
+from tests.stats_record_helpers import result_json, table_path, table_rows
 from tests.engine_chain import declare_groups, engine_compare, hc_ra
 
 GABA_KEY = "BTCSSZJGUNDROE-UHFFFAOYSA-N"
@@ -186,18 +187,21 @@ def test_analysis_run_without_dataset_is_missing_state(data):
     assert out["error"]["code"] == "missing_state"
 
 
-def test_analysis_run_output_path_is_deterministic(data, tmp_path):
+def test_analysis_run_result_table_is_deterministic(data, tmp_path):
+    """全量の JSON は記録の隣の表 `result`（同じ spec・同じ入力なら同じバイト列）。解析ごとの全行の表も並ぶ。"""
     handle = _open(data)
-    a, b = tmp_path / "a.json", tmp_path / "b.json"
-    first = json.loads(R.dataset_analysis_run(_spec(data), dataset_handle=handle, output_path=str(a)))
-    R.dataset_analysis_run(_spec(data), dataset_handle=handle, output_path=str(b))
-    assert a.read_bytes() == b.read_bytes()
-    assert "rows" not in first["analyses"][0]
-    saved = json.loads(a.read_text(encoding="utf-8"))
+    first = json.loads(R.dataset_analysis_run(_spec(data), dataset_handle=handle))
+    second = json.loads(R.dataset_analysis_run(_spec(data), dataset_handle=handle))
+    assert first["record"]["record_id"] != second["record"]["record_id"]
+    assert table_path(first, "result", "json").read_bytes() == table_path(second, "result", "json").read_bytes()
+    assert first["record"]["tables"] == {"result": None, "main": 2}
+    saved = result_json(first)
     assert saved["rule_hash"] == first["rule_hash"] and saved["schema"] == "analysis-result.v1"
+    _meta, rows = table_rows(first, "main")
+    assert {r["feature_id"] for r in rows} == {"20", "26"} and all("id_evidence" in r for r in rows)
 
 
-def test_analysis_run_many_rows_are_truncated_not_refused(tmp_path):
+def test_analysis_run_many_rows_are_truncated_not_refused(tmp_path, monkeypatch):
     matrix = tmp_path / "m.tsv"
     lines = ["feature_id\t" + "\t".join(SAMPLES)]
     lines += [f"F{i}\t" + "\t".join(str(v + i) for v in BASE) for i in range(51)]
@@ -209,21 +213,22 @@ def test_analysis_run_many_rows_are_truncated_not_refused(tmp_path):
             "groups": {"source": "tsv", "path": str(groups)},
             "comparison": {"reference": "HC", "test": "RA"},
             "analyses": [{"analysis_id": "main", "test": {"kind": "welch"}}]}
+    # 外部の行列でデータセットが無いので、記録の置き場所を設定で与える
+    use_config(monkeypatch, tmp_path, {"paths.reports_dir": tmp_path / "rep"})
     out = json.loads(R.dataset_analysis_run(spec))
     item = out["analyses"][0]
     assert "error" not in out and item["n_rows"] == 51 and item["truncated"] is True
-    assert item["rows_order"] == "p_ascending" and any("output_path" in n for n in out["notes"])
+    assert item["rows_order"] == "p_ascending" and any("read_report" in n for n in out["notes"])
     table = item["rows"].splitlines()
     header = table[0].split("\t")
     shown = [dict(zip(header, line.split("\t"))) for line in table[1:]]
     assert len(shown) == R.MAX_INLINE_ROWS
     ps = [float(r["p"]) for r in shown]
     assert ps == sorted(ps)                                   # p の小さい順の先頭 50 行
-    ok = json.loads(R.dataset_analysis_run(spec, output_path=str(tmp_path / "o.json")))
-    assert ok["analyses"][0]["n_rows"] == 51 and "truncated" not in ok["analyses"][0]
-    assert "notes" not in ok
-    saved = json.loads((tmp_path / "o.json").read_text(encoding="utf-8"))
-    assert len(saved["analyses"][0]["rows"]) == 51
+    # 全行は記録の表（外部の行列の行は同定の列が空欄）と全量の JSON
+    _meta, rows = table_rows(out, "main")
+    assert len(rows) == 51 and {r["name"] for r in rows} == {""}
+    assert len(result_json(out)["analyses"][0]["rows"]) == 51
 
 
 def test_analysis_run_bad_spec_is_an_error_envelope(data):
@@ -882,12 +887,12 @@ def test_novel_candidates_count_split_once(tmp_path):
     analysis = {"groups": {"source": "tsv", "path": str(_groups_tsv(tmp_path)), "role_column": "role"},
                 "comparison": {"reference": "HC", "test": "RA"}, "features": {"all": True},
                 "analyses": [{"analysis_id": "main", "test": {"kind": "welch"}}]}
-    written = tmp_path / "novel.json"
     from_spec = json.loads(R.dataset_novel_candidates(
         {"statistics": {"analysis_spec": analysis, "analysis_id": "main"}, "q_max": 1.0},
-        dataset_handle=handle, output_path=str(written)))
+        dataset_handle=handle))
     assert from_spec["status"] == "success", from_spec
-    [saved] = json.loads(written.read_text(encoding="utf-8"))["rows"]
+    [saved] = result_json(from_spec)["rows"]
+    assert table_rows(from_spec)[1][0]["feature_id"] == "30"
     assert saved["feature_id"] == "30" and saved["sme_feature_id"] == "31"
     assert saved["merged_from"] == ["30", "31"] and saved["name"] == "CE 18:2"
 
@@ -1220,25 +1225,25 @@ def test_analysis_run_v1_unchanged_golden(data, tmp_path):
         "n_meets_thresholds", "detection_available", "n_detection_driven", "n_constant_in_group",
         "rows", "truncated"]
     assert out["analyses"][0]["truncated"] is False
-    path = tmp_path / "v1.json"
-    R.dataset_analysis_run(_spec(data), dataset_handle=handle, output_path=str(path))
     ds = handles.registry.get(handle).dataset
-    expected = R.write_result(str(tmp_path / "exp.json"), analysis_spec.run_spec(
-        analysis_spec.normalize_spec(_spec(data)), ds))
-    assert path.read_bytes() == (tmp_path / "exp.json").read_bytes() and expected
+    expected = R.result_bytes(analysis_spec.run_spec(analysis_spec.normalize_spec(_spec(data)), ds))
+    assert table_path(out, "result", "json").read_bytes() == expected
 
 
-def test_analysis_run_v2_output_path_strict_json(tmp_path):
+def test_analysis_run_v2_record_tables_are_strict_and_complete(tmp_path):
+    from metabolomix.analysis import compare_table
+
     _v2_state(tmp_path)
-    path = tmp_path / "out" / "r.json"
-    out = json.loads(R.dataset_analysis_run(_v2_spec(), output_path=str(path)))
-    assert out["output_path"] == str(path.resolve()) and "rows" not in out["analyses"][0]
-    saved = _strict_loads(path.read_text(encoding="utf-8"))
+    out = json.loads(R.dataset_analysis_run(_v2_spec()))
+    assert out["record"]["tables"] == {"result": None, "cmp": 10} and "output_path" not in out
+    saved = result_json(out)
     assert saved["schema"] == "analysis-result.v2" and saved["rule_hash"] == out["rule_hash"]
     assert len(saved["analyses"][0]["result"]["rows"]) == 10
-    again = tmp_path / "out" / "r2.json"
-    R.dataset_analysis_run(_v2_spec(), output_path=str(again))
-    assert again.read_bytes() == path.read_bytes()
+    meta, rows = table_rows(out, "cmp")
+    assert list(rows[0]) == list(compare_table.COLUMNS) and len(rows) == 10
+    assert json.loads(meta["normalization"])["method"] == "none" and meta["step"] == "analysis_run"
+    again = json.loads(R.dataset_analysis_run(_v2_spec()))
+    assert table_path(again, "result", "json").read_bytes() == table_path(out, "result", "json").read_bytes()
 
 
 def test_analysis_run_v2_composition_summary_carries_the_inner_confounding(tmp_path):
@@ -1252,13 +1257,11 @@ def test_analysis_run_v2_composition_summary_carries_the_inner_confounding(tmp_p
             row["batch"] = "B2"          # C は全部 B1・T は全部 B2: どのバッチも 1 群だけ＝完全交絡
     spec = _v2_spec(analyses=[{"analysis_id": "cmp", "kind": "compare"},
                               {"analysis_id": "comp", "kind": "composition"}], primary="comp")
-    path = tmp_path / "full.json"
-    full = json.loads(R.dataset_analysis_run(spec, output_path=str(path)))
     out = json.loads(R.dataset_analysis_run(spec))
-    assert out["status"] == "success" and full["analyses"] == [
-        {k: v for k, v in a.items() if k not in ("rows", "truncated", "rows_order")} for a in out["analyses"]]
+    assert out["status"] == "success"
+    assert out["record"]["tables"] == {"result": None, "cmp": 10, "comp.clr": 3, "comp.absolute": 3}
     cmp_, comp = out["analyses"]
-    saved = _strict_loads(path.read_text(encoding="utf-8"))
+    saved = result_json(out)
     inner = saved["analyses"][1]["result"]
     assert inner["absolute"]["confounding"]["batch_status"] == "complete"
     expected = {"batch_status": "complete", "by_contrast": {"T_vs_C": {"batch_status": "complete",
@@ -1292,8 +1295,7 @@ def _lipid_mixed_state(tmp_path, assay_kind):
 def test_analysis_run_v2_lipid_composition_keeps_non_lipid_names_out_of_the_classes(tmp_path):
     spec = _v2_spec(analyses=[{"analysis_id": "comp", "kind": "composition"}])
     _lipid_mixed_state(tmp_path, "lipid")
-    path = tmp_path / "lipid.json"
-    out = json.loads(R.dataset_analysis_run(spec, output_path=str(path)))
+    out = json.loads(R.dataset_analysis_run(spec))
     assert out["status"] == "success" and out["assay_kind"] == "lipid"
     comp = out["analyses"][0]
     assert comp["class_label_kind"] == "lipid_class" and comp["n_classes"] == 3
@@ -1303,7 +1305,7 @@ def test_analysis_run_v2_lipid_composition_keeps_non_lipid_names_out_of_the_clas
         "n_features": 1, "n_rescued": 1,
         "moves": [{"from": "Triacylglycerols", "to": "TG", "route": "class_formula", "n_features": 1,
                    "n_rescued": 1}]}
-    inner = _strict_loads(path.read_text(encoding="utf-8"))["analyses"][0]["result"]
+    inner = result_json(out)["analyses"][0]["result"]
     assert set(inner["classes"]) == {"PC", "PE", "TG"} and inner["classes"]["TG"] == ["f8", "f9"]
     assert inner["non_lipid"]["feature_ids"] == ["f6", "f7"]
     assert {r["feature_id"] for r in inner["absolute"]["rows"]} == {"PC", "PE", "TG"}
@@ -1333,8 +1335,9 @@ def test_analysis_run_v2_inline_row_limit(tmp_path):
     header = lines[0].split("\t")
     ps = [float(dict(zip(header, line.split("\t")))["p"]) for line in lines[1:]]
     assert len(ps) == R.MAX_INLINE_ROWS and ps == sorted(ps)
-    ok = json.loads(R.dataset_analysis_run(_v2_spec(), output_path=str(tmp_path / "o.json")))
-    assert ok["analyses"][0]["n_rows"] == 60 and "truncated" not in ok["analyses"][0]
+    assert any("read_report" in n for n in out["notes"])
+    _meta, rows = table_rows(out, "cmp")                  # 全行は記録の表
+    assert len(rows) == 60 and {r["name"] for r in rows} == {f"F{k}" for k in range(60)}
 
 
 def test_analysis_run_v2_notes_inert_settings_instead_of_refusing(tmp_path):
@@ -1362,7 +1365,7 @@ def test_analysis_run_v2_normalized_with_qc_does_not_ask(tmp_path):
     state.quant_state = {"normalized": True, "method": "is_ratio", "unit": "ratio",
                          "record_id": "q_test_1"}
     spec = _v2_spec(preprocess={"filters": _V2_OFF["filters"], "normalize": {"method": "none"}})
-    out = json.loads(R.dataset_analysis_run(spec, output_path=str(tmp_path / "o.json")))
+    out = json.loads(R.dataset_analysis_run(spec))
     assert "needs_input" not in out and "error" not in out, out
     assert out["analyses"]
 
@@ -1371,12 +1374,12 @@ def test_analysis_run_v2_dataset_exclusions_not_in_spec_warn(tmp_path):
     state = _v2_state(tmp_path)
     state.excluded_samples = {"C0_r0": "x"}
     state.excluded_features = {"f1": "y"}
-    out = json.loads(R.dataset_analysis_run(_v2_spec(), output_path=str(tmp_path / "o.json")))
+    out = json.loads(R.dataset_analysis_run(_v2_spec()))
     warn = [w for w in out["warnings"] if w["code"] == "dataset_exclusions_not_in_spec"]
     assert warn == [{"code": "dataset_exclusions_not_in_spec", "n_samples": 1, "n_features": 1}]
     assert out["analyses"][0]["n_rows"] == 10            # ds の除外は使わない
     listed = json.loads(R.dataset_analysis_run(_v2_spec(input={
-        "exclude_samples": ["C0_r0"], "exclude_features": ["f1"]}), output_path=str(tmp_path / "p.json")))
+        "exclude_samples": ["C0_r0"], "exclude_features": ["f1"]})))
     assert not [w for w in listed["warnings"] if w["code"] == "dataset_exclusions_not_in_spec"]
     assert listed["analyses"][0]["n_rows"] == 9
 
@@ -1387,12 +1390,10 @@ def test_analysis_run_v2_exclusions_compare_names_and_ids_on_one_key(tmp_path):
     state = _v2_state(tmp_path)
     assert state.sample_ids[state.sample_names.index("C0_r0")] == "id_C0_r0"
     state.excluded_samples = {"C0_r0": "x", "T1_r1": "y"}
-    by_id = json.loads(R.dataset_analysis_run(_v2_spec(input={"exclude_samples": ["id_C0_r0", "T1_r1"]}),
-                                              output_path=str(tmp_path / "o.json")))
+    by_id = json.loads(R.dataset_analysis_run(_v2_spec(input={"exclude_samples": ["id_C0_r0", "T1_r1"]})))
     assert by_id["status"] == "success"
     assert not [w for w in by_id["warnings"] if w["code"] == "dataset_exclusions_not_in_spec"]
-    partial = json.loads(R.dataset_analysis_run(_v2_spec(input={"exclude_samples": ["id_C0_r0"]}),
-                                                output_path=str(tmp_path / "p.json")))
+    partial = json.loads(R.dataset_analysis_run(_v2_spec(input={"exclude_samples": ["id_C0_r0"]})))
     warn = [w for w in partial["warnings"] if w["code"] == "dataset_exclusions_not_in_spec"]
     assert warn == [{"code": "dataset_exclusions_not_in_spec", "n_samples": 1, "n_features": 0}]
 
@@ -1412,8 +1413,9 @@ def test_analysis_run_does_not_touch_session_and_writes_only_its_record(tmp_path
     assert session_state.session.dataset is state
     assert session_state.session.current_handle_id == handle_before
     reports = tmp_path / "analysis" / "reports"
-    written = [p.relative_to(reports).as_posix() for p in reports.rglob("*") if p.is_file()]
-    assert written == [f"stats/{out['record']['record_id']}.json"]
+    written = sorted(p.relative_to(reports).as_posix() for p in reports.rglob("*") if p.is_file())
+    rid = out["record"]["record_id"]
+    assert written == sorted([f"stats/{rid}.json", f"stats/{rid}.result.json", f"stats/{rid}.cmp.tsv"])
 
 
 def test_analysis_run_v2_writes_a_record_per_call(tmp_path):
@@ -1425,7 +1427,7 @@ def test_analysis_run_v2_writes_a_record_per_call(tmp_path):
     assert first["record"]["written"] is True and second["record"]["written"] is True
     assert first["record"]["path"] != second["record"]["path"]
     stats = tmp_path / "analysis" / "reports" / "stats"
-    assert sorted(p.name for p in stats.iterdir()) == sorted(
+    assert sorted(p.name for p in stats.iterdir() if p.name.count(".") == 1) == sorted(
         f"{r['record']['record_id']}.json" for r in (first, second))
     record = _strict_loads(Path(first["record"]["path"]).read_text(encoding="utf-8"))
     assert record["schema"] == "lipidmix.stats-record.v1" and record["step"] == "analysis_run"
@@ -1443,15 +1445,14 @@ def test_analysis_run_v2_writes_a_record_per_call(tmp_path):
 
 def test_analysis_run_v1_record_names_the_handle(data, tmp_path):
     handle = _open(data)
-    out = json.loads(R.dataset_analysis_run(_spec(data), dataset_handle=handle,
-                                            output_path=str(tmp_path / "v1.json")))
+    out = json.loads(R.dataset_analysis_run(_spec(data), dataset_handle=handle))
     record = json.loads(Path(out["record"]["path"]).read_text(encoding="utf-8"))
     assert Path(out["record"]["path"]).parent == data["mztab"].parent / "reports" / "stats"
     assert record["step"] == "analysis_run" and record["settings"]["rule_hash"] == out["rule_hash"]
     assert record["settings"]["spec"] == _spec(data)
     assert record["inputs"]["dataset_handle"] == handle
     assert record["inputs"]["source"] == data["mztab"].name
-    assert record["summary"]["output_path"] == out["output_path"]
+    assert set(record["tables"]) == {"result", "main"}
     assert record["summary"]["analyses"] == out["analyses"]
 
 

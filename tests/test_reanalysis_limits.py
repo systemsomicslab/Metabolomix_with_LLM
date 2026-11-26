@@ -14,6 +14,8 @@ from metabolomix.analysis import alignment_qc, mass_accuracy
 from metabolomix.core import handles, session_state
 from metabolomix.tools import dataset_analysis_tools as T
 from metabolomix.tools import reanalysis_tools as R
+from tests.config_fixtures import use_config
+from tests.stats_record_helpers import result_json, table_rows
 from metabolomix.tools import sample_tools
 from tests.external_table_fixtures import write_mwtab
 from tests.reanalysis_fixtures import SAMPLES
@@ -227,11 +229,12 @@ def test_novel_candidates_over_50_rows_are_truncated_not_refused(tmp_path, monke
     assert "error" not in out and out["n_rows"] == 60 and out["truncated"] is True
     rows = _tsv_rows(out["rows"])
     assert len(rows) == R.MAX_INLINE_ROWS and rows[0]["feature_id"] == "0" and rows[-1]["feature_id"] == "49"
-    assert any("output_path" in n for n in out["notes"])
-    written = tmp_path / "novel.json"
-    full = json.loads(R.dataset_novel_candidates(spec, dataset_handle=handle, output_path=str(written)))
-    assert full["n_rows"] == 60 and "truncated" not in full and "notes" not in full
-    assert len(json.loads(written.read_text(encoding="utf-8"))["rows"]) == 60
+    assert any("read_report" in n for n in out["notes"])
+    # 全行は記録の表（同定の水準つき）と全量の JSON
+    assert out["record"]["tables"] == {"rows": 60, "result": None}
+    _meta, full = table_rows(out)
+    assert len(full) == 60 and "id_evidence" in full[0]
+    assert len(result_json(out)["rows"]) == 60
     monkeypatch.setattr(mass_accuracy, "novel_candidates", lambda *a, **k: _novel_rows(2))
     small = json.loads(R.dataset_novel_candidates(spec, dataset_handle=handle))
     assert small["truncated"] is False and "notes" not in small
@@ -301,7 +304,7 @@ def test_claim_evidence_description_names_the_msms_fields():
 
 # ---------- dataset_analysis_run（v1）: notes・外部の表・correlate・寄与・群の中で一定（C7・D4・B4） ----------
 
-def test_analysis_run_v1_returns_input_read_correlate_contributions_and_notes(tmp_path):
+def test_analysis_run_v1_returns_input_read_correlate_contributions_and_notes(tmp_path, monkeypatch):
     values = {"F1": [10, 12, 11, 20, 22, 21, 15, 16], "F2": [5, 6, 5, 5, 6, 5, 5, 5],
               "F3": [3, 3, 3, 1, 2, 5, 0, 0]}                  # HC の 3 試料が同じ値で埋めてある
     paper = write_mwtab(tmp_path / "paper.txt", SAMPLES, list(values.items()))
@@ -327,23 +330,22 @@ def test_analysis_run_v1_returns_input_read_correlate_contributions_and_notes(tm
     assert corr["external"]["n_unreadable_cells"] == 1 and corr["truncated"] is False
     [row] = _tsv_rows(corr["rows"])
     assert row["feature_id"] == "F1" and row["external_id"] == "Glucose" and row["n"] == "7"
-    # 集約（和）は寄与を TSV で返し、output_path の JSON には全量
+    # 集約（和）は寄与を TSV で返し、記録の全量の JSON には全量（外部の入力なので置き場所は設定で与える）
     agg_spec = {**spec, "aggregate": {"kind": "sum", "label": "total", "feature_ids": ["F1", "F2"]}}
     agg_spec.pop("correlate")
-    target = tmp_path / "agg.json"
+    use_config(monkeypatch, tmp_path, {"paths.reports_dir": tmp_path / "rep"})
     agg = json.loads(R.dataset_analysis_run(agg_spec))
     contributions = _tsv_rows(agg["analyses"][0]["aggregate"]["contributions"])
     assert [c["feature_id"] for c in contributions] == ["F1", "F2"]
     assert agg["analyses"][0]["aggregate"]["n_samples_for_shares"] == 6
-    R.dataset_analysis_run(agg_spec, output_path=str(target))
-    saved = json.loads(target.read_text(encoding="utf-8"))
+    saved = result_json(agg)
     assert saved["notes"] == agg["notes"]
     assert [c["feature_id"] for c in saved["analyses"][0]["aggregate"]["contributions"]] == ["F1", "F2"]
 
 
-def test_analysis_run_v1_aggregate_summary_is_capped_by_share(tmp_path):
+def test_analysis_run_v1_aggregate_summary_is_capped_by_share(tmp_path, monkeypatch):
     # 和のメンバーが 50 を超えれば、戻り値の寄与は share_median の大きい順の先頭 50 行、メンバーの一覧は
-    # 先頭 50 件（件数 n_*・印 *_truncated・notes）。output_path の JSON は全メンバーのまま。
+    # 先頭 50 件（件数 n_*・印 *_truncated・notes）。記録の全量の JSON は全メンバーのまま。
     import numpy as np
 
     n = 120
@@ -355,6 +357,7 @@ def test_analysis_run_v1_aggregate_summary_is_capped_by_share(tmp_path):
             "comparison": {"reference": "HC", "test": "RA"},
             "analyses": [{"analysis_id": "main", "test": {"kind": "student"}}],
             "aggregate": {"kind": "sum", "label": "total", "feature_ids": list(values)}}
+    use_config(monkeypatch, tmp_path, {"paths.reports_dir": tmp_path / "rep"})
     out = json.loads(R.dataset_analysis_run(spec))
     assert out["status"] == "success", out
     agg = out["analyses"][0]["aggregate"]
@@ -374,14 +377,10 @@ def test_analysis_run_v1_aggregate_summary_is_capped_by_share(tmp_path):
     assert [r["feature_id"] for r in shown] == [f"F{k:03d}" for k in expected]
     assert [float(r["share_median"]) for r in shown] == pytest.approx(
         [round(float(shares[k]), 4) for k in expected], abs=1e-12)
-    # output_path の JSON は全メンバー（summed の順）。戻り値の要約は同じく切る
-    target = tmp_path / "agg.json"
-    written = json.loads(R.dataset_analysis_run(spec, output_path=str(target)))
-    assert written["analyses"][0]["aggregate"]["contributions_truncated"] is True
-    saved = json.loads(target.read_text(encoding="utf-8"))["analyses"][0]["aggregate"]
+    # 記録の全量の JSON は全メンバー（summed の順）。戻り値の要約だけを切る
+    saved = result_json(out)["analyses"][0]["aggregate"]
     assert [c["feature_id"] for c in saved["contributions"]] == list(values)
     assert saved["members"] == saved["summed"] == list(values)
-    assert written["rule_hash"] == out["rule_hash"]
 
 
 def test_analysis_run_v1_aggregate_notes_name_only_what_was_cut(tmp_path):
@@ -439,11 +438,7 @@ def test_analysis_run_v1_aggregate_notes_name_only_what_was_cut(tmp_path):
     assert "members・summed を先頭 50 件" in raw_note
     assert "share_median" not in filtered_note and "contributions" not in filtered_note
     assert "、members を先頭 50 件だけ載せた" in filtered_note
-    assert "output_path を指定して書く JSON" in filtered_note
-    # output_path を渡せば全量はその JSON（notes の案内も変わる）
-    written = json.loads(R.dataset_analysis_run(spec, output_path=str(tmp_path / "agg.json")))
-    assert any(note.startswith("集約の要約（解析 ['filtered']）") and "output_path の JSON" in note
-               for note in written["notes"])
+    assert "記録の全量の JSON" in filtered_note and "read_report" in filtered_note
 
 
 def test_aggregate_summary_caps_dropped_and_merged_from_and_keeps_small_ones():

@@ -1,6 +1,6 @@
 """解析・解釈レポートと図の保存ツール群。
 
-write_report / read_report（ID を省くと一覧）/ save_figure。
+write_report / read_report（ID を省くと一覧。統計の記録の ID なら記録と、その隣の全行の表）/ save_figure。
 レポート先は `[paths] reports_dir`（あれば先）→ データセットの解析フォルダ配下 `reports/`（mcp_core）。
 上書きの前の版はその `.history/` へ移す（`notes.keep_history`。read_report と索引は見ない）。
 各ツールは `dataset_handle` で読み書きするハンドルを選ぶ（省略時は直近）。save_figure は `dataset_plot` が置いた
@@ -9,6 +9,10 @@ deps: mcp_core / plot_tools（遅延 import）/ notes。
 server は import しない。
 """
 
+import json
+
+from metabolomix.analysis import stats_records
+from metabolomix.core.atomic_io import DomainError
 from metabolomix.tools import notes
 from metabolomix.core import handles, mcp_errors
 from metabolomix.core.mcp_errors import config_invalid_as_envelope
@@ -81,9 +85,20 @@ def write_report(
 
 @mcp.tool(annotations=ToolAnnotations(readOnlyHint=True), structured_output=False)
 @config_invalid_as_envelope
-def read_report(analysis_id: str | None = None, dataset_handle: str | None = None) -> str:
-    """レポートを読み戻す。analysis_id を省くと既存レポートの 1 行ずつの索引（`analysis_id / date / status`）。
+def read_report(analysis_id: str | None = None, dataset_handle: str | None = None,
+                table: str | None = None, offset: int = 0, limit: int = 50,
+                feature_ids: list[str] | None = None, columns: list[str] | None = None) -> str:
+    """レポートか統計の記録を読み戻す。analysis_id を省くと索引（レポートの `analysis_id / date / status` と、統計の記録の
+    新しい順の 20 件）。
 
+    analysis_id: レポートの ID か、統計の記録の ID（`s_…`。統計のツールの戻り値の `record.record_id`）。記録の ID なら、
+        table を省くと記録（設定・要約・表の一覧 `tables`）を、table を渡すとその表の行（TSV。先頭の前提の行は `meta`）を返す。
+    table: 記録の表の名前（`tables` のキー。比較は `rows` / `ftests`、前処理は `features`、PCA は `scores` / `loadings`、
+        `dataset_analysis_run` は解析 ID ごとの表と全量の JSON `result`、質量精度と候補は `rows`）。列の意味は
+        `docs_read(topic="dataset", section="統計の記録")`。
+    offset / limit: 表の行の範囲（既定 0 から 50 行。上限 500 で、超える値は 500 に下げて notes に書く）。続きは
+        `next_offset` から。JSON の表は行（改行）の範囲。
+    feature_ids: 表の行を特徴で絞る（`feature_id` 列のある表）。columns: 返す列（省けば全列。無い列名は notes に書く）。
     dataset_handle: 解析フォルダを決めるハンドル（省けば直近）。
     候補の置き場所（解析フォルダ配下と退避先）に同じ analysis_id が複数あれば mtime が最新のものを使う。
     上書きの前の版（`.history/`）は読まない。
@@ -93,6 +108,9 @@ def read_report(analysis_id: str | None = None, dataset_handle: str | None = Non
         return holder
     if analysis_id is None:
         return _list_reports(holder)
+    record_path = stats_records.find_record(_report_dir_candidates(holder), analysis_id)
+    if record_path is not None:
+        return _read_record(record_path, table, offset, limit, feature_ids, columns)
     slug = notes.make_slug(analysis_id)
     matches = [d / f"{slug}.md" for d in _report_dir_candidates(holder)]
     matches = [p for p in matches if p.is_file()]
@@ -102,8 +120,66 @@ def read_report(analysis_id: str | None = None, dataset_handle: str | None = Non
     return newest.read_text(encoding="utf-8")
 
 
+#: read_report が 1 回に返す表の行の上限。
+_TABLE_ROW_LIMIT = 500
+#: 索引に並べる統計の記録の数（新しい順）。
+_RECORD_INDEX_LIMIT = 20
+
+
+def _read_record(path, table, offset, limit, feature_ids, columns) -> str:
+    """統計の記録（table を省けば記録そのもの、渡せばその表の行の範囲）。"""
+    record = json.loads(path.read_text(encoding="utf-8"))
+    if table is None:
+        return json_payload({**record, "next": (
+            "表の行は read_report(analysis_id=<record_id>, table=<tables のキー>) で読む（offset / limit・feature_ids・"
+            "columns で絞る）。" if record.get("tables") else "この記録は表を持たない（要約と設定だけ）。")})
+    notes_out: list[str] = []
+    for name, value in (("offset", offset), ("limit", limit)):
+        if isinstance(value, bool) or not isinstance(value, int) or value < (0 if name == "offset" else 1):
+            return mcp_errors.mztab_error("DATASET_BAD_REQUEST", f"{name} は {'0' if name == 'offset' else '1'} 以上の整数です。",
+                                          {"field": name})
+    if limit > _TABLE_ROW_LIMIT:
+        notes_out.append(f"limit={limit} は上限の {_TABLE_ROW_LIMIT} に下げた（続きは next_offset から読む）。")
+        limit = _TABLE_ROW_LIMIT
+    try:
+        out = stats_records.read_table(path, record, table, offset=offset, limit=limit,
+                                       feature_ids=feature_ids)
+    except DomainError as exc:
+        return mcp_errors.mztab_error(exc.code, exc.message, exc.details)
+    if columns and out["format"] == "tsv":
+        wanted = [c for c in columns if c in out["columns"]]
+        missing = [c for c in columns if c not in out["columns"]]
+        if missing:
+            notes_out.append(f"表に無い列は外した: {missing}")
+        if wanted:
+            index = [out["columns"].index(c) for c in wanted]
+            lines = out["rows"].split("\n")
+            out["rows"] = "\n".join("\t".join((line.split("\t") + [""] * len(out["columns"]))[i] for i in index)
+                                    for line in lines)
+            out["columns"] = wanted
+    out.pop("columns", None)
+    return json_payload({"record_id": record.get("record_id"), "step": record.get("step"), **out,
+                         **({"notes": notes_out} if notes_out else {})})
+
+
+def _list_records(holder) -> list[str]:
+    """統計の記録の索引の行（新しい順に `_RECORD_INDEX_LIMIT` 件）。"""
+    try:
+        records, total = stats_records.list_records(_report_dir_candidates(holder), _RECORD_INDEX_LIMIT)
+    except DomainError:
+        return []
+    if not records:
+        return []
+    lines = [f"# 統計の記録（新しい順に {len(records)} / {total} 件。read_report(analysis_id=<record_id>) で読む）"]
+    for r in records:
+        tables = ", ".join(f"{name}={n if n is not None else 'json'}" for name, n in r["tables"].items())
+        lines.append(f"- {r['record_id']} | step={r['step']} | created_at={r['created_at']}"
+                     + (f" | tables: {tables}" if tables else ""))
+    return lines
+
+
 def _list_reports(holder) -> str:
-    """既存レポートの 1 行索引（analysis_id / date / status）。"""
+    """既存レポートの 1 行索引（analysis_id / date / status）と、統計の記録の索引。"""
     # analysis_id -> (mtime, 表示行)。最新更新の行を残す。
     best: dict[str, tuple[float, str]] = {}
     for directory in _report_dir_candidates(holder):
@@ -123,6 +199,9 @@ def _list_reports(holder) -> str:
         lines.append(line)
     if len(lines) == 1:
         lines.append("（レポートはまだありません）")
+    records = _list_records(holder)
+    if records:
+        lines += ["", *records]
     return "\n".join(lines)
 
 

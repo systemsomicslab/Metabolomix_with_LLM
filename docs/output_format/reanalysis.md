@@ -8,12 +8,17 @@
 - **spec は正規化して返す。** 既定値を埋め、未知のキーは拒否する。結果には正規化した spec と `rule_hash` が入る。
   `rule_hash` は正規化した spec からパスの欄（`path` / `matrix_path`）を除いて作る。入力のファイル（行列・群・共変量・
   注入順の TSV）は `input_fingerprint` に sha256 で入る。
-- **同じ spec・同じ入力なら同じ JSON。** 時刻や乱数の ID は結果に入れない（例外は `dataset_analysis_run` の戻り値の
-  `record` だけ。`output_path` の JSON には入らない）。
-- **大きな結果は `output_path` の JSON に書く。** キーは昇順で字下げなし。1 行に収まらない辞書・リストは要素ごとに改行し、
-  1 行は辞書のキーと区切りの `,` を含めて 1,000 字以下（数や文字列だけのリストは 1,000 字までずつ詰める。分けられない
-  1 つの値の行だけは超える）。`output_path` を省いて上限を超えても断らず、先頭の行だけを載せて `truncated: true` と
-  全件の数を返す（上限と並びは各節）。
+- **同じ spec・同じ入力なら同じ JSON。** 時刻や乱数の ID は結果に入れない（例外は戻り値の `record` だけ。結果の全量の
+  JSON には入らない）。
+- **統計を出すツール（`dataset_analysis_run`・`dataset_novel_candidates`・`dataset_mass_accuracy`）は記録と全行の表を書く。**
+  呼ぶたびに `reports/stats/` へ記録を 1 件書き、その隣に全行の表と結果の全量の JSON（表 `result`）を書く。戻り値は上限で
+  切っても断らず、先頭の行だけを載せて `truncated: true` と全件の数を返す（上限と並びは各節）。全行は
+  `read_report(analysis_id=record.record_id, table=...)` で読む（表の列と読み方は `dataset.md` の「統計の記録と全行の表」）。
+  統計のツールに `output_path` は無い。
+- **ほかのツールの大きな結果は `output_path` の JSON に書く。** 全量の JSON（記録の表 `result` も同じ書き方）はキーが昇順で
+  字下げなし。1 行に収まらない辞書・リストは要素ごとに改行し、1 行は辞書のキーと区切りの `,` を含めて 1,000 字以下
+  （数や文字列だけのリストは 1,000 字までずつ詰める。分けられない 1 つの値の行だけは超える）。`output_path` を省いて上限を
+  超えても断らず、先頭の行だけを載せて `truncated: true` と全件の数を返す。
 - **効かない設定は誤りにしない。** 書いても使われない設定（recipe の `steps` に無い段の設定、`merge_split=false` の
   `alignment_qc`、ols でない検定の共変量、`rt_min` の無い主張の `rt_offset_min` など）は捨てて `notes` に理由を書き、
   正規化した spec にも `rule_hash` にも入れない。例外: analysis-spec.v1 の次の設定は `notes` に書くが spec と `rule_hash` に
@@ -144,7 +149,7 @@
 
 **この節の前半（表と欄）は v1。** v2（統計エンジン）は §2.1。`dataset_analysis_run` は `spec.schema` で振り分ける。
 
-`dataset_analysis_run(spec, dataset_handle=None, output_path=None)`。名前つきの解析（`analyses`）を並べる（感度解析は
+`dataset_analysis_run(spec, dataset_handle=None)`。名前つきの解析（`analyses`）を並べる（感度解析は
 同じ spec の別の解析）。
 
 ```json
@@ -306,13 +311,13 @@
 （外部の行列では `merge_split` は hash に入らない）。
 
 **戻り値（v1）。** `{status, schema, rule_hash, merge_split: {enabled, source, n_groups_used, n_groups_skipped, groups_hash},
-input_fingerprint, input_read?, comparison, group_ref, group_test, output_path?, analyses, correlate?, record, notes?, note}`。
-`analyses[]` は解析ごとの要約（`n_rows`・`n_tested`・`n_meets_thresholds`・`n_constant_in_group` ほか）。`output_path` を
-省けば解析ごとに行を TSV（`rows`。上の行の欄の順）で返し、**50 行を超える解析は p の小さい順の先頭 50 行だけ**を載せる
-（`truncated: true`・`rows_order: "p_ascending"`。`n_rows` は全件。p が null の行は後ろ。断らない）。`correlate` の行も TSV で、
-50 を超えれば先頭だけ（`truncated`）。全量は `output_path` の JSON。
+input_fingerprint, input_read?, comparison, group_ref, group_test, analyses, correlate?, record, notes?, note}`。
+`analyses[]` は解析ごとの要約（`n_rows`・`n_tested`・`n_meets_thresholds`・`n_constant_in_group` ほか）と、行の TSV（`rows`。
+上の行の欄の順）。**50 行を超える解析は p の小さい順の先頭 50 行だけ**を載せる（`truncated: true`・`rows_order: "p_ascending"`。
+`n_rows` は全件。p が null の行は後ろ。断らない）。`correlate` の行も TSV で、50 を超えれば先頭だけ（`truncated`）。全行は記録の
+表（解析 ID の表〔`feature_id name id_evidence` ＋行の欄〕と、全量の JSON `result`）。
 
-集約の要約（`analyses[].aggregate`）は `output_path` の有無によらず、載せたリストごとに件数 `n_<名前>`（`n_members`・
+集約の要約（`analyses[].aggregate`）は、載せたリストごとに件数 `n_<名前>`（`n_members`・
 `n_summed`・`n_dropped`・`n_merged_from` のうち載るもの。和なら `n_contributions` も）を持ち、リストをそれぞれ自分の長さで
 断らずに切る:
 
@@ -323,7 +328,7 @@ input_fingerprint, input_read?, comparison, group_ref, group_test, output_path?,
 - 切ったものに `<名前>_truncated: true`（切らなければ false）。`notes` は切ったものだけを名指す（寄与の並べ替えは寄与を
   切ったときだけ書く）。
 
-切るのは戻り値の要約だけで、`output_path` の JSON・`rule_hash` は全メンバーのまま。
+切るのは戻り値の要約だけで、記録の全量の JSON（表 `result`）・`rule_hash` は全メンバーのまま。
 
 **記録（v1・v2 とも）。** 呼ぶたびに `reports/stats/<record_id>.json` を 1 件書く（`lipidmix.stats-record.v1`、`step:
 "analysis_run"`。`record_id` は時刻と乱数で、呼び直しても上書きしない）。`inputs` はハンドルの身元（`dataset_handle`・
@@ -427,12 +432,13 @@ sample_table_hash}, primary, warnings, analyses, record}`（`record` は §2 の
 - plsda: `classes`（cell → 個体数）・`n_units`・`n_features`・`scaling`・`imputation`・`n_components`・`r2x_cum`・`r2y_cum`・
   `q2_cum`・`q2`・`cv`・`permutation`・`vip_top`（VIP の上位 10）・`warnings`。
 
-pca と plsda は行を持たない。長い一覧は切る。全量（行・CI・事前分布・交絡の表・PCA のスコア）は `output_path` の JSON。
-`output_path` を省けば行を TSV で返し（列は `contrast_id feature_id status reason log2fc ci_low ci_high p q verdict`、
-composition は先頭に `table` 列）、**50 行を超える解析は p の小さい順の先頭 50 行だけ**を載せる（`truncated: true`・
+pca と plsda は行を持たない。長い一覧は切る。全量（行・CI・事前分布・交絡の表・PCA のスコア）は記録の表 `result`（JSON）で、
+compare の全行は解析 ID の表（`dataset_compare` の全行の表と同じ列。F 検定は `<解析 ID>.ftests`）、composition は
+`<解析 ID>.clr` / `<解析 ID>.absolute`。戻り値は行を TSV で返し（列は `contrast_id feature_id status reason log2fc ci_low ci_high
+p q verdict`、composition は先頭に `table` 列）、**50 行を超える解析は p の小さい順の先頭 50 行だけ**を載せる（`truncated: true`・
 `rows_order: "p_ascending"`・`notes`。断らない）。`rule_hash` は正規化した spec の hash、`matrix_id` は前処理の入力と設定の hash（同じなら同じ ID）。
 
-**`analysis-result.v2` の全量（`output_path` の JSON）。** `{schema, spec（正規化後）, rule_hash, input_fingerprint, matrix_id,
+**`analysis-result.v2` の全量（記録の表 `result` の JSON）。** `{schema, spec（正規化後）, rule_hash, input_fingerprint, matrix_id,
 preprocess: {steps, warnings, subject_source}, primary, analyses: [{analysis_id, kind, result}]}`。`result` は kind ごとに次の
 スキーマ。
 
@@ -844,6 +850,11 @@ spec:
 試料ごとの m/z が無い（`.arf` を取り込めていない）ときは `{"status": "unavailable"}` だけ。ρ が 0 に近いことは「ずれが無い」では
 ない（単調でないだけのこともある。`per_injection` の `median_ppm` を見る）。
 
+**記録。** 呼ぶたびに `reports/stats/` へ記録（`step: "mass_accuracy"`。`settings` は `band_edges`・`rank`・`subset`、`summary` は
+戻り値）を 1 件書き、その隣に同定ごとの誤差の表 `rows`（`feature_id name id_evidence inchikey adduct theoretical_mz mz ppm`。
+`name` は SME の候補の名前、`id_evidence` は特徴の同定の証拠の水準）を書く（戻り値の `record`。`read_report(analysis_id=
+record.record_id, table="rows")` で読む）。
+
 `dataset_novel_candidates(spec)`（novel-candidates.v1）:
 
 ```json
@@ -886,8 +897,10 @@ analysis_spec では spec の `features.merge_split`）。**同定と質量誤�
 付けて `notes` に書く。戻り値と JSON の `merge_split` は `{enabled, source, n_groups}`（`n_groups` はまとめた組の数。`source` は
 `alignment_qc`（ファイル）・`last_alignment_qc`（ハンドルの最後の結果）・`find_split_pairs`（その場））。
 
-**行の上限。** `output_path` を省けば行を TSV で返し、50 を超えれば q の昇順の先頭 50 行だけを載せる（`truncated: true`・
-`n_rows` が全件・`notes`。断らない）。`truncated` は行を返すときいつも付く。全量は `output_path` の JSON。
+**行の上限と記録。** 行を TSV で返し、50 を超えれば q の昇順の先頭 50 行だけを載せる（`truncated: true`・`n_rows` が全件・
+`notes`。断らない）。`truncated` はいつも付く。呼ぶたびに `reports/stats/` へ記録（`step: "novel_candidates"`。`settings` に
+渡した spec・正規化した規則・`rule_hash`）を 1 件書き、その隣に全行の表 `rows`（戻り値の列に同定の水準 `id_evidence` を足した
+もの）と全量の JSON `result` を書く（戻り値の `record`）。
 
 **外部の印（`labels`、任意）。** spec に `"labels": {"path": "<TSV>", "name": "xenobiotic", "feature_column": "feature_id",
 "label_column": "level", "order": ["A","B","C","D"]}` を足すと、行に `labels.<name>` の列（TSV の末尾。印が無い行は空）を足す。

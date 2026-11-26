@@ -607,7 +607,7 @@ def _qc_session(monkeypatch, tmp_path, **kw):
 
 def _stats_records(tmp_path):
     d = tmp_path / "reports" / "stats"
-    return sorted(d.glob("*")) if d.is_dir() else []
+    return sorted(d.glob("*.json")) if d.is_dir() else []   # 記録（隣の表は数えない）
 
 
 def test_samples_outside_the_matrix_are_rejected(monkeypatch, tmp_path, fake_measure):

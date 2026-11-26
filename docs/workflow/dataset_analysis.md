@@ -14,7 +14,8 @@
   （`_auto_hold`）、ドリフトの段に理由と `rerun_with`、警告に `drift_not_applied_by_default` を載せる。正規化の係数は
   `normalization_features` の部分集合からも求める（`_factor_columns`。除いた特徴も行列に残す）。LOESS は `loess_degree=1`
   （既定）なら statsmodels の lowess、`2` なら `_local_poly`（近傍の最小数は次数 + 3）。
-- 手順 28 の記録は `reports/stats/` への追記で、書き先が決まらない・書けないときも前処理は成功する。
+- 手順 28 が全特徴の表 `features`（残したか・落とした段・検出と埋め値の個体の数・同定の水準）を作り、手順 29 が記録と一緒に
+  `reports/stats/` へ追記する（表を先に書く）。書き先が決まらない・書けないときも前処理は成功する。
 
 陽陰を統合したデータセット（`dataset_merge_polarities`。すべての特徴が `origin.polarity` を持つ）: 手順 5 が特徴 → 極性と、統合が
 `quant_state.polarity_runs` に残した陰イオンの測定（バッチ・注入順）を `StudyData` に載せ、手順 8 の `_polarity_blocks` が極性の
@@ -49,7 +50,8 @@
 25. └─ metabolomix/tools/_matrix_store.py  store_matrix()
 26.    └─ metabolomix/analysis/stats_results.py  register_matrix()
 27.    └─ metabolomix/tools/_matrix_store.py  preprocess_summary()
-28.    └─ metabolomix/analysis/stats_records.py  write_stats_record()
+28.    └─ metabolomix/analysis/record_tables.py  preprocess_features()
+29.    └─ metabolomix/analysis/stats_records.py  write_stats_record()
 
 行列の登録・要約・前処理の記録は `tools/_matrix_store.py`（ツールではない共有部品。`dataset_compare` / `dataset_pca` /
 `pathway_project` の既定の前処理も同じ `register_default` → `store_matrix` を通る）。
@@ -58,7 +60,7 @@
 
 統計エンジンの比較（意味は `docs/output_format/dataset.md` の 11.2・11.3）。群名だけで対照/処置の向きを決めず、
 QC/blank/unknown/standard・`include=false` を比較群に混ぜない。
-- 手順 2: 群の指定を spec v2 の対比へ写す。`reported_feature_ids` と `output_path` の検証は比較の前に済ませる。
+- 手順 2: 群の指定を spec v2 の対比へ写す。`reported_feature_ids` の検証は比較の前に済ませる。
 - 手順 3: 入力側は `matrix_inputs(prefer_latest=True)` が決める: `matrix_id` を渡せば登録済みの行列（手順 4）の設定・群・除外
   のまま、省けばこのハンドルで `dataset_preprocess` が最後に作った行列（手順 5。登録の `origin` と順番 `seq` で選ぶ。群の引数を
   渡したときは群が同じものだけ＝手順 7）、それも無ければ今の除外と群の引数から既定の設定で（手順 6）。
@@ -72,9 +74,10 @@ QC/blank/unknown/standard・`include=false` を比較群に混ぜない。
   `drift_not_applied_by_default`）、行列を登録して前処理の記録も 1 件書く。
 - 手順 20: `run_spec_v2` が登録済みの行列で比較する（交絡は `compare` が対比ごとにも調べ、既定では止めずに印を付ける）。
 - 手順 21: 結果を `ds.results[result_id]` と `ds.last_differential` に置く（記録に `p_adjust_method`）。
-- 手順 22: `output_path` があれば全行の TSV（と F 検定の TSV）を書く。手順 23・24 の記録は親を行列の前処理の記録にして
-  `reports/stats/` へ追記する（どちらも書けなくても比較は成功）。戻り値の `top` / `presence_top` / `f_top` の名前（`display_name`）と
-  `id_evidence` は手順 22 と同じ `identity_of`（中身は `analysis/identity_evidence.py`）で引く。
+- 手順 22〜24: 全行の表 `rows`（と F 検定の表 `ftests`。前提の行に正規化・補正の母集団）を手順 23 が作り、手順 24 が記録と
+  一緒に、親を行列の前処理の記録にして `reports/stats/` へ追記する（表を先に書く。書けなくても比較は成功）。戻り値の `top` /
+  `presence_top` / `f_top` の名前（`display_name`）と `id_evidence` は表と同じ `identity_of`（中身は `analysis/identity_evidence.py`）で
+  引く。表は `read_report(analysis_id=<record_id>, table=...)` が `stats_records.read_table()` で読み戻す。
 
 1. metabolomix/tools/stats_tools.py  dataset_compare()
 2. └─ metabolomix/tools/stats_tools.py  _design_and_comparisons()
@@ -97,8 +100,8 @@ QC/blank/unknown/standard・`include=false` を比較群に混ぜない。
 19. └─ metabolomix/tools/_matrix_store.py  register_default()
 20. └─ metabolomix/analysis/stats/spec_v2.py  run_spec_v2()
 21. └─ metabolomix/analysis/stats_results.py  register_compare()
-22. └─ metabolomix/analysis/compare_table.py  write_compare_tables()（`output_path` あり）
-23. └─ metabolomix/tools/stats_tools.py  _write_compare_record()
+22. └─ metabolomix/tools/stats_tools.py  _write_compare_record()
+23.    └─ metabolomix/analysis/compare_table.py  record_tables()
 24.    └─ metabolomix/analysis/stats_records.py  write_stats_record()
 
 ## dataset_pca
@@ -107,7 +110,7 @@ QC/blank/unknown/standard・`include=false` を比較群に混ぜない。
 `matrix_inputs(prefer_latest=True)`（手順 2）が決め、無ければ既定の前処理で作って登録する（手順 3。前処理の記録も 1 件書く）。
 `group_levels` / `group_factors` は手順 5 が個体ごとの色分けの群に解くだけで、手順 4 の数字には効かない。結果は
 `ds.results[result_id]` と `ds.last_pca`（`kind="stat_pca"`）に置く（手順 6）。手順 7 の記録は親を行列の前処理の記録にして
-`reports/stats/` へ追記する（書けなくても PCA は成功）。図（`dataset_plot` の `pca` / `loadings`）は `tool_helpers.stat_pca_rows`
+`reports/stats/` へ追記し、隣にスコアとローディングの全量の表（手順 8）を書く（書けなくても PCA は成功）。図（`dataset_plot` の `pca` / `loadings`）は `tool_helpers.stat_pca_rows`
 （スコア）と `plots/pca_loadings.dataset_features`（`kept_features` のローディング）が `stat_pca` の記録を読む。
 
 1. metabolomix/tools/stats_tools.py  dataset_pca()
@@ -117,6 +120,7 @@ QC/blank/unknown/standard・`include=false` を比較群に混ぜない。
 5. └─ metabolomix/analysis/stats_results.py  unit_group_labels()
 6. └─ metabolomix/analysis/stats_results.py  register_pca()
 7. └─ metabolomix/tools/stats_tools.py  _write_pca_record()
+8.    └─ metabolomix/analysis/record_tables.py  pca_tables()
 
 ## dataset_overview
 
@@ -142,9 +146,9 @@ QC/blank/unknown/standard・`include=false` を比較群に混ぜない。
 
 比較と PCA は `make_current=False` で `ds.results` に置き、直近（`last_differential` / `last_pca`）は動かさない。事実の組み立ては
 `analysis/overview.py`（手順 6・11・19・21〜24）。概観は `ds.results[ovw_…]`（`kind="overview"`、手順 25）と `reports/stats/`
-（step=overview、親は前処理の記録、手順 26）に残す。`top_n` を上限に下げたときの注記は `tools/overview_tools.py` の `_cap_note()`
-（多群なら概観の群〔手順 6〕と行列〔手順 3〜5 の `matrix_id`〕を名指しした `dataset_compare(groups=..., matrix_id=...,
-output_path=...)` を挙げる）。
+（step=overview、親は前処理の記録、手順 26。比較を回したら中の比較の全行の表 `rows` / `ftests` を `compare_table.record_tables()`
+で隣に書く）に残す。`top_n` を上限に下げたときの注記は `tools/overview_tools.py` の `_cap_note()`（全行は記録の表で、多群なら
+概観と同じ F の母集団の `ftests`）。
 
 1. metabolomix/tools/overview_tools.py  dataset_overview()
 2. └─ metabolomix/tools/overview_tools.py  build_overview_payload()
