@@ -61,7 +61,7 @@ def test_runtime_lock_covers_direct_dependencies_and_excludes_dev():
 
 
 def test_requirements_files_are_pointers_to_the_locks():
-    """旧版の server_update は requirements.txt を読む。中身は lock への委譲だけにする。"""
+    """旧版の更新の道具は requirements.txt を読む。中身は lock への委譲だけにする。"""
     assert (ROOT / "requirements.txt").read_text(encoding="utf-8").split() == [
         "-r", "requirements.lock.txt"]
     assert (ROOT / "requirements-dev.txt").read_text(encoding="utf-8").split() == [

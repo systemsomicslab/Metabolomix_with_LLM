@@ -14,6 +14,7 @@ from pathlib import Path
 
 from metabolomix.core.atomic_io import DomainError, write_new_json
 from metabolomix.core.serialization import json_safe
+from metabolomix.core.version import build_stamp
 
 __all__ = ["RECORD_SCHEMA", "STEPS", "record_dir", "write_stats_record"]
 
@@ -38,7 +39,8 @@ def write_stats_record(reports_dir: Path, step: str, *, inputs: dict, parent_ids
     `reports_dir` は解析フォルダ配下の `reports/`（解析フォルダそのものではない。
     `mcp_core._resolve_report_dir(holder)` の戻り値を渡す）。
     `inputs` は入力の識別（データの指紋・行列 ID など）、`parent_ids` は前の工程の記録 ID、
-    `settings` は効いた設定、`summary` は要約。`path` は返すだけでファイルには書かない
+    `settings` は効いた設定、`summary` は要約。`server` は起動の時に測ったサーバの版
+    （`version.build_stamp`。コミットと未コミットの変更の有無）。`path` は返すだけでファイルには書かない
     （解析フォルダを動かしても記録の中身は変わらない）。
     """
     if step not in STEPS:
@@ -50,6 +52,7 @@ def write_stats_record(reports_dir: Path, step: str, *, inputs: dict, parent_ids
         "record_id": record_id,
         "step": step,
         "created_at": datetime.now(timezone.utc).isoformat(),
+        "server": build_stamp(),
         "inputs": dict(inputs),
         "parent_ids": list(parent_ids),
         "settings": settings,

@@ -1,4 +1,4 @@
-# USAGE — ms-data-parser MCP ツール一覧(全58ツール)
+# USAGE — ms-data-parser MCP ツール一覧(全57ツール)
 
 MS-DIAL 出力(`.arf` / `.arf2` / `.dcl` / `.EIC.aef`)と mzTab-M を解析し、PCA・差次的解析・
 アノテーション検証・レポート記録までを行う MCP サーバーのツール一覧。各ツールの引数・戻り値・断る条件は
@@ -174,7 +174,7 @@ MCP Apps で会話内にビューアを出す経路は、Claude Desktop のロ�
 1. R の 4.6 系を入れる。
 2. リポジトリ直下で `Rscript r/setup.R` を 1 度実行する(MSLipidMapper と依存を CRAN / Bioconductor / GitHub から
    renv の仮想環境 `r/` にだけ入れる)。未実行なら `MSLM_R_PACKAGES_MISSING`、入っているのに読み込めなければ
-   `MSLM_R_PACKAGE_LOAD_FAILED`。`server_update` で `r/renv.lock` が変わったときも再実行する。
+   `MSLM_R_PACKAGE_LOAD_FAILED`。配布の写しを進めて `r/renv.lock` が変わったときも再実行する(スクリプトが知らせる)。
 3. `lipidmix.example.toml` を `lipidmix.local.toml` に写し、`[mslipidmapper]` の `rscript`(`Rscript.exe` のパス)を書く。
    `browser`(Edge / Chrome)は標準の場所なら自動で見つける。環境変数では指せない。設定は呼ぶたびに読む(サーバの再起動は要らない)。
 4. ローカルの `pathway_plot` は Edge か Chrome と、unpkg.com への HTTPS 接続が要る。ローカルの `pathway_project` はネットワークに出ない。
@@ -184,14 +184,17 @@ MCP Apps で会話内にビューアを出す経路は、Claude Desktop のロ�
 | `pathway_project` | 統計エンジンの行列(`matrix_id`。省略時は `dataset_compare` と同じ)から最小 mzTab-M を書き、MSLipidMapper でサブクラス(と任意の `acyl_chains`)をノードへ集計して 2 群(`group_a` / `group_b`)を `method` と BH で比べる。ノード表と「逆向きに動く隣接ペア」を TSV で返し、JSON-LD・mzTab・manifest は解析フォルダの `reports/pathway/<run_id>/`。ノードの値の和はクラスの総量ではない。`wait_seconds`(既定 20 秒)を超えれば `job_id` を返す(結果は `job_status`)。次は `pathway_plot`。 |
 | `pathway_plot` | `pathway_project` の run を PDF に描き、1 ページ目を PNG(長辺 1600px)にする。既定はファイルの場所と要約だけ、`inline_image=true` で画像も返す(1 枚約 2,400 画像トークン)。図中の p 値は MSLipidMapper のもの。 |
 
-## 12. サーバ自身の更新
+## 12. サーバの版と出力の意味の文書
 
-配布先のクローンを `origin/main` へ追従させる保守ツール(解析の流れには現れない)。遅れていれば `load_dataset` / `dataset_status` に
-`update_available` が出る。手順は [DEPLOY.md](DEPLOY.md) の「Receiving Updates」。
+サーバの更新は道具では行わない。サーバは決めたコミットに置いた配布の写しから動かし、run の合間に
+`scripts/deploy.ps1` で進める(手順は [DEPLOY.md](DEPLOY.md) の「Receiving Updates」)。配布の写しが手元の `main` より
+遅れていれば `load_dataset` / `dataset_status` に `update_available` が出る。起動の時に測った版(`server_version`。
+未コミットの変更があれば `.dirty`)は `dataset_status` と、統計の記録(`server`)・報告の見出し(`server`)・pipeline の
+記録(`identity.created_by`・`worker.code_version`)と受領(`code_version`)・差の書き出しのメタ行(`code_version`)・
+根拠バンドル(`exporter.code_version`)に入る。
 
 | ツール | 機能 |
 |--------|------|
-| `server_update` | このサーバを `origin/main` へ早送りし、`uv.lock` / `requirements.lock.txt` が変わったときだけ依存も入れ直す。プロセスは触らないので、適用は Claude Desktop(MCP クライアント)を再起動するまで効かない(戻り値の `message`)。未コミット変更・`main` 以外・早送りできない・オフラインでは何もせず `status="refused"` と `reason` を返す。`status` は `up_to_date` / `updated` / `updated_with_warning`(コードだけ新しく、依存の更新に失敗。再起動の前に `setup.ps1`(mac / Linux は `sh setup.sh`)を再実行する)/ `refused`。 |
 | `docs_read` | output-format の文書(出力の意味)を返す(リソース `lipidmix://docs/output-format` と `.../{topic}` のツール版)。`topic`(`core` `dataset` `dcl` `eic` `identity` `mztab` `library` `curation` `pathway` `reanalysis` `quant`)・`section`(`## ` 見出し 1 つ)・`outline=True`(見出しと字数だけ)。 |
 
 ## 13. 再解析のデータセットのハンドル(並行のエージェント向け)

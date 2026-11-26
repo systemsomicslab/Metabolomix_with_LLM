@@ -65,10 +65,23 @@ def test_silent_on_feature_branch(monkeypatch):
     assert version.update_status() is None
 
 
-def test_silent_on_detached_head(monkeypatch):
-    monkeypatch.setattr(version, "_git", _fake_git({
-        "rev-parse": "HEAD", "rev-list": "3"}))
-    version._fetch_ok.set()
+def test_deployed_copy_compares_with_local_main_without_fetch(monkeypatch):
+    """配布の写し（detached HEAD）は手元の main と比べる（fetch を待たない）。進め方は配布のスクリプト。"""
+    seen = []
+
+    def _run(*args, timeout=None):
+        seen.append(args)
+        return {"rev-parse": "HEAD", "rev-list": "3"}.get(args[0])
+
+    monkeypatch.setattr(version, "_git", _run)
+    status = version.update_status()
+    assert status["behind"] == 3
+    assert "scripts/deploy.ps1" in status["message"]
+    assert ("rev-list", "--count", "HEAD..main") in seen
+
+
+def test_deployed_copy_silent_when_level_with_main(monkeypatch):
+    monkeypatch.setattr(version, "_git", _fake_git({"rev-parse": "HEAD", "rev-list": "0"}))
     assert version.update_status() is None
 
 
@@ -100,6 +113,76 @@ def test_status_is_computed_once(monkeypatch):
     calls.clear()
     assert version.update_status()["behind"] == 2
     assert calls == []
+
+
+# ---------- 起動の時に測る版 ----------
+
+def _fake_build_git(responses, *, diff=b""):
+    def _run(*args, timeout=None):
+        return responses.get(args[0])
+    return _run, (lambda *args: diff)
+
+
+@pytest.fixture
+def fresh_build():
+    version._reset_for_tests()
+    yield
+    version._reset_for_tests()
+
+
+def test_build_info_clean_tree(monkeypatch, fresh_build):
+    git, git_bytes = _fake_build_git({"rev-parse": "a" * 40, "status": ""})
+    monkeypatch.setattr(version, "_git", git)
+    monkeypatch.setattr(version, "_git_bytes", git_bytes)
+    info = version.build_info()
+    assert info["commit"] == "a" * 40
+    assert info["dirty"] is False
+    assert info["dirty_fingerprint"] is None
+    assert info["label"] == f"{version.VERSION}+aaaaaaa"
+    assert version.server_version() == info["label"]
+
+
+def test_build_info_marks_uncommitted_changes(monkeypatch, fresh_build):
+    git, git_bytes = _fake_build_git(
+        {"rev-parse": "b" * 40, "status": " M metabolomix/x.py\n?? metabolomix/new.py"}, diff=b"diff")
+    monkeypatch.setattr(version, "_git", git)
+    monkeypatch.setattr(version, "_git_bytes", git_bytes)
+    info = version.build_info()
+    assert info["dirty"] is True
+    assert info["label"].endswith("+bbbbbbb.dirty")
+    assert len(info["dirty_fingerprint"]) == 12
+    stamp = version.build_stamp()
+    assert stamp["dirty"] is True and stamp["dirty_fingerprint"] == info["dirty_fingerprint"]
+
+
+def test_build_info_is_measured_once(monkeypatch, fresh_build):
+    """起動の時の値を返し続ける（途中で作業ツリーが動いても変えない）。"""
+    git, git_bytes = _fake_build_git({"rev-parse": "c" * 40, "status": ""})
+    monkeypatch.setattr(version, "_git", git)
+    monkeypatch.setattr(version, "_git_bytes", git_bytes)
+    first = version.capture_build_info()
+    git2, _ = _fake_build_git({"rev-parse": "d" * 40, "status": " M x"})
+    monkeypatch.setattr(version, "_git", git2)
+    assert version.build_info() == first
+    assert version.server_version().endswith("+ccccccc")
+
+
+def test_build_info_without_git(monkeypatch, fresh_build):
+    monkeypatch.setattr(version, "_git", lambda *a, **k: None)
+    info = version.build_info()
+    assert info["commit"] is None and info["dirty"] is None
+    assert info["label"] == version.VERSION
+
+
+def test_no_mcp_tool_moves_the_server_code():
+    """更新は配布のスクリプトで行う。どのチャットからでもコードを進められる道具は持たない。"""
+    import asyncio
+
+    import server
+
+    names = {tool.name for tool in asyncio.run(server.mcp.list_tools())}
+    assert "server_update" not in names
+    assert not hasattr(version, "apply_update")
 
 
 # ---------- fetch の起動 ----------

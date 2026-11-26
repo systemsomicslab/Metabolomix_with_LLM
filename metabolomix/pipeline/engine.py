@@ -52,6 +52,7 @@ from typing import Callable
 
 from metabolomix.core.atomic_io import DomainError
 from metabolomix.core.process_control import file_lock, process_identity
+from metabolomix.core.version import build_stamp
 from metabolomix.pipeline import request as request_mod
 from metabolomix.pipeline import store
 
@@ -628,7 +629,10 @@ def _record_worker_identity(pipeline_path: Path, worker_job: dict | None = None)
     outer_note = worker_outer_jobs_note(in_job=in_job, nearest_job=nearest_job)
 
     def _apply(current: dict) -> dict:
-        worker = {"identity": process_identity(os.getpid()), "started_at": _now_iso()}
+        # この worker が動かすコードの版（起動の時に測った値）。run の途中で配布の写しが進んでも、
+        # どの版で工程を回したかが記録に残る。
+        worker = {"identity": process_identity(os.getpid()), "started_at": _now_iso(),
+                  "code_version": build_stamp()}
         if in_job is not None:
             worker["in_job"] = bool(in_job)
             worker["nearest_job"] = nearest_job

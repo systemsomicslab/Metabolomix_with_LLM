@@ -55,8 +55,6 @@ IN_SCOPE: dict[str, tuple[str, ...]] = {
 # 今回の範囲外。文書に混入したら落とす（線引きを固定するため）。
 OUT_OF_SCOPE: tuple[str, ...] = (
     "record_objective", "write_report", "read_report",
-    # サーバ自身の保守（解析の流れには現れない）
-    "server_update",
     # output-format の文書をツールで読む（リソースと同じ本文。解析のツールではない）
     "docs_read",
 )

@@ -67,7 +67,9 @@ def test_v3_manifest_and_roles(tmp_path):
     out = export_dataset_evidence(ds, result, tmp_path / "b", polarity="positive")
     manifest = json.loads((tmp_path / "b" / "manifest.json").read_text(encoding="utf-8"))
     assert out["contract_version"] == 3 and manifest["contract_version"] == 3
-    assert manifest["exporter"] == {"name": "ms-data-parser", "version": "evidence-v3"}
+    from metabolomix.core.version import build_stamp
+    assert manifest["exporter"] == {"name": "ms-data-parser", "version": "evidence-v3",
+                                    "code_version": build_stamp()}
     assert manifest["comparison"]["polarity"] == "positive"
     assert manifest["intensities_stage"] == "pre_imputation"
     assert {f["role"] for f in manifest["files"]} >= {"features", "annotations", "spectrum_links",

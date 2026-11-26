@@ -187,6 +187,15 @@ def stats_meta_lines(result: dict) -> list[str]:
     return lines
 
 
+def code_version_line(stamp: dict) -> str:
+    """書き出したサーバの版の行（`core.version.build_stamp` の dict を渡す。このモジュールは leaf なので
+    呼び出し側が測った値を受ける）。`code_dirty` は未コミットの変更があったか（不明なら `unknown`）。"""
+    dirty = stamp.get("dirty")
+    dirty_text = "unknown" if dirty is None else str(bool(dirty)).lower()
+    return (f"# code_version = {stamp.get('label') or ''}\tcode_commit = {stamp.get('commit') or ''}"
+            f"\tcode_dirty = {dirty_text}")
+
+
 #: `q_value_note`（比較の補正が BH でなく、契約の BH の q を p から計算し直したときだけ）。`=` とタブを含めない。
 Q_VALUE_RECOMPUTED_NOTE = (
     "the comparison adjusted p with {method}; q_value is the Benjamini-Hochberg q recomputed from p_value"

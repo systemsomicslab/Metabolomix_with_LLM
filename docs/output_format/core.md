@@ -168,5 +168,5 @@
 全ツールが MCP 標準の `ToolAnnotations` を宣言する。
 
 - `readOnlyHint=true` は**サーバの外（ファイルとネットワーク）に副作用が無い**こと。サーバ自身の解析セッション状態の更新は副作用に数えない（その依存は上のエンベロープで伝える）。
-- `openWorldHint=true` は外部ネットワークへ出る（`server_update` と `pathway_*`）。
+- `openWorldHint=true` は外部ネットワークへ出る（`pathway_*`）。
 - リプレイ安全（同じ引数での再実行が安全）は `readOnlyHint=true` または `idempotentHint=true`。

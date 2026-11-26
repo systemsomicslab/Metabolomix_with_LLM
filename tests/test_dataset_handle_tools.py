@@ -228,7 +228,7 @@ def golden_outputs(directory: Path) -> dict:
         return data
 
     out = {
-        "status": load(mztab_tools.dataset_status(), ["server_version", "update_available"]),
+        "status": load(mztab_tools.dataset_status(), ["server_version", "server_build", "update_available"]),
         "search_window": load(T.dataset_feature_search(min_mz=100, max_mz=600)),
     }
     _declare_groups(session_state.session.dataset)

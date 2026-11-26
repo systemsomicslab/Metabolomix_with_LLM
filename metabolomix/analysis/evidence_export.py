@@ -20,6 +20,7 @@ from metabolomix.analysis.dataset_analysis import PreconditionError, build_datas
 from metabolomix.analysis.result_state import assert_current
 from metabolomix.analysis.stats_results import as_two_group, get_matrix, sample_ids_by_name
 from metabolomix.core.atomic_io import DomainError
+from metabolomix.core.version import build_stamp
 
 FEATURE_COLUMNS = ['feature_id','spot_id','mz','rt','log2fc','p_value','q_value','mean_a','mean_b','significant']
 ANNOTATION_COLUMNS = ['annotation_id','feature_id','source','name','inchikey','rank',
@@ -106,7 +107,8 @@ def write_evidence_bundle(*, comparison, features, annotations, spectrum_links,
             files.append(dict(role='spectra',path=dest.name,sha256=hashlib.sha256(dest.read_bytes()).hexdigest()))
         manifest = dict(contract_name='massbank-context-evidence',contract_version=version,
                         source_analysis_id=source_id,exported_at=datetime.now(timezone.utc).isoformat(),
-                        exporter=dict(name='ms-data-parser',version=f'evidence-v{version}'),
+                        exporter=dict(name='ms-data-parser',version=f'evidence-v{version}',
+                                      code_version=build_stamp()),
                         comparison=clean(comparison),population=dict(n_features_total=len(features),
                             population_complete=True,definition='前処理後の全2群比較対象',exclusions=exclusions or [],
                             n_features_before=(preprocessing_report or {}).get('features_before'),

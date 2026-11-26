@@ -211,3 +211,14 @@ def test_q_value_line_names_the_method_of_the_q_value_column():
     assert q_value_line({"statistics": {"p_adjust_method": "bh"}, "q_value_method": "bh",
                          "q_value_source": "comparison"}) == "# q_value_method = bh\tq_value_source = comparison"
     assert q_value_line({"statistics": stats}) == "# q_value_method = holm\tq_value_source = comparison"
+
+
+def test_code_version_line_does_not_collide_and_writes_dirty():
+    from metabolomix.analysis.export_contract import code_version_line
+
+    line = code_version_line({"label": "0.1.0+abc1234.dirty", "commit": "abc" * 13 + "a", "dirty": True})
+    assert line.startswith("# code_version = 0.1.0+abc1234.dirty	")
+    assert "code_dirty = true" in line
+    assert "code_dirty = unknown" in code_version_line({"label": "0.1.0", "commit": None, "dirty": None})
+    existing = _meta_keys(_meta(source_lines=_DATASET_SOURCE_LINES, preprocess_line="# preprocess = x"))
+    assert not set(_meta_keys([line])) & set(existing)

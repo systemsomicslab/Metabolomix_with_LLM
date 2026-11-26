@@ -71,6 +71,6 @@ def test_dependency_locks_are_not_ignored(relpath):
 @pytest.mark.skipif(not _git_available(), reason="git の作業ツリーでない（配備先など）")
 @pytest.mark.parametrize("relpath", [".mcp.json", ".venv/pyvenv.cfg"])
 def test_setup_outputs_are_ignored(relpath):
-    """setup が作るものが追跡外で残ると、server_update が dirty_worktree で拒否し続ける。"""
+    """setup が作るものが追跡外で残ると、起動の時に測る版がいつも dirty になる。"""
     result = subprocess.run(["git", "check-ignore", "--no-index", "-q", relpath], cwd=ROOT)
     assert result.returncode == 0, f"{relpath} が .gitignore で無視されていない"

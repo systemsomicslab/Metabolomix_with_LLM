@@ -119,8 +119,6 @@ EXPECTED_ANNOTATIONS = {
     "write_report": LOCAL_WRITE,
     "save_figure": LOCAL_WRITE,
     "dataset_plot": LOCAL_WRITE_APPEND,  # ds.figures と species_pca の結果をメモリに登録する（ファイルは save_figure）
-    # --- サーバ自身の更新（origin へ出て、作業ツリーを早送りする） ---
-    "server_update": REMOTE_WRITE,
     # --- キュレーション。review は呼ぶたびに新しい review-<id>.json/.html を作る（pipeline_run と同じ「毎回新しい成果物を生む」性質なので idempotent ではない）。
     # submit は flags.jsonl に追記する。 ---
     "curation_review": LOCAL_WRITE_APPEND,
@@ -175,7 +173,7 @@ class ToolAnnotationTests(unittest.TestCase):
     def test_external_network_tools_also_declare_open_world(self):
         """openWorldHint が無いと汎用クライアントがネットワークゲートを迂回する。"""
         actual = actual_annotations()
-        for name in ("server_update", "pathway_project", "pathway_plot"):
+        for name in ("pathway_project", "pathway_plot"):
             with self.subTest(tool=name):
                 self.assertIs(actual[name]["openWorldHint"], True)
 

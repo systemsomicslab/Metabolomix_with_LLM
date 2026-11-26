@@ -37,6 +37,7 @@ from metabolomix.analysis.sample_manifest import parse_manifest
 from metabolomix.console import job_manager
 from metabolomix.console import method_file as method_file_mod
 from metabolomix.core.atomic_io import DomainError, atomic_write_json
+from metabolomix.core.version import build_stamp
 from metabolomix.pipeline import inputs as inputs_mod
 from metabolomix.pipeline import request as request_mod
 from metabolomix.pipeline import store
@@ -451,6 +452,9 @@ def build_receipt(record: dict, pipeline_root) -> dict:
         "pipeline_id": (record.get("identity") or {}).get("pipeline_id"),
         "created_at": _now_iso(),
         "request_revision": (record.get("request") or {}).get("revision"),
+        # 受領を書いた worker の版と、run を作ったサーバの版（`version.build_stamp`）。
+        "code_version": {"receipt": build_stamp(),
+                         "created_by": (record.get("identity") or {}).get("created_by")},
         "units": units,
         "warnings": warnings,
         "next": _next_call(units),

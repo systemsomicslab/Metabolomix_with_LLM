@@ -29,6 +29,7 @@ from metabolomix.analysis import export_contract
 from metabolomix.analysis.result_state import assert_current
 from metabolomix.analysis.stats_results import as_two_group, get_matrix
 from metabolomix.core.atomic_io import DomainError
+from metabolomix.core.version import build_stamp
 
 __all__ = ["exploratory_reason", "export_dataset_result", "recomputed_q_note"]
 
@@ -290,6 +291,8 @@ def _meta_lines(ds, result, rows, n_total, n_unannotated,
             f"# result_id = {prov['result_id']}",
             f"# preprocess_id = {'; '.join(prov.get('parent_ids') or [])}",
             f"# source_verification = {getattr(ds, 'source_verification', '')}",
+            # 書き出したサーバの版（起動の時に測った値）
+            export_contract.code_version_line(build_stamp()),
             *_unadjusted_confounded_lines(prov),
             *([curation_line] if curation_line else []),
         ],

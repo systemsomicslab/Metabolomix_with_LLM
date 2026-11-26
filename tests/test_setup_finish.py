@@ -123,3 +123,27 @@ def test_main_succeeds_and_writes_both_files(repo, monkeypatch):
     assert setup_finish.main(["--root", str(repo)]) == 0
     assert (repo / ".mcp.json").is_file()
     assert (repo / "lipidmix.local.toml").is_file()
+
+
+def test_config_option_points_the_entry_at_a_shared_settings_file(repo, tmp_path, monkeypatch):
+    """配布の写し（scripts/deploy.ps1）は開発の木の設定ファイルを指し、雛形を写さない。"""
+    shared = tmp_path / "dev" / "lipidmix.local.toml"
+    entry = setup_finish.server_entry(repo, shared)
+    assert entry["env"]["LIPIDMIX_CONFIG"] == shared.resolve().as_posix()
+    assert setup_finish.server_entry(repo)["env"] == {"PYTHONIOENCODING": "utf-8"}
+    monkeypatch.setattr(setup_finish, "missing_imports", lambda names, importer=None: [])
+    assert setup_finish.main(["--root", str(repo), "--config", str(shared)]) == 0
+    assert not (repo / "lipidmix.local.toml").exists()
+    written = json.loads((repo / ".mcp.json").read_text(encoding="utf-8"))
+    assert written["mcpServers"]["ms-data-parser"]["env"]["LIPIDMIX_CONFIG"] == shared.resolve().as_posix()
+    assert "LIPIDMIX_CONFIG" in setup_finish.desktop_snippet(repo, shared)
+
+
+def test_deploy_script_is_bom_prefixed_and_points_to_the_shared_settings():
+    """Windows PowerShell 5.1 は BOM の無い UTF-8 を ANSI と読み、日本語の行で構文が壊れる。"""
+    script = ROOT / "scripts" / "deploy.ps1"
+    data = script.read_bytes()
+    assert data.startswith(b"\xef\xbb\xbf")
+    text = data.decode("utf-8-sig")
+    assert "--detach" in text
+    assert "-ConfigPath" in text and "LIPIDMIX_CONFIG" in text

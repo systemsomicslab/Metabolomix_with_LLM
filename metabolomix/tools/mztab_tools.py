@@ -143,8 +143,11 @@ def dataset_status(dataset_handle: str | None = None, view: str = "summary",
     update = version.update_status()
     payload = {
         # 更新後に MCP サーバを再起動し忘れると古いプロセスが黙って動き続ける。
-        # 「おかしい」と思ったときに 1 回で分かるよう、ここに刻む。
+        # 「おかしい」と思ったときに 1 回で分かるよう、ここに刻む。起動の時に 1 度だけ測った版
+        # （未コミットの変更があれば `.dirty`）。統計の記録・報告の見出し・書き出しにも同じ値が入る。
         "server_version": version.server_version(),
+        "server_build": {key: value for key, value in version.build_info().items()
+                         if key in ("commit", "dirty", "checkout", "captured_at")},
         # 最新なら鍵ごと出さない（戻り値は LLM の文脈をそのまま食う）。
         **({"update_available": update} if update else {}),
         "source_format": ds.source_format,

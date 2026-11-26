@@ -63,6 +63,10 @@ class WriteLocationHelpers(unittest.TestCase):
         self.assertEqual(meta["status"], "draft")
         self.assertNotIn("knowledge_refs", meta)
         self.assertRegex(meta["date"], r"^\d{4}-\d{2}-\d{2}$")
+        # どの版の道具で書いた報告か（起動の時に測った値）
+        from metabolomix.core.version import build_stamp
+        self.assertEqual(meta["server"]["version"], build_stamp()["label"])
+        self.assertEqual(meta["server"]["commit"], build_stamp()["commit"])
 
 
 class ReportToolTests(unittest.TestCase):

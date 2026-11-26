@@ -38,6 +38,7 @@ from metabolomix.core.atomic_io import (
     read_text_stable,
 )
 from metabolomix.core.process_control import file_lock, process_identity
+from metabolomix.core.version import build_stamp
 from metabolomix.pipeline import request as request_mod
 from metabolomix.pipeline.request import request_fingerprint
 
@@ -421,6 +422,9 @@ def create_run(source_root: Path, request: dict, inputs: dict, *,
             "pipeline_root": str(pipeline_root.resolve()),
             "created_at": now,
             "updated_at": now,
+            # run を作ったサーバの版（起動の時に測った値。`version.build_stamp`）。工程を回す worker の
+            # 版は `worker.code_version`、受領は `code_version` に書く。
+            "created_by": build_stamp(),
         },
         "request": {
             "revision": 1,

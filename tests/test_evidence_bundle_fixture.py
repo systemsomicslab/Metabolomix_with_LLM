@@ -23,6 +23,9 @@ def test_fixture_matches_current_exporter(tmp_path):
         assert (tmp_path / "b" / name).read_bytes() == (FIXTURE / name).read_bytes(), name
     fresh = json.loads((tmp_path / "b" / "manifest.json").read_text(encoding="utf-8"))
     kept = json.loads((FIXTURE / "manifest.json").read_text(encoding="utf-8"))
+    # 書き出したサーバの版は、書き出したときのコードで変わる（見本には書かない）
+    for manifest in (fresh, kept):
+        manifest["exporter"].pop("code_version", None)
     assert {k: v for k, v in fresh.items() if k not in VOLATILE} == \
            {k: v for k, v in kept.items() if k not in VOLATILE}
 

@@ -41,9 +41,10 @@
 | [reanalysis.md](reanalysis.md) | 再解析 — spec で呼ぶツール（ハンドルの一覧・クローズは dataset.md） | 9 |
 | [quant.md](quant.md) | 定量 — 内部標準の正規化・極性の統合・特徴の選別（規則プラグインが要る） | 4 |
 
-合計 53 ツール。対象外は 5 ツール——レポート記録系 3（`record_objective` `write_report` `read_report`）＋
-サーバ自身の保守 1（`server_update`。配布先クローンの更新だけ）＋出力の意味の文書を読む 1（`docs_read`。リソースと同じ本文を返す）。
-登録ツール総数は 58（53 + 5）。
+合計 53 ツール。対象外は 4 ツール——レポート記録系 3（`record_objective` `write_report` `read_report`）＋
+出力の意味の文書を読む 1（`docs_read`。リソースと同じ本文を返す）。サーバ自身の更新は道具ではなく、配布の写しの
+スクリプト（`scripts/deploy.ps1`。DEPLOY.md）で run の合間に行う。
+登録ツール総数は 57（53 + 4）。
 
 ## 一気通貫の順序
 

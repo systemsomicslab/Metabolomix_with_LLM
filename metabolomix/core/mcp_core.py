@@ -81,13 +81,20 @@ def _first_writable_dir(candidates: list[Path]) -> Path:
 
 
 def _build_report_meta(analysis_id: str, dataset: str, status: str) -> dict:
-    """レポートの frontmatter メタを組み立てる。"""
+    """レポートの frontmatter メタを組み立てる。
+
+    `server` は起動の時に測ったサーバの版（`version.build_stamp`。どの版の道具で書いた報告か）。
+    """
+    from metabolomix.core.version import build_stamp
+
+    stamp = build_stamp()
     return {
         "type": "report",
         "analysis_id": analysis_id,
         "dataset": dataset,
         "date": _date.today().isoformat(),
         "status": status,
+        "server": {"version": stamp["label"], "commit": stamp["commit"], "dirty": stamp["dirty"]},
     }
 
 

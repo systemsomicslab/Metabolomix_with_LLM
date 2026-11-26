@@ -28,7 +28,9 @@ FLAT_OFF = dict(drift_mode="off", blank_min_ratio=None, detection_min_rate=None,
 V1_META_KEYS = {"contract_version", "exported_at", "source_mztab", "source_job", "id_space", "result_id",
                 "preprocess_id", "source_verification", "group_a", "n_a", "group_b", "n_b", "log2fc_sign",
                 "q_threshold", "log2fc_threshold", "log_transform", "preprocess", "n_features_total",
-                "n_with_inchikey", "n_unannotated"}
+                "n_with_inchikey", "n_unannotated",
+                # 書き出したサーバの版（起動の時に測った値。source の枠の末尾）
+                "code_version", "code_commit", "code_dirty"}
 NEW_META_KEYS = {"test", "effect_size_definition", "ci_level", "verdict_q_threshold", "equivalence_fc",
                  "bh_population", "bh_n", "q_interpretation", "p_adjust_method", "unit", "n_units_a", "n_units_b",
                  "mean_definition", "matrix_id", "rule_hash", "contrast_id", "significant_rule",

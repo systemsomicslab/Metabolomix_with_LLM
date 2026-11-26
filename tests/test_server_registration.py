@@ -37,6 +37,7 @@ import server
 # 再解析の統計の spec: dataset_analysis_run を追加(82→83)。
 # 再解析の合否・同族列・関係・証拠の束・質量精度・新しい知見の候補と診断イオン(83→90)。
 # 割れたアライメントスポットの検出: dataset_alignment_qc を追加(90→91)。
+# 動かす道具と作る道具を分ける: server_update を撤去（更新は配布の写しのスクリプト。58→57）。
 # B-2b Task 8: 旧 ARF / ARF2 / PAI2 / EIC のツール 26 本を撤去（82→56。計画の決めたこと 1）。
 # B-2b Task 2: 入口を load_dataset 1 本にまとめ（旧 ARF の load_dataset・dataset_load・
 # dataset_handle_open を統合）、dataset_handle_list / close を dataset_list / dataset_close へ改名（82→80）。
@@ -105,7 +106,6 @@ EXPECTED_TOOLS = sorted([
     "pipeline_sample_sheet",
     "console_method_candidates",
     "console_method_template",
-    "server_update",
     "docs_read",
 ])
 
