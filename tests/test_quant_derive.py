@@ -124,18 +124,26 @@ def test_register_merge_leaves_paths_none():
     assert handles.registry.get(hid).arf2_path is None
 
 
-def test_register_respects_limit(tmp_path, monkeypatch):
+def test_derived_handles_do_not_take_a_slot(tmp_path, monkeypatch):
+    """PM レビューの 7: 派生のハンドルは記録が無く追い出せないので上限に数えない（数えると、ほかのチャットに自分の
+    ハンドルを閉じさせる）。上限 1 で親が埋めていても派生を足せ、派生が何本あっても読み込みの枠は親の分だけ。"""
     use_config(monkeypatch, tmp_path, {"server.max_dataset_handles": 1})
     ds = _ds()
     session_state.session.dataset = ds
     src_id = session_state.session.current_handle_id
     src = handles.registry.get(src_id)
-    new = qd.derive(ds, matrix=ds.feature_matrix, detected=ds.detected_mask, state=_state())
-    with pytest.raises(DomainError) as exc:
-        qd.register(src, new, step="normalize", parent_handle_ids=[src_id])
-    assert exc.value.code == "DATASET_HANDLE_LIMIT"
-    assert session_state.session.current_handle_id == src_id
+    ids = []
+    for _ in range(3):
+        new = qd.derive(ds, matrix=ds.feature_matrix, detected=ds.detected_mask, state=_state())
+        ids.append(qd.register(src, new, step="normalize", parent_handle_ids=[src_id]))
+    assert session_state.session.current_handle_id == ids[-1]
+    assert all(not handles.registry.peek(i).counts_toward_limit for i in ids)
     assert handles.registry.peek(src_id) is src
+    # 記録の無い親（session）が枠を埋めているので、読み込みの枠は無い。断りは閉じるよう勧めず、ID を並べない
+    with pytest.raises(DomainError) as exc:
+        handles.registry.check_capacity()
+    assert exc.value.code == "DATASET_HANDLE_LIMIT"
+    assert "dataset_close" not in exc.value.message and "open_handles" not in exc.value.details
 
 
 def test_derive_realigns_reordered_subset_by_name():

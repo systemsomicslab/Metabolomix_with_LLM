@@ -208,7 +208,6 @@ def select(ds, *, adduct: ReferenceInput | None, apply_curation: bool = True,
         record_id = reuse["record_id"]
         audit_name = f"{record_id}{AUDIT_SUFFIX}"
     else:
-        qderive.check_capacity()  # 登録できない記録を残さない
         record = write_record(
             folder, "select", inputs=inputs, parent_ids=parents,
             settings={"adducts": adduct_info, "apply_curation": bool(apply_curation),

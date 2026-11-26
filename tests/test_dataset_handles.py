@@ -98,7 +98,8 @@ def test_handle_limit_refuses_when_nothing_can_be_evicted(monkeypatch, tmp_path,
                                                source={"kind": "session"}))
     err = _open(pos_mztab)
     assert err["error"]["code"] == "DATASET_HANDLE_LIMIT"
-    assert len(err["error"]["details"]["open_handles"]) == 1
+    # 閉じるよう勧めず、ほかのハンドルの ID も並べない（PM レビューの 7）
+    assert "open_handles" not in err["error"]["details"] and "dataset_close" not in err["error"]["message"]
 
 
 def test_close_then_list_and_get(pos_mztab):

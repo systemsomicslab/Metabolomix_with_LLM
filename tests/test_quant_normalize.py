@@ -373,7 +373,8 @@ def test_new_handle_keeps_resolved_polarity(tmp_path, monkeypatch):
         assert handles.registry.get(out["dataset_handle"]).polarity == "positive", skip_step
 
 
-def test_handle_capacity_checked_before_record(tmp_path, monkeypatch):
+def test_derived_handle_does_not_take_a_slot(tmp_path, monkeypatch):
+    """PM レビューの 7: 正規化の派生は上限に数えない。上限 1 を親が埋めていても、正規化も省略も派生を作れる。"""
     _point(tmp_path, monkeypatch)
     ds = _simple(tmp_path)
     session_state.session.dataset = ds
@@ -386,8 +387,8 @@ def test_handle_capacity_checked_before_record(tmp_path, monkeypatch):
         out = json.loads(qn.apply_tool(ds, None if skip_step else _ref(tmp_path), None,
                                        "positive", holder=session_state.session,
                                        parent_handle_id=parent, skip_step=skip_step))
-        assert out["error"]["code"] == "DATASET_HANDLE_LIMIT", skip_step
-    assert not (tmp_path / "analysis" / "reports").exists()  # 登録できない記録を残さない
+        assert "error" not in out, (skip_step, out)
+        assert handles.registry.peek(out["dataset_handle"]).counts_toward_limit is False
 
 
 def test_apply_and_skip_carry_exploratory(tmp_path, monkeypatch):

@@ -348,7 +348,7 @@ def test_in_flight_load_fills_the_last_slot(tmp_path, fresh_state, gate, monkeyp
     assert "load_id" not in out
     assert out["error"]["code"] == "DATASET_HANDLE_LIMIT"
     assert out["error"]["details"]["loading"] == 1
-    assert out["error"]["details"]["open_handles"] == []
+    assert "open_handles" not in out["error"]["details"]
     assert gate.state.calls == 1  # 2 本目は読み込みを始めていない
 
     gate.release.set()

@@ -189,6 +189,9 @@ class DatasetHandle:
         self.dcl_path = dcl_path
         self.created_seq = 0
         self.last_used_seq = 0
+        # 上限に数えるか。定量の派生（`source.kind == "quant"`）は数えない: 記録が無いので追い出せず、数えると
+        # 上限を埋めて、ほかのチャットに自分のハンドルを閉じさせることになる（PM レビューの 7）
+        self.counts_toward_limit = self.source.get("kind") != "quant"
         # `lock` を持っている長い仕事（`handle_dispatch.LONG_RUNNING`）: `{"job_id", "tool", "since"}`。
         # 仕事の受付のスレッドがロックを取ってから放す前まで置く。ロックを待ちきれなかったほかの呼び出しの
         # `HANDLE_BUSY` がこれを名指す（ロックの外から読む。読むだけなので食い違っても封筒の文面だけ）。
@@ -298,15 +301,19 @@ class HandleRegistry:
     def _in_memory(self) -> list[DatasetHandle]:
         return [h for h in self._handles.values() if not h.evicted]
 
+    def _counted(self) -> list[DatasetHandle]:
+        """上限に数える、メモリにあるハンドル（定量の派生を除く）。"""
+        return [h for h in self._in_memory() if h.counts_toward_limit]
+
     def _evict_until(self, room: int, *, keep: DatasetHandle | None = None) -> None:
         """メモリにあるハンドルが `room` 本以下になるまで、記録のある（`saved`）ハンドルを古く使った順に追い出す。
 
         ロックを取れない（ほかのスレッドが使っている）ハンドル・このスレッドが既にロックを持つ（使っている途中の）
         ハンドル・`keep` は追い出さない。`self._lock` を持って呼ぶ。"""
-        candidates = sorted((h for h in self._in_memory() if h.saved and h is not keep),
+        candidates = sorted((h for h in self._counted() if h.saved and h is not keep),
                             key=lambda h: h.last_used_seq)
         for handle in candidates:
-            if len(self._in_memory()) <= room:
+            if len(self._counted()) <= room:
                 return
             if handle.lock._is_owned() or not handle.lock.acquire(blocking=False):
                 continue
@@ -325,28 +332,24 @@ class HandleRegistry:
             self._evict_until(limit, keep=keep)
 
     def _refuse_if_full(self, *, loading: int = 0) -> None:
-        """メモリにあるハンドルと `loading`（読み込み中の枠）の和が上限なら、記録のあるハンドルを古く使った順に
-        追い出して空ける。空かなければ（記録の無いハンドルだけ・どれも使用中）`DATASET_HANDLE_LIMIT`。
-        `self._lock` を持って呼ぶ。"""
+        """上限に数えるハンドル（`_counted`）と `loading`（読み込み中の枠）の和が上限なら、記録のあるハンドルを
+        古く使った順に追い出して空ける。空かなければ（使用中・記録が無い）`DATASET_HANDLE_LIMIT`。
+
+        断りの文は「閉じる」を勧めず、ほかのハンドルの ID も並べない（ほかのチャットの解析のハンドルを閉じさせない。
+        PM レビューの 7）。待つか上限を上げるかだけを言う。`self._lock` を持って呼ぶ。"""
         limit = max_handles()
-        if len(self._in_memory()) + loading >= limit:
+        if len(self._counted()) + loading >= limit:
             self._evict_until(limit - loading - 1)
-        if len(self._in_memory()) + loading >= limit:
-            # 追い出せない（記録の無い・使用中の）ハンドルだけで埋まっている
-            if loading:
-                counted = (f"メモリにあるハンドル（{len(self._in_memory())}。記録が無いか使用中で追い出せない）と"
-                           f"読み込み中の受付（{loading}）の和")
-                remedy = "dataset_close で閉じるか、読み込みが終わるのを待ってください"
-            else:
-                counted = "メモリにあるハンドル（記録が無いか使用中で追い出せない）"
-                remedy = "dataset_close で閉じてください"
+        if len(self._counted()) + loading >= limit:
+            # 追い出せない（使用中の・記録の無い）ハンドルだけで埋まっている
+            waiting = "読み込み中の受付と、" if loading else ""
             raise DomainError(
                 "DATASET_HANDLE_LIMIT",
-                f"{counted}が上限（{limit}）に達しています。使い終えたハンドルを {remedy}（上限は "
-                f"{user_config.config_file_path().name} の {user_config.config_key(MAX_HANDLES_SETTING)} "
+                f"メモリに置けるデータセットの上限（{limit}）に達していて、{waiting}ほかの呼び出しが使っている"
+                "（または記録が無く読み直せない）ハンドルしか無いので、今は空けられません。少し待って呼び直してください"
+                f"（上限は {user_config.config_file_path().name} の {user_config.config_key(MAX_HANDLES_SETTING)} "
                 "で変えられます）。",
-                {"open_handles": self._open_ids(), "max_handles": limit,
-                 **({"loading": loading} if loading else {})})
+                {"max_handles": limit, **({"loading": loading} if loading else {})})
 
     def check_capacity(self) -> None:
         """もう 1 本足せるかを読み込みの**前に**確かめる（上限なら `DATASET_HANDLE_LIMIT`）。
@@ -387,7 +390,8 @@ class HandleRegistry:
         呼び出し側が `release` する）。
         """
         with self._lock:
-            self._refuse_if_full()
+            if handle.counts_toward_limit:
+                self._refuse_if_full()
             self._consume(reservation)
             seq = next(self._seq)
             handle.created_seq = handle.last_used_seq = seq

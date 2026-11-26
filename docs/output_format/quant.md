@@ -66,7 +66,6 @@ gap-fill（検出されず MS-DIAL が補った値）のセルも**値は計算�
 `QUANT_ALREADY_SELECTED`（選別済みのデータセットは正規化しない）・
 `QUANT_ALREADY_MERGED`（陽陰を統合したデータセットは正規化しない。§1。`details` に `record_id` と `parent_handles`）・
 `QUANT_CURATION_UNREADABLE`（キュレーションの記録が読めない。`apply_curation=False` で進められる）・
-`DATASET_HANDLE_LIMIT`（新しいハンドルを足せない。記録を書く前に止める）・
 `QUANT_NEEDS_DETECTION`（検出の印が無い入力）・`QUANT_MERGE_STATE_MISMATCH`（正規化の状態が陽陰で違う。`details.differs` と `details.normalize`）・
 `QUANT_MERGE_SAMPLE_CONFLICT`（同じ試料の群・役割が陽陰で食い違う）・
 `QUANT_REFERENCE_NOT_FOUND`。ハンドルのロックを待ちきれなければ、どのツールも何もせずに `HANDLE_BUSY` を返す（`core.md` の「ハンドルが塞がっている」）。

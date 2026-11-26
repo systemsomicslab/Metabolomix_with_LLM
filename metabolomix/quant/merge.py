@@ -383,7 +383,6 @@ def merge(pos_ds, neg_ds, *, mapping_rows: list[dict] | None = None,
     normalize = {"positive": normalize_status(pos_state), "negative": normalize_status(neg_state)}
     n_pos, n_neg = len(pos_ds.feature_ids), len(neg_ds.feature_ids)
     counts = {"positive": n_pos, "negative": n_neg, "merged": n_pos + n_neg}
-    qderive.check_capacity()  # 登録できない記録を残さない
     # 記録 ID は記録を書いてから入れる（陽陰の測定の比較は、統合したデータセットが読む値で行うため）
     state = qderive.quant_state(
         normalized=bool(pos_state.get("normalized")), method=pos_state.get("method"),

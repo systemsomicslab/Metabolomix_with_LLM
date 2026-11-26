@@ -204,8 +204,9 @@ metabolomix/tools/     形式に紐づかない MCP 公開層（入口・試料�
   （`max_dataset_handles`）はメモリに置くデータセットの数で、超えたら古く使ったものを追い出し
   （`DatasetHandle.evict`）、次に `handle.dataset` を読むときに記録から読み直す（入力が変わっていれば
   `DATASET_HANDLE_STALE`）。再起動の後も ID を渡せば記録から開き直す（`registry.get` / `peek`）。
-  記録の無いハンドル（`session.dataset = ds`・定量の派生）は追い出さず、それで埋まれば
-  `DATASET_HANDLE_LIMIT`。ほかのハンドルを覗くだけの処理は `handle.loaded_dataset`（読み直さない）を読む。
+  記録の無いハンドル（`session.dataset = ds`・定量の派生）は追い出さない。定量の派生は上限に数えない
+  （`counts_toward_limit`。数えると、ほかのチャットに自分のハンドルを閉じさせる）。空けられなければ
+  `DATASET_HANDLE_LIMIT`（待つか上限を上げる。閉じる勧めもハンドルの一覧も出さない）。ほかのハンドルを覗くだけの処理は `handle.loaded_dataset`（読み直さない）を読む。
   直近のハンドルが閉じられたら `session.dataset` は `None`
   （`missing_state`）で、開いている別のハンドルへ黙って落とさない。`handles.registry` は
   module 修飾で読む（conftest がテストごとに差し替える）。

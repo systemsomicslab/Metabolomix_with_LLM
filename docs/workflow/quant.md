@@ -16,7 +16,8 @@
 `HANDLE_BUSY`（`mcp_errors.handle_busy()`。ロックを持つ呼び出しがあればその `job_id` と道具）。
 
 4 ツールとも入力は MS-DIAL の解析フォルダから読んだデータセットだけ（`metabolomix/quant/table.py` の `require_msdial_source()`。
-ほかは `QUANT_SOURCE_UNSUPPORTED`）。記録を書く工程は、書く前に `derive.py` の `check_capacity()` で新しいハンドルを足せるかを確かめる。
+ほかは `QUANT_SOURCE_UNSUPPORTED`）。派生のハンドルは上限に数えない（`core/handles.py` の `DatasetHandle.counts_toward_limit`）ので、
+記録を書く工程は上限で断らない。
 
 ## dataset_quant_preview
 
