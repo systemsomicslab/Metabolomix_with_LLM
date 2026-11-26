@@ -64,7 +64,8 @@ run の上書きに重ね(`method_keys.merge_overrides`。同じ受け先の別�
 試料の表は元の run の中の写し、共有の項目と生データのフォルダは元の run のもの。写しを持たない古い run は外の原本を元の
 sha256 で確かめ、変わっていれば `PIPELINE_SOURCE_CHANGED`。LBM・MSP・Console の実行体は手順 8 の `inspect_inputs` が今の設定から
 解くので、`_prepare_run` が全単位の計画の後に `_assert_same_tools` で元の run の sha256 と比べ、違えば `PIPELINE_SOURCE_CHANGED`
-(`details.changed` に極性・どれ・ファイル名。run を作らない)。要求ファイルは読まず(`resolve_request(request_file=False)`)、
+(`details.changed` に極性・どれと、LBM・MSP は sha256 の先頭 12 桁 `origin_sha256` / `current_sha256`〔ファイル名は出さない〕、
+Console の実行体はファイル名 `origin_file` / `current_file`。run を作らない)。要求ファイルは読まず(`resolve_request(request_file=False)`)、
 内部のキー `derived_from`(`{"pipeline_id", "pipeline_path"}`)を足す: 要求の hash に元の run の ID が入り、`create_run` が
 `identity.derived_from` に写す。新しい run は元の run と同じ `<生データのフォルダ>/runs/` に置く。旧 v1 の run は
 `PIPELINE_RUN_LEGACY`。

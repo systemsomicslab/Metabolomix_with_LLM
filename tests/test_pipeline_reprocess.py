@@ -385,7 +385,8 @@ def test_the_receipt_compares_a_reprocessed_run_with_its_origin(tmp_path, monkey
 
 def test_reprocess_refuses_when_the_library_or_the_console_changed(tmp_path, monkeypatch):
     """PM レビューの 6: 処理し直しは LBM・MSP・Console の実行体を今の設定から解くので、元の run と中身が違えば断る
-    （違いが method_overrides のせいに見えないように）。何が違うかをファイル名だけで返し、run を作らない。"""
+    （違いが method_overrides のせいに見えないように）。何が違うかを、ライブラリは sha256 の先頭 12 桁だけ（ファイル名も
+    出さない）、実行体はファイル名で返し、run を作らない。"""
     source, origin = _origin(tmp_path, monkeypatch)
     runs_before = sorted(p.name for p in origin.parent.iterdir())
     lbm = source["root"] / "fake.lbm2"
@@ -395,16 +396,23 @@ def test_reprocess_refuses_when_the_library_or_the_console_changed(tmp_path, mon
         service.plan_pipeline(origin, {"method_overrides": {"Minimum peak height": 50000}})
     exc = excinfo.value
     assert exc.code == "PIPELINE_SOURCE_CHANGED"
-    assert [(c["polarity"], c["which"], c["origin_file"], c["current_file"]) for c in exc.details["changed"]] == [
-        ("negative", "lbm", "fake.lbm2", "fake.lbm2")]
-    assert str(source["root"]) not in json.dumps(exc.details["changed"])
+    import hashlib
+    [lbm_change] = exc.details["changed"]
+    assert (lbm_change["polarity"], lbm_change["which"]) == ("negative", "lbm")
+    assert lbm_change["origin_sha256"] == hashlib.sha256(original).hexdigest()[:12]
+    assert lbm_change["current_sha256"] == hashlib.sha256(b"another-lbm-library").hexdigest()[:12]
+    # PM レビューの 6 の追い: 研究室のライブラリはパスもファイル名も出さない
+    assert "origin_file" not in lbm_change and "current_file" not in lbm_change
+    assert str(source["root"]) not in json.dumps(exc.details) and "fake.lbm2" not in json.dumps(exc.details)
+    assert "fake.lbm2" not in exc.message
     assert sorted(p.name for p in origin.parent.iterdir()) == runs_before        # run を作らない
     lbm.write_bytes(original)
     exe = Path(source["exe"])
     exe.write_bytes(exe.read_bytes() + b"-rebuilt")
     with pytest.raises(DomainError) as excinfo:
         service.plan_pipeline(origin, {"method_overrides": {"Minimum peak height": 50000}})
-    assert [c["which"] for c in excinfo.value.details["changed"]] == ["exe"]
+    [exe_change] = excinfo.value.details["changed"]
+    assert exe_change["which"] == "exe" and exe_change["origin_file"] == exe_change["current_file"] == exe.name
     exe.write_bytes(exe.read_bytes()[: -len(b"-rebuilt")])
     planned = service.plan_pipeline(origin, {"method_overrides": {"Minimum peak height": 50000}})
     assert Path(planned["pipeline_path"]) != origin

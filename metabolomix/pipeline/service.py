@@ -458,8 +458,10 @@ def _assert_same_tools(origin_inputs: dict, plans: dict, origin_root: str) -> No
 
     この 3 つは今の設定（`[library]` / `[msdial] exe`）やメソッドの宣言から解くので、run の後に設定や原本が変わると、
     元の run との違い（`versus_origin`）が `method_overrides` のせいに見える。違えば `PIPELINE_SOURCE_CHANGED`
-    （`details.changed` に極性・どれ・ファイル名だけ。研究室のライブラリのパスは出さない）。元の run が sha256 を
-    持たない入力（使っていない・古い run）は比べない。
+    （`details.changed` に極性・どれと、LBM・MSP は sha256 の先頭 12 桁〔`origin_sha256` / `current_sha256`〕、Console の
+    実行体はファイル名〔`origin_file` / `current_file`〕。研究室のライブラリはパスもファイル名も出さない: チャットが報告に
+    写すと追跡される記録に入るため。PM レビューの 6 の追い）。元の run が sha256 を持たない入力（使っていない・古い run）は
+    比べない。
     """
     changed = []
     for polarity, plan in plans.items():
@@ -468,8 +470,12 @@ def _assert_same_tools(origin_inputs: dict, plans: dict, origin_root: str) -> No
             before, after = origin.get(key) or {}, plan.get(key) or {}
             if not before.get("sha256") or before.get("sha256") == after.get("sha256"):
                 continue
-            changed.append({"polarity": polarity, "which": key, "label": label,
-                            "origin_file": _file_name(before), "current_file": _file_name(after)})
+            entry = {"polarity": polarity, "which": key, "label": label}
+            if key in _LIBRARY_TOOLS:
+                entry.update(origin_sha256=_short_sha(before), current_sha256=_short_sha(after))
+            else:
+                entry.update(origin_file=_file_name(before), current_file=_file_name(after))
+            changed.append(entry)
     if changed:
         names = "、".join(sorted({c["label"] for c in changed}))
         raise DomainError(
@@ -478,6 +484,15 @@ def _assert_same_tools(origin_inputs: dict, plans: dict, origin_root: str) -> No
             "このまま進めると元の run との違いが上書きのせいに見えます。元の run と同じファイルに戻すか、"
             "生データのフォルダから新しい run として pipeline_run を呼んでください。",
             {"which": names, "changed": changed, "origin": origin_root})
+
+
+#: 研究室のライブラリ（違いを sha256 の先頭だけで示し、ファイル名を出さない）。
+_LIBRARY_TOOLS = ("lbm", "msp")
+
+
+def _short_sha(entry: dict) -> str | None:
+    digest = entry.get("sha256")
+    return str(digest)[:12] if digest else None
 
 
 def _file_name(entry: dict) -> str | None:
