@@ -43,6 +43,7 @@ from __future__ import annotations
 
 import functools
 import inspect
+import json
 import time
 
 import anyio
@@ -156,6 +157,28 @@ def _restore_failed(handle, name: str | None) -> str | None:
     return None
 
 
+def _with_reload_notes(payload, handle, was_evicted: bool):
+    """追い出していたハンドルをこの呼び出しで記録から読み直したなら、読み直しの注記（`load_notes`）を戻り値の
+    `reload_notes` に足す（読み直しで新しく分かったこと〔タグやフラグが読めない等〕を黙らない。PM レビューの 17）。
+    JSON の object の戻り値だけ（画像などはそのまま）。注記が無ければ足さない。"""
+    if not was_evicted or handle.evicted:
+        return payload
+    notes = list(getattr(handle.loaded_dataset, "load_notes", None) or [])
+    if not notes or not isinstance(payload, str):
+        return payload
+    try:
+        body = json.loads(payload)
+    except ValueError:
+        return payload
+    if not isinstance(body, dict) or "reload_notes" in body:
+        return payload
+    body["reload_notes"] = {
+        "dataset_handle": handle.handle_id, "n": len(notes), "first": notes[:3],
+        "note": "このハンドルはメモリから追い出されていたので、この呼び出しで記録から読み直した。その読み込みの注記"
+                "（全量は dataset_status の load_notes）。"}
+    return json_payload(body)
+
+
 def _call_locked(fn, kwargs: dict, *, queue: bool = False, name: str | None = None):
     handle = handles.registry.peek(kwargs.get("dataset_handle"))
     if handle is None:
@@ -165,10 +188,11 @@ def _call_locked(fn, kwargs: dict, *, queue: bool = False, name: str | None = No
     if busy is not None:
         return busy
     try:
+        was_evicted = handle.evicted
         failed = _restore_failed(handle, name)
         if failed is not None:
             return failed
-        return fn(**kwargs)
+        return _with_reload_notes(fn(**kwargs), handle, was_evicted)
     finally:
         handles.persist(handle)
         _release(handle)
@@ -192,11 +216,12 @@ def _call_pinned(fn, kwargs: dict, handle, *, queue: bool = False, name: str | N
                 f"この呼び出しが動く前に、直近のデータセットのハンドル {handle.handle_id} が"
                 "閉じられました。何もしていません（別のハンドルへは落としていません）。"
                 "load_dataset で読み直すか、呼び直してください。")
+        was_evicted = handle.evicted
         failed = _restore_failed(handle, name)
         if failed is not None:
             return failed
         with session_state.pinned_handle(handle.handle_id):
-            return fn(**kwargs)
+            return _with_reload_notes(fn(**kwargs), handle, was_evicted)
     finally:
         handles.persist(handle)
         _release(handle)

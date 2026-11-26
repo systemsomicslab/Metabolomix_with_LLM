@@ -422,6 +422,11 @@ class HandleRegistry:
             handle.last_used_seq = next(self._seq)
             return handle
 
+    def holds(self, handle) -> bool:
+        """`handle` がまだ登録簿にあるか（閉じられていないか）。記録は読まない。"""
+        with self._lock:
+            return self._handles.get(getattr(handle, "handle_id", None)) is handle
+
     def peek(self, handle_id) -> DatasetHandle | None:
         """使用の記録を動かさずに引く（無ければ None。記録だけがあるハンドルは追い出した状態で登録する）。"""
         with self._lock:
@@ -432,14 +437,16 @@ class HandleRegistry:
             if handle_id not in self._handles:
                 self._from_disk(handle_id)      # 再起動の前に開いた（記録だけの）ハンドルも閉じられる
             handle = self._handles.pop(handle_id, None)
-        if handle is not None and persistence is not None:
-            persistence.delete(handle_id)   # 閉じたハンドルは再起動の後も開き直さない
         if handle is None:
             raise DomainError(
                 "DATASET_HANDLE_NOT_FOUND",
                 f"ハンドル {handle_id!r} は開いていません。",
                 {"dataset_handle": handle_id, "open_handles": self._open_ids()})
         with handle.lock:
+            # 記録はハンドルのロックの下で消す: 走っている呼び出しの後片付けの `persist` と順番をそろえ、閉じた
+            # ハンドルの記録を書き戻させない（`persist` は登録簿に無いハンドルを書かない。PM レビューの 17）
+            if persistence is not None:
+                persistence.delete(handle_id)   # 閉じたハンドルは再起動の後も開き直さない
             handle.close()
 
     def list(self) -> list[DatasetHandle]:
@@ -508,8 +515,11 @@ registry = HandleRegistry()
 
 def persist(handle) -> None:
     """ハンドルの読み込みの指定を書き直す（変わっていなければ書かない。記録の無いハンドル・仕組みが無いなら何もしない）。
-    書けなくても呼び出しは止めない（次の呼び出しで書き直す）。ハンドルのロックを持って呼ぶ。"""
-    if persistence is None or handle is None or handle.evicted:
+    書けなくても呼び出しは止めない（次の呼び出しで書き直す）。ハンドルのロックを持って呼ぶ。
+
+    登録簿に無い（閉じた）ハンドルは書かない: `dataset_close` の呼び出しの後片付けや、閉じられる前に走っていた呼び出しが
+    記録を書き戻すと、閉じたハンドルが再起動の後に開き直る（PM レビューの 17）。"""
+    if persistence is None or handle is None or handle.evicted or not registry.holds(handle):
         return
     try:
         persistence.save(handle)

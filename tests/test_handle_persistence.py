@@ -176,3 +176,38 @@ def test_figure_caption_names_the_handle(tmp_path):
     hid = _load(_folder(tmp_path / "a"))
     caption = _holder.identity_caption(handles.registry.get(hid))
     assert caption == f"a (positive) · {hid}"
+
+
+
+def test_closing_a_loaded_handle_does_not_write_its_record_back(tmp_path):
+    """PM レビューの 17: 読み込んだ（追い出していない）ハンドルを dataset_close で閉じても、呼び出しの後片付けの
+    persist が記録を書き戻さない（再起動の後に開き直らない）。"""
+    hid = _load(_folder(tmp_path / "a"))
+    closed = json.loads(_call("dataset_close", dataset_handle=hid))
+    assert closed["status"] == "success"
+    assert not (_handle_store.handles_dir() / f"{hid}.json").exists()
+    _restart()
+    again = json.loads(_call("dataset_status", dataset_handle=hid))
+    assert again["error"]["code"] == "DATASET_HANDLE_NOT_FOUND"
+
+
+def test_a_call_that_reloads_an_evicted_handle_returns_the_load_notes(tmp_path, monkeypatch):
+    """PM レビューの 17: 追い出したハンドルをこの呼び出しで読み直したら、その読み込みの注記を `reload_notes` で返す。"""
+    hid = _load(_folder(tmp_path / "a"))
+    handle = handles.registry.get(hid)
+    with handle.lock:
+        handle.evict()
+    original = handles.persistence.restore
+
+    def restore(h):
+        original(h)
+        h.loaded_dataset.load_notes.append("読み直しで分かったこと")
+
+    monkeypatch.setattr(handles.persistence, "restore", restore)
+    out = json.loads(_call("dataset_status", dataset_handle=hid))
+    notes = handle.loaded_dataset.load_notes
+    assert out["reload_notes"]["dataset_handle"] == hid and "読み直しで分かったこと" in notes
+    assert out["reload_notes"]["n"] == len(notes) and out["reload_notes"]["first"] == notes[:3]
+    # 読み直さない呼び出しには付かない
+    again = json.loads(_call("dataset_status", dataset_handle=hid))
+    assert "reload_notes" not in again
