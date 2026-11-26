@@ -1,0 +1,145 @@
+"""同定を「名前と証拠の水準の組」として持つ（r2 の 12）。
+
+MS-DIAL の注釈は、確かな名前（MS/MS がライブラリと閾値を超えて一致）と、弱い一致（`low score:`）・MS/MS を
+使わない m/z と RT だけの一致（`no MS2:` / `w/o MS2:`）が同じ「名前」の欄に並ぶ。mzTab-M では印は SML の名前に
+だけ付き、SME の名前には付かない。さらに脂質（研究室 MSP と LBM）の注釈は、弱い一致でも名前に印を付けない
+（r2 の MTBLS6965: `Cer 12:1;O3/18:2(2OH)` は MS/MS があるが一致していない）。そこで水準は名前の印ではなく、
+MS-DIAL の判定の欄（SML の `opt_global_ms2_presence` / `opt_global_spectrum_matched`、`.arf2` の代表の
+`is_spectrum_match`）から先に決め、欄が無いときだけ名前の印を読む。
+
+水準（`LEVELS`。差の書き出しの契約 v2 の `id_evidence` と同じ値。注釈なしは内部だけ）:
+
+- `msms_matched`: MS/MS がライブラリと閾値を超えて一致した。
+- `msms_low_score`: MS/MS はあるが一致が弱い（MS-DIAL の `low score:`、脂質の印の無い不一致）。
+- `ms1_only`: MS/MS を使わず m/z と RT だけで合わせた（`no MS2:` / `w/o MS2:`）。
+- `curated`: キュレーションで置き換えた（`curation.apply.identity_for`）。
+- `unannotated`: 名前が無い（内部だけ。書き出しの行には出ない）。
+
+`library_msms_qualify` で判定し直したもの（`record_requalification`）があれば、それを先に使う（`qualified` →
+`msms_matched`、`not_qualified` → `msms_low_score`）。
+
+表で名前を出すときは `display_name`: `msms_matched` と `curated` は名前そのもの、それに届かない名前は
+`m/z@RT（候補 X、MS1 のみ）` の形にして、確かな名前と取り違えさせない。
+"""
+from __future__ import annotations
+
+import re
+
+__all__ = ["LEVELS", "CONTRACT_LEVELS", "LEVEL_TEXT", "split_marker", "feature_evidence",
+           "id_evidence", "display_name", "record_requalification", "level_counts"]
+
+LEVELS = ("msms_matched", "msms_low_score", "ms1_only", "curated", "unannotated")
+#: 差の書き出しの契約 v2 の `id_evidence` がとる値（注釈なしの行は書き出さない）。
+CONTRACT_LEVELS = ("msms_matched", "msms_low_score", "ms1_only", "curated")
+#: 表の候補の書き方（`display_name`）。
+LEVEL_TEXT = {"msms_low_score": "MS/MS の一致が弱い", "ms1_only": "MS1 のみ"}
+
+_MARKER = re.compile(r"^\s*(low score|no MS2|w/o MS2)\s*:\s*", re.IGNORECASE)
+_MARKER_LEVEL = {"low score": "msms_low_score", "no ms2": "ms1_only", "w/o ms2": "ms1_only"}
+#: 判定し直しの結果の置き場（DatasetState の属性）。
+_REQUALIFIED_ATTR = "identity_requalified"
+
+
+def split_marker(name) -> tuple[str | None, str | None]:
+    """MS-DIAL の名前の確からしさの印を外す。`(印の水準, 印を外した名前)`。印が無ければ `(None, 名前)`。"""
+    if name is None:
+        return None, None
+    text = str(name).strip()
+    if not text or text.lower() == "null":
+        return None, None
+    match = _MARKER.match(text)
+    if not match:
+        return None, text
+    rest = text[match.end():].strip()
+    return _MARKER_LEVEL[match.group(1).lower()], rest or None
+
+
+def _level_from_flags(annotation: dict) -> str | None:
+    """MS-DIAL の判定の欄（mzTab の SML 拡張列・`.arf2` の代表）から。欄が無ければ None。"""
+    matched = annotation.get("spectrum_matched")
+    presence = annotation.get("ms2_presence")
+    if matched is True:
+        return "msms_matched"
+    if matched is False:
+        return "msms_low_score" if presence is True else "ms1_only" if presence is False else None
+    return None
+
+
+def record_requalification(ds, feature_id, *, verdict: str, rule_hash: str | None,
+                           name: str | None = None, inchikey: str | None = None) -> None:
+    """`library_msms_qualify` の判定をデータセットに残す（同じ特徴は後の判定で置き換える）。
+
+    `qualified` / `not_qualified` だけを残す（`not_evaluable` は MS-DIAL の判定のまま）。"""
+    if verdict not in ("qualified", "not_qualified"):
+        return
+    store = getattr(ds, _REQUALIFIED_ATTR, None)
+    if store is None:
+        store = {}
+        setattr(ds, _REQUALIFIED_ATTR, store)
+    store[str(feature_id)] = {"verdict": verdict, "rule_hash": rule_hash, "name": name,
+                              "inchikey": inchikey}
+
+
+def feature_evidence(ds, fid, *, curated: dict | None = None) -> dict:
+    """特徴 1 つの同定の組 `{level, name, source}`。
+
+    `name` は印を外した名前（無ければ None）。`source` は水準を決めた根拠: `curation` / `requalified` /
+    `msdial_flags` / `msdial_marker` / `sme`（判定の欄も印も無く、SME の同定がある）/ `name_only` / `none`。
+    `curated` はキュレーションで置き換えた同定（`{name, inchikey}`。書き出しと根拠バンドルが渡す）。
+    """
+    key = str(fid)
+    if curated is not None:
+        return {"level": "curated", "name": curated.get("name"), "source": "curation"}
+    meta = (getattr(ds, "feature_metadata", None) or {}).get(fid) or {}
+    annotation = (getattr(ds, "feature_annotations", None) or {}).get(fid) or {}
+    marker, sml_name = split_marker(annotation.get("name"))
+    _, sme_name = split_marker(meta.get("name"))
+    name = sme_name or sml_name
+    requalified = (getattr(ds, _REQUALIFIED_ATTR, None) or {}).get(key)
+    if requalified is not None:
+        level = "msms_matched" if requalified["verdict"] == "qualified" else "msms_low_score"
+        return {"level": level, "name": requalified.get("name") or name, "source": "requalified"}
+    if not name and not annotation.get("ambiguous"):
+        return {"level": "unannotated", "name": None, "source": "none"}
+    flagged = _level_from_flags(annotation)
+    if flagged is not None:
+        return {"level": flagged, "name": name, "source": "msdial_flags"}
+    if marker is not None:
+        return {"level": marker, "name": name, "source": "msdial_marker"}
+    if (getattr(ds, "feature_candidates", None) or {}).get(fid):
+        return {"level": "msms_matched", "name": name, "source": "sme"}
+    if not name:
+        return {"level": "unannotated", "name": None, "source": "none"}
+    return {"level": "ms1_only", "name": name, "source": "name_only"}
+
+
+def id_evidence(ds, fid, *, curated: dict | None = None) -> str:
+    """特徴 1 つの水準（`LEVELS` のどれか）。"""
+    return feature_evidence(ds, fid, curated=curated)["level"]
+
+
+def _fmt(value, spec: str) -> str:
+    try:
+        return format(float(value), spec)
+    except (TypeError, ValueError):
+        return "?"
+
+
+def display_name(ds, fid, *, curated: dict | None = None) -> str:
+    """表に出す名前。`msms_matched` と `curated` は名前そのもの、それに届かない名前は
+    `m/z@RT（候補 X、MS1 のみ）`（RT は分）。名前が無ければ空。"""
+    evidence = feature_evidence(ds, fid, curated=curated)
+    name = evidence["name"] or ""
+    if evidence["level"] in ("msms_matched", "curated") or not name:
+        return name
+    meta = (getattr(ds, "feature_metadata", None) or {}).get(fid) or {}
+    where = f"{_fmt(meta.get('mz'), '.4f')}@{_fmt(meta.get('rt'), '.2f')}"
+    return f"{where}（候補 {name}、{LEVEL_TEXT[evidence['level']]}）"
+
+
+def level_counts(ds, feature_ids=None) -> dict[str, int]:
+    """水準ごとの特徴の数（`LEVELS` の順。0 も並べる）。"""
+    counts = dict.fromkeys(LEVELS, 0)
+    for fid in (ds.feature_ids if feature_ids is None else feature_ids):
+        counts[id_evidence(ds, fid)] += 1
+    return counts

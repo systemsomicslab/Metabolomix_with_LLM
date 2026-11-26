@@ -1,4 +1,4 @@
-"""massbank-context が写して読む見本のバンドル v3 が、今の書き出しと一致し続けること。"""
+"""massbank-context が写して読む見本のバンドル v4 が、今の書き出しと一致し続けること（v3 の見本は固定）。"""
 from __future__ import annotations
 
 import csv
@@ -7,7 +7,9 @@ from pathlib import Path
 
 from tests.evidence_bundle_fixture import build_fixture_bundle
 
-FIXTURE = Path(__file__).parent / "fixtures" / "evidence_bundle_v3"
+FIXTURE = Path(__file__).parent / "fixtures" / "evidence_bundle_v4"
+#: v3 の見本（massbank-context が v3 も読み続ける）。書き出しはもう v3 を作らないので、作り直さずに残す。
+FIXTURE_V3 = Path(__file__).parent / "fixtures" / "evidence_bundle_v3"
 VOLATILE = ("exported_at", "source_analysis_id", "provenance")
 
 
@@ -40,9 +42,22 @@ def test_fixture_covers_the_cases_massbank_context_reads():
     adducts = {r["adduct"] for r in _tsv(FIXTURE / "features.tsv")}
     assert "" in adducts and adducts - {""}
     manifest = json.loads((FIXTURE / "manifest.json").read_text(encoding="utf-8"))
-    assert manifest["contract_version"] == 3 and manifest["comparison"]["polarity"] == "positive"
+    assert manifest["contract_version"] == 4 and manifest["comparison"]["polarity"] == "positive"
+    assert manifest["exporter"]["version"] == "evidence-v4"
+    features = _tsv(FIXTURE / "features.tsv")
+    assert {r["quantity_judgeable"] for r in features} == {"true", "false"}
+    blank = next(r for r in features if r["quantity_judgeable"] == "false")
+    assert blank["log2fc"] == blank["p_value"] == blank["q_value"] == "" and blank["detected_b"] == "0"
+    levels = {r["id_evidence"] for r in _tsv(FIXTURE / "annotations.tsv")}
+    assert {"msms_matched", "msms_low_score"} <= levels
+
+
+def test_v3_fixture_is_kept_unchanged():
+    manifest = json.loads((FIXTURE_V3 / "manifest.json").read_text(encoding="utf-8"))
+    assert manifest["contract_version"] == 3 and manifest["exporter"]["version"] == "evidence-v3"
+    assert "quantity_judgeable" not in (FIXTURE_V3 / "features.tsv").read_text(encoding="utf-8")
 
 
 def test_fixture_has_no_local_paths():
-    text = "".join(p.read_text(encoding="utf-8") for p in FIXTURE.iterdir())
+    text = "".join(p.read_text(encoding="utf-8") for d in (FIXTURE, FIXTURE_V3) for p in d.iterdir())
     assert ":\\" not in text and ":/" not in text.replace("file:///", "")

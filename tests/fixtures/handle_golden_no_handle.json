@@ -4,6 +4,9 @@
    "n_by_contrast": {
     "RA_vs_HC": 3
    },
+   "n_not_judgeable_by_contrast": {
+    "RA_vs_HC": 0
+   },
    "name": "matrix",
    "p_adjust_method": "bh",
    "q_interpretation": "discovery_fdr"
@@ -38,10 +41,16 @@
     "n_tested": 3,
     "presence": {
      "available": false,
+     "n_presence_only": 0,
+     "n_presence_only_q_below": null,
      "n_q_below": null
     },
     "reference": "HC",
     "test": "RA",
+    "verdict_reasons": {
+     "ci_within_equivalence": 2,
+     "q_below_threshold": 1
+    },
     "verdicts": {
      "changed": 1,
      "inconclusive": 0,
@@ -71,7 +80,7 @@
   "status": "success",
   "subject_source": "injection",
   "test": "moderated_t",
-  "top": "contrast_id\tfeature_id\tname\tid_level\tlog2fc\tci_low\tci_high\tq\tverdict\nRA_vs_HC\t1\tCholine\tmsms\t0.8361\t0.6745\t0.9976\t2.89e-07\tchanged",
+  "top": "contrast_id\tfeature_id\tname\tid_level\tdetected_ref\tdetected_test\tlog2fc\tci_low\tci_high\tq\tverdict\nRA_vs_HC\t1\tCholine\tmsms\t\t\t0.8361\t0.6745\t0.9976\t2.89e-07\tchanged",
   "verdict_rule": {
    "equivalence_fc": 1.2,
    "equivalence_log2": 0.263034,

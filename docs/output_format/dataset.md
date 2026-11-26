@@ -392,6 +392,15 @@ Class ID と試料名の両方から解く）:
 | `unchanged` | `q` は閾値を超え、**95% CI が同等の範囲 `±log2(equivalence_fc)` に完全に収まる** |
 | `inconclusive` | それ以外（検定できない・検出の割合が足りず量を判定できない・`q` が出ない・CI が出ない・CI が同等の範囲を超える）。`verdict_reason` に `not_tested` / `quantity_not_judgeable` / `outside_bh_population` / `no_ci` / `neither` |
 
+**量を判定できない特徴は、量の比較として計算しない。** 対比のどれかの群で実検出（gap-fill を除く）の割合が
+`min_detected_fraction`（既定 0.5）に届かない特徴は `quantity_judgeable: false` で、当てはめ（moderated t の事前分布の推定を含む）にも
+量の補正の母集団にも入れない。その行は `status: "not_quantified"`・`reason` と `verdict_reason` が `quantity_not_judgeable`・
+`effect_kind: "presence"` で、`log2fc`・`se`・CI・統計量・`p`・`q`・群の平均は **null**（埋め値に支えられた倍率と q を表に写させない）。
+効果は検出の比較: `detected_reference` / `n_units_reference` 対 `detected_test` / `n_units_test`（例 6/6 対 0/6）と、その Fisher の
+正確検定 `presence_p`・`presence_q`（量とは別の母集団＝対比ごとに検出の検定ができた全特徴で補正）、`presence_verdict`（`changed` =
+`presence_q ≤ q_threshold`、それ以外は `inconclusive`）。量を判定できる行の `effect_kind` は `quantity`。omnibus と要因の F も、全 cell で
+量を判定できる特徴だけに出す。検出状態が無いデータ（`detected_mask` が無い）では判定しない（`quantity_judgeable: null`。全行を量で比べる）。
+
 **「有意でない」は「変わっていない」ではない。** `q` が大きいだけでは `unchanged` にならない。n が小さい・ばらつきが大きいと大半が
 `inconclusive`（差の有無でなく、データが足りない）。`log2fc_threshold`（既定 1.0）は判定に使わない（`large_changes` の数え方・
 図の色分け・書き出しの `significant` 列だけ）。
@@ -412,15 +421,21 @@ output?, record, next, notes?}`。
   `false`（部分交絡・交絡なし・単一バッチ）/ `null`（バッチ情報が無く「評価不可」。「交絡あり」でも「なし」でもない。TSV では空欄）。
   部分的な交絡は警告に出る。
 - `contrasts[]`: `{contrast_id, reference, test, confounded, batch_status, n_tested, n_not_tested, verdicts: {changed,
-  unchanged, inconclusive}, large_changes, presence: {available, n_q_below}}`。`presence` は検出の有無そのものの検定（gap-fill を
-  除く検出状態があるときだけ `available`）。`omnibus` は 3 群以上（cell が 3 つ以上）のときの全 cell の F 検定の
+  unchanged, inconclusive}, verdict_reasons, large_changes, presence: {available, n_q_below, n_presence_only, n_presence_only_q_below}}`。
+  `verdict_reasons` は判定の理由（`verdict_reason`）ごとの件数（多い順。何件が `quantity_not_judgeable` か）。`presence` は検出の有無
+  そのものの検定（gap-fill を除く検出状態があるときだけ `available`）で、`n_presence_only` は量を判定できず効果を検出の比較で返した行の数、
+  `n_presence_only_q_below` はそのうち `presence_q ≤ q_threshold` の数。`bh_population.n_not_judgeable_by_contrast` は量の補正の母集団から
+  外した（量を判定できない）特徴の数。`omnibus` は 3 群以上（cell が 3 つ以上）のときの全 cell の F 検定の
   `{n_tested, n_q_below}`（無ければ null）。
 - `factorial`: 因子が 2 つ以上で全水準の組（cell）がそろうときの**主効果と交互作用の F**（Type III。多水準を含む moderated F）の
   効果ごとの `{df1, n_tested, n_q_below}`（効果の名前は因子名、交互作用は `group:sex` のように `:` で結ぶ）。無ければ null。F は
   向きと log2fc を持たないので対比の行とは別の欄。
 - `top`: 対比ごとに `changed` の上位（q の小さい順。`top_n` 既定 10、50 を超える値は断らず 50 に下げて `notes` に書く。そのとき
   50 行で切った対比があれば `top_truncated: true` と `top_n_more`〔対比 → 載せなかった changed の行数〕、`f_top` で切った効果が
-  あれば `f_top_n_more`〔効果 → 行数〕）の TSV（`contrast_id feature_id name id_level log2fc ci_low ci_high q verdict`）。`name` は
+  あれば `f_top_n_more`〔効果 → 行数〕）の TSV（`contrast_id feature_id name id_level detected_ref detected_test log2fc ci_low ci_high q
+  verdict`。`detected_*` は群ごとの検出〔検出した単位 / 群の単位。例 `6/6`〕で、検出状態が無ければ空）。`presence_top` は量を判定できない
+  行のうち `presence_verdict = changed` の上位（`presence_q` の小さい順。`contrast_id feature_id name id_level detected_ref detected_test
+  presence_p presence_q`。倍率と q は持たない。該当が無ければ欄ごと無い。`top_n` で切れば `presence_top_n_more`）。`name` は
   `feature_metadata`、無ければ MS1 注釈（`feature_annotations`）の名前、無ければ空文字。`id_level` は `msms` / `ms1` / `none`。
   `f_top` は omnibus・要因の効果ごとに `f_q ≤ q_threshold` の上位の TSV（`effect feature_id name id_level f df1 df2 f_q`。`effect` は
   `omnibus` か効果の名前）で、F が無い・該当が無ければ欄ごと無い。**全行は `output_path` か `result_id` からの書き出しで取る**。
@@ -432,7 +447,7 @@ output?, record, next, notes?}`。
   メタ行は無い）。omnibus・要因の F があれば `<stem>.ftests<拡張子>` にも書く（`kind effect feature_id name id_level f df1 df2
   f_p f_q`。`kind` は `omnibus` / `factorial`）。`df2`（F の分母の自由度＝`df_prior + df_residual`）が `inf` なのは `df_prior` が ∞
   のとき（F の参照分布は χ²(df1)/df1 の極限。`f_top` も同じ）。空欄は F を計算していない行。`msi_level` は解析フォルダの
-  データセットだけ（mzTab-M では空欄）。**差次的エクスポート（`dataset_export_differential`。§11.4 の 15 列の契約）とは別物**。
+  データセットだけ（mzTab-M では空欄）。**差次的エクスポート（`dataset_export_differential`。§11.4 の契約の列）とは別物**。
   書けなくても比較は成功し、`written=false` と `reason`。`output_path` がフォルダ・空文字なら比較の前に `DATASET_BAD_REQUEST`。
 - `bh_population.q_interpretation`: `discovery_fdr`（`p_adjust=bh` で `matrix` / `annotated`）・`fwer`（`bonferroni` / `holm`）・
   `unadjusted`（`none`）・`reproduction_only`（`reported`）。`p_adjust_method` は補正の方法（記録にも残る）。
@@ -523,7 +538,19 @@ test が高い）。
 
 `#` 始まりのメタ行に来歴（`contract_version` / `group_a` / `group_b` / `log2fc_sign` / 閾値 / `n_features_total` /
 `n_with_inchikey` / `n_unannotated`）、続けて TSV 本体。列は `spot_id / name / name_source / ontology / inchikey / inchikey_source /
-msi_level / mz / rt / log2fc / p_value / q_value / mean_a / mean_b / significant`（契約の版は `CONTRACT_VERSION`）。
+msi_level / mz / rt / log2fc / p_value / q_value / mean_a / mean_b / significant / id_evidence / quantity_judgeable / detected_a /
+detected_b / n_a / n_b`（**契約 v2**。`CONTRACT_VERSION = 2`。v1 の 15 列の名前と順は変えず、末尾に 6 列を足した。massbank-context と
+同時に決めた）:
+
+| 列（v2 で足した） | 意味 |
+|---|---|
+| `id_evidence` | 同定の証拠の水準: `msms_matched`（MS/MS がライブラリと閾値を超えて一致）/ `msms_low_score`（MS/MS はあるが一致が弱い。MS-DIAL の `low score:`、脂質の印の無い不一致）/ `ms1_only`（MS/MS を使わず m/z と RT だけ。`no MS2:` / `w/o MS2:`）/ `curated`（キュレーションで置き換えた）。決め方は `identity.md` の「同定の証拠の水準」 |
+| `quantity_judgeable` | `true` / `false`（検出状態が無く判定していなければ空欄。メタ行 `detection_available = false`）。**`false` の行は `log2fc`・`p_value`・`q_value`・`mean_a`・`mean_b` が空欄で `significant` は `false`**（量の比較をしていない。効果は検出の数） |
+| `detected_a` / `detected_b` | 群（`group_a` / `group_b`）で実検出した単位の数（検出状態が無ければ空欄） |
+| `n_a` / `n_b` | 群の単位の数（比較に入った個体。メタ行の `n_a` / `n_b`〔注入の数〕とは別物で、メタ行 `n_units_a` / `n_units_b` と同じ） |
+
+source の枠の末尾に `# code_version = … code_commit = … code_dirty = …`（書き出したサーバの版）と `# detection_available = …
+n_quantity_not_judgeable = … quantity_not_judgeable_rule = …`（検出状態の有無と、量を判定できなかった行の数）を書く。
 
 統計エンジンの結果（`dataset_compare`）は `msi_note` の後にメタ行を足す（既存のキーと重ならない。受け手は未知のキーを許す）:
 
@@ -543,7 +570,7 @@ msi_level / mz / rt / log2fc / p_value / q_value / mean_a / mean_b / significant
 
 `p_value` はエンジンの p、`q_value` は **BH の q**（上の `q_value_*`）、`log2fc` は正なら `group_b`（比較）が高い。**`significant` は `q ≤ q_threshold`・`|log2fc| ≥ log2fc_threshold`（`dataset_compare` の値）・判定
 `verdict` が `changed` のすべてを満たす行だけ `true`**（`significant_rule`）。量を判定できない行（`inconclusive` /
-`quantity_not_judgeable`）と BH の母集団の外の行は、q が小さく |log2fc| が大きくても `false`（gap-fill の値で動いた量を主張にしない）。
+`quantity_not_judgeable`。q と log2fc も空欄）と BH の母集団の外の行は `false`（gap-fill の値で動いた量を主張にしない）。
 `verdict` は `q_value` の BH の q で読んだ判定（比較が BH なら比較の判定そのもの、別の補正なら同じ規則〔`compare._verdict`〕で BH の q
 から読み直したもの。戻り値の `notes` にも書く）。比較が BH なら `true` の行の数はその対比の `large_changes` と同じ（InChIKey の無い行の
 分だけ少ないことがある。`holm` / `bonferroni` / `none` なら違いうる）。同じ印を根拠バンドルの `features.tsv` の `significant` と
@@ -557,7 +584,7 @@ volcano の `up` / `down`（§11.2.1）が使う（volcano は比較の補正の
 
 **交互作用の対比**（2×2 の 2 因子の設計の `interaction_*`）は名指しすれば書き出せる。`group_a` は基準の 2 セル（`a0:b1 + a1:b0`）、
 `group_b` は比較の 2 セル（`a1:b1 + a0:b0`）、`log2fc` は差の差（正なら `a1` の効果が `b1` で大きい）、`mean_a` / `mean_b` は空欄。
-根拠バンドルと volcano は 2 群の対比だけ（交互作用は `CONTRAST_NOT_TWO_GROUP`）。`contract_version = 1` と `log2fc_sign` の行は 2 群と
+根拠バンドルと volcano は 2 群の対比だけ（交互作用は `CONTRAST_NOT_TWO_GROUP`）。`contract_version = 2` と `log2fc_sign` の行は 2 群と
 同じなので、交互作用の印はメタ行 `contrast_kind = interaction` と `interaction_definition`（戻り値の `contrast_kind` にも）だけ。受け手は
 この印を見て、`log2fc` を 2 群の比、`group_a` / `group_b` を 2 つの群と読まない（2 群の書き出しに `contrast_kind` の行は無い）。
 

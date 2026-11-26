@@ -294,8 +294,8 @@ TSV の契約は `docs/output_format/dataset.md` の 11.4。
 
 ## dataset_export_evidence_bundle
 
-全特徴量と候補の根拠と、試料ごとの値と検出を v3 バンドルへ保存する（意味は `docs/output_format/reanalysis.md` の 10）。
-15 列の TSV（`dataset_export_differential`）は変えない。`result_id` を省けば直近の差次的結果（`ds.last_differential`）。対比は
+全特徴量と候補の根拠と、試料ごとの値と検出を v4 バンドル（evidence-v4）へ保存する（意味は `docs/output_format/reanalysis.md` の 10）。
+差の書き出しの契約の TSV（`dataset_export_differential`）は変えない。`result_id` を省けば直近の差次的結果（`ds.last_differential`）。対比は
 書き出しと同じ選び方（省いて 2 群の対比が複数なら `needs_input`）。`features.tsv` の `q_value` と `significant` は書き出しと同じく
 契約の BH の q（`as_two_group(contract_q=True)`）で、`manifest.json` の `comparison.correction` はいつも `BH`。比較の補正が BH で
 なければ `comparison.p_adjust_method` と `q_value_source` を足す。探索専用のデータセットも断らず、manifest の最上位と `comparison`

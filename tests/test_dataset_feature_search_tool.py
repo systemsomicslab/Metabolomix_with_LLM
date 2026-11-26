@@ -801,8 +801,9 @@ def test_detection_driven_and_rounded_presence_p_when_a_group_is_not_detected():
     f0, f1 = rows["f0"], rows["f1"]
     assert (f0["detected_units_a"], f0["detected_units_b"]) == ("4", "0")
     assert (f1["detected_units_a"], f1["detected_units_b"]) == ("4", "1")
-    assert f0["status"] == "tested"
-    assert f0["detection_driven"] == "true"                   # 低い側の検出が 0（差は検出の有無から）
+    # どちらも treat で実検出が半分に届かない＝量の比較をしていない（効果は検出の比較）
+    assert f0["status"] == f1["status"] == "not_quantified"
+    assert f0["log2fc"] == f0["q"] == "" and f0["detection_driven"] == ""
     # presence_p は p・q と同じく有効 4 桁（Fisher の p = 1/35・1/7 を 17 桁の repr で出さない）
     assert (f0["presence_p"], f1["presence_p"]) == ("0.02857", "0.1429")
 

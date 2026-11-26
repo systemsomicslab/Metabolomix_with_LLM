@@ -6,12 +6,14 @@
 
 
 def test_export_columns_are_frozen():
-    """列と順序は下流との契約。変更は contract_version の上げ方とセット。"""
-    from metabolomix.analysis.export_contract import EXPORT_COLUMNS
+    """列と順序は下流との契約。変更は contract_version の上げ方とセット（v2: v1 の 15 列の後に 6 列）。"""
+    from metabolomix.analysis.export_contract import CONTRACT_VERSION, EXPORT_COLUMNS
+    assert CONTRACT_VERSION == 2
     assert EXPORT_COLUMNS == [
         "spot_id", "name", "name_source", "ontology", "inchikey",
         "inchikey_source", "msi_level", "mz", "rt", "log2fc",
         "p_value", "q_value", "mean_a", "mean_b", "significant",
+        "id_evidence", "quantity_judgeable", "detected_a", "detected_b", "n_a", "n_b",
     ]
 
 
@@ -36,7 +38,7 @@ def _meta(**over):
 def test_build_meta_has_mandatory_lines():
     lines = _meta()
     joined = "\n".join(lines)
-    assert "# contract_version = 1" in joined
+    assert "# contract_version = 2" in joined
     assert "# log2fc_sign = positive means group_b is higher" in joined
     assert "n_a = 4" in joined and "n_b = 4" in joined
     assert "n_unannotated = 20" in joined

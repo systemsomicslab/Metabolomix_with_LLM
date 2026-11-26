@@ -217,12 +217,12 @@ mzTab-M の `abundance_assay[N]` は、非ゼロでも実測ピークか gap-fil
 
 | 欄 | 意味 |
 |---|---|
-| `status` | `tested`（p が有限）/ `not_in_matrix`（前処理で落ち、検定の行列に居ない）/ `not_testable`（行列には居るが p が無い）。後の 2 つは数値欄が空で、「差が無かった」ではない |
+| `status` | `tested`（p が有限）/ `not_quantified`（どちらかの群で実検出の割合が足りず、量の比較をしていない。効果は `detected_units_*` と `presence_p`）/ `not_in_matrix`（前処理で落ち、検定の行列に居ない）/ `not_testable`（行列には居るが p が無い）。後の 3 つは数値欄が空で、「差が無かった」ではない |
 | `log2fc` | 正なら `group_b` が高い（`results[*].log2fc_sign`） |
 | `q` | その結果に付いた BH の q をそのまま（窓で絞った件数で掛け直していない） |
 | `detected_a` / `detected_b` | 群ごとの実検出の例数（§13.7 の検出状態から数える。gap-fill の値は数えない）。注入の数で数える。検出状態が無い・試料の対応を保証できないときは空で、`notes` に理由。非ゼロの平均があっても検出 0 例はありうる（埋め値の平均） |
-| `detected_units_a` / `detected_units_b` | 群ごとの個体単位の実検出数（結果の行の `detected_reference` / `detected_test` をそのまま写す。`presence_p` と `detection_driven` の分子で、分母は `results[*].n_units_a` / `n_units_b`）。反復注入をまとめていなければ `detected_a` / `detected_b` と同じ。結果の行列に無い特徴・検出状態の無い結果は空。量を判定できない行（`not_testable`）にも付く |
-| `presence_p` | 検出の有無そのものの検定（Fisher）の p（有効 4 桁）。結果の行（`dataset_compare` の `presence_p`）をそのまま写す。`not_testable` の行にも付く。結果の行列に無い特徴・検出状態の無い結果は空。反復注入を個体にまとめた比較では個体の数で数える（`detected_a` / `detected_b` と単位が違うときは `notes` に 1 行） |
+| `detected_units_a` / `detected_units_b` | 群ごとの個体単位の実検出数（結果の行の `detected_reference` / `detected_test` をそのまま写す。`presence_p` と `detection_driven` の分子で、分母は `results[*].n_units_a` / `n_units_b`）。反復注入をまとめていなければ `detected_a` / `detected_b` と同じ。結果の行列に無い特徴・検出状態の無い結果は空。量を判定できない行（`not_quantified`）にも付く |
+| `presence_p` | 検出の有無そのものの検定（Fisher）の p（有効 4 桁）。結果の行（`dataset_compare` の `presence_p`）をそのまま写す。`not_quantified` の行にも付く。結果の行列に無い特徴・検出状態の無い結果は空。反復注入を個体にまとめた比較では個体の数で数える（`detected_a` / `detected_b` と単位が違うときは `notes` に 1 行） |
 | `detection_driven` | 量の差が値の大小より検出の有無から来ているか（`reanalysis` §6 の `detection_driven` と同じ規則。高い側の群の検出が個体数の半分未満か、低い側の検出が 0 なら true）。`tested` で `log2fc` が 0 でない行だけ、ほかは空。判定は変えない: true の行は量の差を言う前に検出の差として読む |
 | `comparison` / `group_a` / `group_b` / `log2fc_test_over_ref` | `with_group_labels=true`（opt-in）のときだけ末尾に付く。`comparison` は `<group_b>_vs_<group_a>`。`log2fc_test_over_ref` は `log2fc` と同じ値（正なら `group_b` が高い）を、比較名と同じ向きの名前で書いたもの |
 

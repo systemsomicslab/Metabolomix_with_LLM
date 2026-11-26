@@ -1,6 +1,6 @@
 """`dataset_compare(output_path=...)` が書く全行の表（全特徴 × 全対比の TSV と、F 検定の TSV）。
 
-差次的エクスポート（`export_contract.py` の 15 列。別リポジトリ massbank-context との契約）とは別物で、
+差次的エクスポート（`export_contract.py` の契約の列。別リポジトリ massbank-context との契約）とは別物で、
 あちらの列・版は変えない。こちらは比較の行（`stats-compare.v1` の `rows`）をそのまま全列で、同定の列を
 添えて書く:
 
@@ -30,11 +30,12 @@ __all__ = ["COLUMNS", "FTEST_COLUMNS", "IDENTITY_COLUMNS", "ftests_path", "ident
 
 IDENTITY_COLUMNS = ("name", "ontology", "inchikey", "id_level", "annotation_source",
                     "msms_assigned", "msi_level")
-_STAT_COLUMNS = ("reference", "test", "status", "reason", "n_reference", "n_test",
+_STAT_COLUMNS = ("reference", "test", "status", "reason", "effect_kind", "n_reference", "n_test",
+                 "n_units_reference", "n_units_test",
                  "detected_reference", "detected_test", "quantity_judgeable", "constant_in_group",
                  "confounded", "mean_reference", "mean_test", "log2fc", "se", "ci_low", "ci_high",
                  "ci_unavailable_reason", "statistic", "df", "p", "q", "presence_p", "presence_q",
-                 "verdict", "verdict_reason")
+                 "presence_verdict", "verdict", "verdict_reason")
 COLUMNS = ("contrast_id", "feature_id", *IDENTITY_COLUMNS, *_STAT_COLUMNS)
 FTEST_COLUMNS = ("kind", "effect", "feature_id", "name", "id_level", "f", "df1", "df2", "f_p", "f_q")
 

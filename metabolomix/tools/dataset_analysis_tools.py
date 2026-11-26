@@ -51,7 +51,10 @@ def dataset_export_differential(output_path: str,
                                 exclude_feature_ids: list[str | int] | None = None) -> str:
     """指定した差次的結果（`dataset_compare` の後）を InChIKey 付きの 1 ファイルへ書き出す。
 
-    出力は差次的エクスポートの契約（15 列 + contract_version などのメタ行）で、下流のパスウェイ解析にそのまま渡せる。
+    出力は差次的エクスポートの契約（v2。v1 の 15 列の後に id_evidence・quantity_judgeable・detected_a・detected_b・n_a・n_b、
+    contract_version などのメタ行）で、下流のパスウェイ解析にそのまま渡せる。id_evidence は同定の証拠の水準（msms_matched /
+    msms_low_score / ms1_only / curated）。量を判定できない行（どちらかの群で実検出の割合が足りない）は log2fc・p_value・q_value・
+    mean_a・mean_b が空で significant は false（効果は detected_a / n_a 対 detected_b / n_b）。
     有意な行だけでなく InChIKey が付いた全行を出す。`q_value` はいつも Benjamini–Hochberg の q（比較が `bonferroni` /
     `holm` / `none` なら同じ母集団の p から計算し直し、`significant` もその q で読む。戻り値の `q_value_source` と `notes`）。
     `ontology` と `msi_level` は空欄（メタ行が宣言する）。メタ行に `result_id` と `preprocess_id`（その結果が読んだ行列の
@@ -405,7 +408,7 @@ def dataset_feature_search(
     dataset_handle: `load_dataset` が返したハンドル。省略時は対話のセッションのデータセット。ハンドルの状態だけを読み書きする。
 
     `stats` は TSV（`feature_id result_id status log2fc p q mean_a mean_b detected_a detected_b detected_units_a detected_units_b
-    presence_p detection_driven`）。`status` が `not_in_matrix` / `not_testable` の行は数値欄が空（「差が無かった」ではない）。
+    presence_p detection_driven`）。`status` が `not_quantified`（量を判定できず、効果は検出の比較）/ `not_in_matrix` / `not_testable` の行は数値欄が空（「差が無かった」ではない）。
     キュレーションのフラグは反映しない。
     """
     holder = resolve_holder(dataset_handle)
@@ -697,7 +700,8 @@ def dataset_export_evidence_bundle(output_dir: str, result_id: str | None = None
                                    apply_curation: bool = True,
                                    dataset_handle: str | None = None,
                                    contrast_id: str | None = None) -> str:
-    """2 群結果を根拠バンドル v3（samples・intensities・adduct・comparison.polarity）へ出力する。
+    """2 群結果を根拠バンドル v4（evidence-v4。v3 の samples・intensities・adduct・comparison.polarity に、注釈の行の
+    id_evidence と、特徴の行の quantity_judgeable・detected_a・detected_b・n_a・n_b を足したもの）へ出力する。
 
     result_id: `dataset_compare` の結果（省けば直近の差次的結果。`result_id#contrast_id` の形も受ける）。
     contrast_id: 対比を 1 つ選ぶ（対比が 1 つなら省略可）。複数で省けば `needs_input`（`argument="contrast_id"`、選択肢は対比の

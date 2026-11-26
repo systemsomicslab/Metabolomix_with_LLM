@@ -720,10 +720,17 @@ def as_two_group(record: dict, contrast_id: str | None = None, *,
     rows = [{"feature": r["feature_id"], "mean_a": r["mean_reference"], "mean_b": r["mean_test"],
              "log2fc": r["log2fc"], "t": r["statistic"], "p": r["p"], "q": r["q"],
              "ci_low": r["ci_low"], "ci_high": r["ci_high"], "verdict": r["verdict"],
+             "verdict_reason": r.get("verdict_reason"),
+             # 量を判定できるか（false の行は量の比較をしていない: log2fc・p・q・平均が空で、効果は検出の比較）
+             "quantity_judgeable": r.get("quantity_judgeable"),
+             "effect_kind": r.get("effect_kind"),
              # 検出の有無（個体単位）。記録の値をそのまま写す（検出状態が無ければ None）
              "presence_p": r.get("presence_p"), "presence_q": r.get("presence_q"),
+             "presence_verdict": r.get("presence_verdict"),
              "detected_units_a": r.get("detected_reference"),
              "detected_units_b": r.get("detected_test"),
+             "n_units_a": r.get("n_units_reference", len(units_a)),
+             "n_units_b": r.get("n_units_test", len(units_b)),
              "detection_driven": _detection_driven(r, len(units_a), len(units_b))}
             for r in engine_rows]
     for row in rows:

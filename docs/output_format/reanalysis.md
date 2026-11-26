@@ -1000,22 +1000,32 @@ dataset_handle=None)`: 1 つの物質が 2 つ以上のアライメントスポ�
   組は既定の閾値の `find_split_pairs` なので、既定でない閾値で `dataset_alignment_qc` を回した後は、同じ目標でも
   `dataset_feature_search` と組・`counts`・`status`・`rule_hash` が違いうる。
 
-## 10. 根拠バンドル v3（evidence-v3）
+## 10. 根拠バンドル v4（evidence-v4）
 
-`dataset_export_evidence_bundle` が書く。v2 に試料表・試料ごとの値と検出・付加体・極性を足したもの。`result_id` を省けば
+`dataset_export_evidence_bundle` が書く。v3（v2 に試料表・試料ごとの値と検出・付加体・極性を足したもの）に、注釈の行の
+`id_evidence` と、特徴の行の量の判定と検出の数を足したもの（2026-11-26。差の書き出しの契約 v2 と同じ値。massbank-context は
+v3 も読み続ける）。`result_id` を省けば
 直近の差次的結果。対比は `contrast_id` か `result_id#contrast_id` で選び、2 群の対比が複数で選ばなければ `needs_input`
 （選択肢は対比の一覧）。交互作用の対比は書けない（`CONTRAST_NOT_TWO_GROUP`）。ARF 経路（試料ごとの値を取り出さない）は v2 の
-まま。契約の正は massbank-context の `docs/contracts/evidence-bundle-v3.md`。TSV は全ファイルとも同じ書き方（タブ区切り・
+まま。契約の正は massbank-context の `docs/contracts/`（v3 は `evidence-bundle-v3.md`）。TSV は全ファイルとも同じ書き方（タブ区切り・
 UTF-8・改行は CRLF）。
 
 **特徴 ID はスポットの ID のまま。** 割れの組（§9）へまとめた値は書かない。まとめた組への読み替えは呼び出し側が
 `merged_from` で行う。
 
-`manifest.json` の v2 との差分:
+v3 との差分（v4）:
+
+| ファイル・列 | 意味 |
+|---|---|
+| `features.tsv` の `quantity_judgeable` | `true` / `false`（検出状態が無く判定していなければ空）。**`false` の行は `log2fc`・`p_value`・`q_value`・`mean_a`・`mean_b` が空で `significant` は `false`**（量の比較をしていない。効果は検出の数。`dataset.md` の比較の「量を判定できない特徴」） |
+| `features.tsv` の `detected_a` / `detected_b` / `n_a` / `n_b` | 群 a / b で実検出した単位の数と、群の単位の数（差の書き出しの v2 と同じ） |
+| `annotations.tsv` の `id_evidence` | 同定の証拠の水準（`msms_matched` / `msms_low_score` / `ms1_only` / `curated`。`identity.md` の「同定の証拠の水準」）。特徴の採った注釈の行（`msdial_resolved_annotation` / `msdial_sml` / `msdial_annotation` と SME の 1 位）は特徴の水準、SME の 2 位以下の候補は `msms_low_score`（MS/MS で比べたが選ばれなかった）、キュレーションの行は `curated`。名前の無い特徴の行は空 |
+| `contract_version` / `exporter.version` | `4` / `evidence-v4`。`exporter.code_version` は書き出したサーバの版（起動の時に測った値） |
+
+`manifest.json` の v2 との差分（v3 で足したもの）:
 
 | 欄 | 意味 |
 |---|---|
-| `contract_version` / `exporter.version` | `3` / `evidence-v3` |
 | `comparison.polarity` | データセットの極性（`positive` / `negative`）。ハンドルなら `load_dataset` の `polarity`、対話のセッションなら同じ規則で決める。決まらなければ `null` |
 | `comparison.preprocess` | `value` に当たった前処理の設定（結果が読んだ行列の前処理の設定） |
 | `comparison.method` | 実際に使った検定名（`moderated_t` / `welch` / `student` / `mannwhitney`） |

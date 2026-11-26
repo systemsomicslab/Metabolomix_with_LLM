@@ -278,7 +278,9 @@ def test_quantity_flag_forces_inconclusive_even_if_significant():
     prep.detected_units = det
     res = compare(prep, factors=["group"], comparisons=BVA)
     r = _rows(res)["f00"]
-    assert r["status"] == "tested" and r["q"] <= 0.05
+    # 埋め値で支えた差は量の比較として計算しない（log2fc と q は出さない。効果は検出の比較）
+    assert r["status"] == "not_quantified" and r["reason"] == "quantity_not_judgeable"
+    assert r["q"] is None and r["log2fc"] is None and r["effect_kind"] == "presence"
     assert r["quantity_judgeable"] is False
     assert r["verdict"] == "inconclusive"
     assert r["verdict_reason"] == "quantity_not_judgeable"
@@ -297,13 +299,16 @@ def test_feature_absent_in_one_group_is_presence_only():
     prep.detected_units = det
     res = compare(prep, factors=["group"], comparisons=BVA)
     r = _rows(res)["f00"]
-    assert r["status"] == "not_tested" and r["reason"] == "insufficient_units"
+    # B で一度も検出されない＝量を判定できない
+    assert r["status"] == "not_quantified" and r["reason"] == "quantity_not_judgeable"
     assert r["n_reference"] == 6 and r["n_test"] == 0
     assert r["log2fc"] is None and r["p"] is None and r["q"] is None
     assert r["presence_p"] == approx(spec_statistics.detection_fisher_p(6, 6, 0, 6))
     assert r["presence_q"] is not None
-    assert r["verdict"] == "inconclusive" and r["verdict_reason"] == "not_tested"
+    assert r["verdict"] == "inconclusive" and r["verdict_reason"] == "quantity_not_judgeable"
+    assert r["presence_verdict"] == ("changed" if r["presence_q"] <= 0.05 else "inconclusive")
     assert res["bh_population"]["n_by_contrast"] == {"BvsA": 9}
+    assert res["bh_population"]["n_not_judgeable_by_contrast"] == {"BvsA": 1}
 
 
 def test_no_detected_mask_runs_quantity_only():
@@ -590,10 +595,11 @@ def test_result_states_definitions():
     assert TESTS == ("moderated_t", "welch", "student", "mannwhitney")
     assert EFFECT_SIZES == ("log2_mean_difference", "arithmetic_mean_ratio")
     assert BH_POPULATIONS == ("matrix", "annotated", "reported")
-    keys = {"feature_id", "contrast_id", "reference", "test", "status", "reason", "n_reference",
-            "n_test", "detected_reference", "detected_test", "quantity_judgeable", "log2fc", "se",
+    keys = {"feature_id", "contrast_id", "reference", "test", "status", "reason", "effect_kind",
+            "n_reference", "n_test", "n_units_reference", "n_units_test",
+            "detected_reference", "detected_test", "quantity_judgeable", "log2fc", "se",
             "ci_low", "ci_high", "ci_unavailable_reason", "statistic", "df", "p", "q",
-            "presence_p", "presence_q", "verdict", "verdict_reason", "mean_reference",
+            "presence_p", "presence_q", "presence_verdict", "verdict", "verdict_reason", "mean_reference",
             "mean_test", "constant_in_group", "confounded"}
     assert all(set(r) == keys for r in res["rows"])
     assert res["rows"][0]["reference"] == "A" and res["rows"][0]["test"] == "B"

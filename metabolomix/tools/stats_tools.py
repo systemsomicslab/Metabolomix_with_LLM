@@ -203,8 +203,11 @@ def dataset_preprocess(
 
 #: 戻り値・記録の警告で、長い一覧を切るキー（エンジンの注意が持つ一覧）。
 _WARNING_LIST_KEYS = ("samples", "sample_ids", "unit_ids", "examples", "subjects")
-_TOP_COLUMNS = ["contrast_id", "feature_id", "name", "id_level", "log2fc", "ci_low", "ci_high", "q",
-                "verdict"]
+_TOP_COLUMNS = ["contrast_id", "feature_id", "name", "id_level", "detected_ref", "detected_test",
+                "log2fc", "ci_low", "ci_high", "q", "verdict"]
+#: 量を判定できず、検出の比較が効果の行（presence_q の小さい順）の列。
+_PRESENCE_TOP_COLUMNS = ["contrast_id", "feature_id", "name", "id_level", "detected_ref", "detected_test",
+                         "presence_p", "presence_q"]
 #: F 検定の上位（omnibus・要因の効果）の列。
 _F_TOP_COLUMNS = ["effect", "feature_id", "name", "id_level", "f", "df1", "df2", "f_q"]
 #: top の件数の上限（戻り値を肥大させない）。
@@ -536,9 +539,17 @@ def _clean(text) -> str:
     return str(text or "").replace("\t", " ").replace("\n", " ")
 
 
+def _detected(row: dict, side: str) -> str:
+    """検出した単位の数 / 群の単位の数（`6/6`）。検出状態が無ければ空。"""
+    detected = row.get(f"detected_{side}")
+    total = row.get(f"n_units_{side}")
+    return "" if detected is None or total is None else f"{detected}/{total}"
+
+
 def _top_table(ds, rows, cids, limit: int) -> tuple[str, dict[str, int]]:
     """対比ごとに changed の上位（q の小さい順）を TSV（列名は 1 回）にする。無ければ空文字。
     名前は `feature_metadata`、無ければ `feature_annotations`（MS1 注釈）から。`id_level` は msms / ms1 / none。
+    `detected_ref` / `detected_test` は群ごとの検出（検出した単位 / 群の単位）。
     2 つ目の戻り値は `limit` で載せきれなかった対比 → 行数（載せきれたら空）。"""
     lines, more = [], {}
     for cid in cids:
@@ -550,9 +561,28 @@ def _top_table(ds, rows, cids, limit: int) -> tuple[str, dict[str, int]]:
         for r in changed[:limit]:
             ident = compare_table.identity_of(ds, r["feature_id"])
             lines.append("\t".join([cid, str(r["feature_id"]), _clean(ident["name"]), ident["id_level"],
+                                    _detected(r, "reference"), _detected(r, "test"),
                                     _fmt(r["log2fc"]), _fmt(r["ci_low"]), _fmt(r["ci_high"]),
                                     _fmt(r["q"], ".3g"), r["verdict"]]))
     return ("\n".join(["\t".join(_TOP_COLUMNS), *lines]) if lines else ""), more
+
+
+def _presence_top_table(ds, rows, cids, limit: int) -> tuple[str, dict[str, int]]:
+    """量を判定できない行のうち、検出の比較の q（`presence_q`）が閾値以下の上位（`presence_verdict == changed`。
+    presence_q の小さい順）の TSV。量の倍率と q は持たない（量の比較をしていない）。無ければ空文字。"""
+    lines, more = [], {}
+    for cid in cids:
+        hits = [r for r in rows if r["contrast_id"] == cid and r.get("effect_kind") == "presence"
+                and r.get("presence_verdict") == "changed"]
+        hits.sort(key=lambda r: (r["presence_q"], r["feature_id"]))
+        if len(hits) > limit:
+            more[cid] = len(hits) - limit
+        for r in hits[:limit]:
+            ident = compare_table.identity_of(ds, r["feature_id"])
+            lines.append("\t".join([cid, str(r["feature_id"]), _clean(ident["name"]), ident["id_level"],
+                                    _detected(r, "reference"), _detected(r, "test"),
+                                    _fmt(r["presence_p"], ".3g"), _fmt(r["presence_q"], ".3g")]))
+    return ("\n".join(["\t".join(_PRESENCE_TOP_COLUMNS), *lines]) if lines else ""), more
 
 
 def _f_top_table(ds, engine: dict, limit: int) -> tuple[str, dict[str, int]]:
@@ -590,9 +620,12 @@ def _contrast_summaries(engine: dict, spec: dict, log2fc_threshold: float) -> li
         conf = by_contrast.get(cid) or {}
         rows = [r for r in engine["rows"] if r["contrast_id"] == cid]
         verdicts = {"changed": 0, "unchanged": 0, "inconclusive": 0}
+        reasons: dict[str, int] = {}
         for r in rows:
             verdicts[r["verdict"]] += 1
+            reasons[r["verdict_reason"]] = reasons.get(r["verdict_reason"], 0) + 1
         n_tested = sum(1 for r in rows if r["status"] == "tested")
+        not_judgeable = [r for r in rows if r.get("quantity_judgeable") is False]
         large = sum(1 for r in rows if r["verdict"] == "changed" and r["log2fc"] is not None
                     and abs(r["log2fc"]) >= log2fc_threshold)
         has_presence = bool(presence["detection_available"]) and cid in presence["bh_n_by_contrast"]
@@ -603,10 +636,18 @@ def _contrast_summaries(engine: dict, spec: dict, log2fc_threshold: float) -> li
             "confounded": conf.get("confounded"),          # true / false / null（評価できない）
             "batch_status": conf.get("batch_status"),
             "n_tested": n_tested, "n_not_tested": len(rows) - n_tested,
-            "verdicts": verdicts, "large_changes": large,
+            "verdicts": verdicts,
+            # 判定の理由ごとの件数（何件が量を判定できなかったか: quantity_not_judgeable）
+            "verdict_reasons": dict(sorted(reasons.items(), key=lambda kv: -kv[1])),
+            "large_changes": large,
             "presence": {"available": has_presence,
                          "n_q_below": (sum(1 for r in rows if r["presence_q"] is not None
-                                           and r["presence_q"] <= q_thr) if has_presence else None)},
+                                           and r["presence_q"] <= q_thr) if has_presence else None),
+                         # 量を判定できず、効果を検出の比較で返した行の数と、そのうち presence_q が閾値以下の数
+                         "n_presence_only": len(not_judgeable),
+                         "n_presence_only_q_below": (sum(1 for r in not_judgeable
+                                                         if r.get("presence_verdict") == "changed")
+                                                     if has_presence else None)},
         })
     return out
 
@@ -683,6 +724,9 @@ def dataset_compare(
     置き換える引数の dict）、組めなければ group 列で比べて notes に書く。
     判定（changed / unchanged / inconclusive）は q と CI で決まり、log2fc_threshold は判定に使わない（large_changes の数え方・図の
     色分け・書き出しの significant 列だけ）。全行は result_id でセッションに保持し、直近の結果（図・書き出しの既定）にもなる。
+    どちらかの群で実検出（gap-fill を除く）の割合が半分に届かない特徴は量で比べない: log2fc・q を出さず（status=not_quantified、
+    verdict_reason=quantity_not_judgeable）、効果は検出の比較（detected_* / n_units_* と Fisher の presence_q。上位は presence_top）。
+    対比ごとの verdict_reasons が判定の理由ごとの件数。
     `reports/stats/` に記録を 1 件追記する（書けないときは record.written=false。比較は成功）。戻り値の先頭は `confounding`（群と
     バッチの交絡。対比ごとの `by_contrast`）。戻り値と needs_input の選択肢は `docs_read(topic="dataset")` の 11.2。
 
@@ -713,7 +757,7 @@ def dataset_compare(
         超える値は断らず 50 に下げて notes に書き、50 行で切った対比・効果があれば top_truncated: true と top_n_more / f_top_n_more。
         整数でない・負の値は DATASET_BAD_REQUEST。
     output_path: 全特徴 × 全対比の全列（統計量・df・CI・SE・群ごとの n と検出数・同定の列）を TSV で書く先。F 検定があれば
-        `<stem>.ftests<拡張子>` にも書く。dataset_export_differential の 15 列とは別物。書けなくても比較は成功し output.written=false。
+        `<stem>.ftests<拡張子>` にも書く。dataset_export_differential の契約の列とは別物。書けなくても比較は成功し output.written=false。
     dataset_handle: `load_dataset` が返したハンドル。省略時は対話のセッションのデータセット。
     """
     holder = resolve_holder(dataset_handle)
@@ -834,16 +878,20 @@ def dataset_compare(
         written = {**written, "preprocess_record": preprocess_record}
     cids = [c["id"] for c in spec["comparisons"]]
     top, top_more = _top_table(ds, engine["rows"], cids, top_n)
+    presence_top, presence_more = _presence_top_table(ds, engine["rows"], cids, top_n)
     f_top, f_top_more = _f_top_table(ds, engine, top_n)
     # 上限に下げた呼び出しで切った対比・効果があれば、切った印と行数（下げていなければ頼んだ件数どおり）
     cut = {} if not top_capped else {
-        **({"top_truncated": True} if top_more or f_top_more else {}),
+        **({"top_truncated": True} if top_more or f_top_more or presence_more else {}),
         **({"top_n_more": top_more} if top_more else {}),
+        **({"presence_top_n_more": presence_more} if presence_more else {}),
         **({"f_top_n_more": f_top_more} if f_top_more else {})}
     return json_payload(json_safe({
         "status": "success",
         **summary,
         "top": top,
+        # 量を判定できず（片方の群でほとんど検出されない）、検出の有無が群で違う特徴。倍率と q は持たない
+        **({"presence_top": presence_top} if presence_top else {}),
         **({"f_top": f_top} if f_top else {}),
         **cut,
         **({"output": output} if output is not None else {}),

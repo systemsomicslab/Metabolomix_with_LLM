@@ -1178,9 +1178,10 @@ def feature_stats(ds, feature_ids: list[str], results: list[dict], *,
                   with_labels: bool = False) -> list[dict]:
     """特徴 × 結果の統計行（特徴が外側、結果が内側）。注釈の有無に関わらず全特徴に付ける。
 
-    ``status``: ``tested``（p が有限）/ ``not_testable``（結果の行はあるが p が None・NaN。
-    pipeline run から復元した結果の JSON null を含む）/ ``not_in_matrix``（前処理で落ち、
-    結果の行列に無い）。後の 2 つは ``log2fc p q mean_a mean_b`` がすべて None。``q`` は結果の
+    ``status``: ``tested``（p が有限）/ ``not_quantified``（どちらかの群で実検出の割合が足りず、量の比較を
+    していない。効果は検出の比較＝``detected_units_*`` と ``presence_p``）/ ``not_testable``（結果の行はあるが p が
+    None・NaN。pipeline run から復元した結果の JSON null を含む）/ ``not_in_matrix``（前処理で落ち、
+    結果の行列に無い）。後の 3 つは ``log2fc p q mean_a mean_b`` がすべて None。``q`` は結果の
     値をそのまま返し、ここで BH を掛け直さない（母集団は結果が持つ）。``tested`` でも q が
     None のことはある。``detected_a/b`` は検出例数で、マスクから対応を保証して取れないとき
     None（呼び出し側が注記する）。取れるときは status に関わらず付ける。``detected_units_a/b`` は
@@ -1201,6 +1202,9 @@ def feature_stats(ds, feature_ids: list[str], results: list[dict], *,
             source = by_feature.get(fid)
             if source is None:
                 status = "not_in_matrix"
+            elif source.get("quantity_judgeable") is False:
+                # 片方の群でほとんど検出されず、量の比較をしていない（効果は検出の比較: presence_p）
+                status = "not_quantified"
             elif _is_number(source.get("p")):
                 status = "tested"
             else:

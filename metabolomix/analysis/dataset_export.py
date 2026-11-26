@@ -25,7 +25,7 @@ import os
 import tempfile
 from pathlib import Path
 
-from metabolomix.analysis import export_contract
+from metabolomix.analysis import export_contract, identity_evidence
 from metabolomix.analysis.result_state import assert_current
 from metabolomix.analysis.stats_results import as_two_group, get_matrix
 from metabolomix.core.atomic_io import DomainError
@@ -63,7 +63,7 @@ def export_dataset_result(ds, result: dict, path: Path, curation: dict | None = 
     `result` は統計エンジンの `compare` の記録（`as_two_group` で 1 つの対比を読む。対比が複数なら
     `contrast_id` が要り、無ければ `CONTRAST_REQUIRED`）。2×2 の交互作用の対比も書ける（`mean_a` /
     `mean_b` は空欄、メタ行に定義）。エンジンのメタ行を `msi_note` の後ろへ足す
-    （`export_contract.stats_meta_lines`）。15 列・列の順序・契約の版は変えない。`q_value` は契約の BH の q
+    （`export_contract.stats_meta_lines`）。契約の列・列の順序・契約の版は変えない。`q_value` は契約の BH の q
     （比較が別の補正なら p から計算し直し、戻り値の `q_value_source` と `notes` に書く）。
 
     `exclude_feature_ids` は検定の**後で**書き出しから落とす特徴 ID（外来の分子など）。q は計算し直さない
@@ -143,6 +143,13 @@ def export_dataset_result(ds, result: dict, path: Path, curation: dict | None = 
             # as_two_group が付けた印（判定が changed のときだけ真。R16）
             "significant": export_contract.row_significant(
                 row, q_threshold=q_threshold, log2fc_threshold=log2fc_threshold),
+            # 契約 v2 の列（量を判定できない行は log2fc・p・q・平均が空で significant は false）
+            "id_evidence": _contract_evidence(ds, fid, override),
+            "quantity_judgeable": row.get("quantity_judgeable"),
+            "detected_a": row.get("detected_units_a"),
+            "detected_b": row.get("detected_units_b"),
+            "n_a": row.get("n_units_a"),
+            "n_b": row.get("n_units_b"),
         })
 
     curation_line = None
@@ -270,6 +277,23 @@ def _engine_preprocess(ds, record: dict) -> dict | str:
     return dict(entry["config"]) if entry else f"unknown（行列 {record['matrix_id']} が登録に無い）"
 
 
+def _contract_evidence(ds, fid, override) -> str:
+    """契約 v2 の `id_evidence`（キュレーションで置き換えた行は `curated`）。注釈なしの水準は空欄（書き出す行は
+    InChIKey があるので、名前の無い SME だけの行に限られる）。"""
+    level = identity_evidence.id_evidence(ds, fid, curated=override)
+    return level if level in identity_evidence.CONTRACT_LEVELS else ""
+
+
+def _detection_line(result) -> str:
+    """検出状態の有無（`quantity_judgeable`・`detected_*` の列が空欄の理由）と、量を判定できなかった行の数。"""
+    rows = result["results"]
+    available = any(r.get("quantity_judgeable") is not None for r in rows)
+    n_not = sum(1 for r in rows if r.get("quantity_judgeable") is False)
+    return (f"# detection_available = {str(available).lower()}\tn_quantity_not_judgeable = {n_not}"
+            "\tquantity_not_judgeable_rule = log2fc p_value q_value mean_a mean_b are blank and significant is false;"
+            " the effect is detected_a of n_a vs detected_b of n_b")
+
+
 def _meta_lines(ds, result, rows, n_total, n_unannotated,
                 *, curation_line, preprocess, extra_lines=()) -> list[str]:
     prov = result["provenance"]
@@ -293,6 +317,7 @@ def _meta_lines(ds, result, rows, n_total, n_unannotated,
             f"# source_verification = {getattr(ds, 'source_verification', '')}",
             # 書き出したサーバの版（起動の時に測った値）
             export_contract.code_version_line(build_stamp()),
+            _detection_line(result),
             *_unadjusted_confounded_lines(prov),
             *([curation_line] if curation_line else []),
         ],

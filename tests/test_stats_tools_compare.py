@@ -78,8 +78,11 @@ def test_two_groups_default_moderated_t_summary_shape(ds):
     assert c["large_changes"] >= 3
     assert c["presence"]["available"] is True
     lines = out["top"].splitlines()
-    assert lines[0].split("\t") == ["contrast_id", "feature_id", "name", "id_level", "log2fc",
-                                    "ci_low", "ci_high", "q", "verdict"]
+    assert lines[0].split("\t") == ["contrast_id", "feature_id", "name", "id_level", "detected_ref",
+                                    "detected_test", "log2fc", "ci_low", "ci_high", "q", "verdict"]
+    assert c["verdict_reasons"].get("q_below_threshold", 0) == c["verdicts"]["changed"]
+    assert sum(c["verdict_reasons"].values()) == 10
+    assert c["presence"]["n_presence_only"] == 0 and "presence_top" not in out
     assert 1 < len(lines) <= 11
     first = lines[1].split("\t")
     assert first[0] == "T_vs_C" and first[-1] == "changed" and first[2].startswith("F")
@@ -644,6 +647,7 @@ def test_n_q_below_counts_q_equal_to_threshold():
     engine = {"verdict_rule": {"q_threshold": 0.05},
               "presence": {"detection_available": True, "bh_n_by_contrast": {"c": 3}},
               "rows": [{"contrast_id": "c", "reference": "a", "test": "b", "verdict": "changed",
+                        "verdict_reason": "q_below_threshold",
                         "status": "tested", "log2fc": 1.0, "presence_q": q}
                        for q in (0.05, 0.0501, 0.01)],
               "omnibus": [{"f_p": 0.1, "f_q": 0.05}, {"f_p": 0.1, "f_q": 0.06}]}

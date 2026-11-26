@@ -9,8 +9,14 @@
   有限値の無い cell の係数は NaN になる（limma `lm.series` の NA 係数）。omnibus の F は全 cell に
   有限値の個体が 2 以上ある特徴だけに出す。
 - 出方（§5）: `detected_units` があれば、単純な対比ごとに検出の例数の Fisher の正確検定。補正は量とは別に、
-  対比ごとに Fisher の p を持つ特徴全体で掛ける。どちらかの群で実検出の割合が
-  `min_detected_fraction` 未満なら `quantity_judgeable=false`（判定は `inconclusive`）。
+  対比ごとに Fisher の p を持つ特徴全体で掛ける（`presence_q`。量の q とは別の母集団）。
+- 量を判定できない特徴（r2 の 1）: 対比のどれかの群（cell）で実検出の割合が `min_detected_fraction` 未満なら
+  `quantity_judgeable=false` で、**量の比較として計算しない**: 当てはめにも事前分布の推定にも、量の補正の母集団にも
+  入れず、行の log2fc・SE・CI・統計量・p・q・群の平均を空（None）にし、`status="not_quantified"`
+  （`reason="quantity_not_judgeable"`）・`effect_kind="presence"` にする。その行の効果は検出の比較
+  （`detected_reference` / `n_units_reference` 対 `detected_test` / `n_units_test` と `presence_p` / `presence_q`、
+  `presence_verdict`）。埋め値で支えた差を量の差として表に写させない（r2 の 7 本のうち 6 本で起きた）。
+  omnibus と要因の F も、全 cell で量を判定できる特徴だけに出す。判定は `inconclusive`（`quantity_not_judgeable`）。
 - 多重比較の補正（`p_adjust`）: `bh`（既定。BH の q）/ `bonferroni` / `holm`（FWER の調整 p）/ `none`（p そのもの）。
   補正した値はどれも行の `q` に入り（判定もその値で読む）、方法は結果の `p_adjust_method` に書く。量・出方・
   omnibus・要因の F のすべてに同じ方法を当てる。
@@ -160,10 +166,15 @@ def _validate(test, effect_size, bh_population, reported_feature_ids, q_threshol
                             value=test)
 
 
-def _not_tested(reason: str) -> dict:
-    return {"status": "not_tested", "reason": reason, "log2fc": None, "se": None, "ci_low": None,
+def _not_tested(reason: str, status: str = "not_tested") -> dict:
+    return {"status": status, "reason": reason, "log2fc": None, "se": None, "ci_low": None,
             "ci_high": None, "ci_unavailable_reason": None, "statistic": None, "df": None,
             "p": None}
+
+
+#: 量を判定できない行の `status` / `reason`（量の比較として計算しない。効果は検出の比較）。
+NOT_QUANTIFIED = "not_quantified"
+QUANTITY_NOT_JUDGEABLE = "quantity_not_judgeable"
 
 
 def _tested(log2fc, ci_low, ci_high, statistic, df, p, ci_reason=None, se=None) -> dict:
@@ -332,10 +343,10 @@ def _apply_arithmetic_ratio(quant, log2, design: Design, cell_idx, cids):
 # --- 判定 -----------------------------------------------------------------------
 
 def _verdict(row: dict, q_threshold: float, eq_log2: float) -> tuple[str, str]:
+    if row["quantity_judgeable"] is False:
+        return "inconclusive", QUANTITY_NOT_JUDGEABLE
     if row["status"] != "tested":
         return "inconclusive", "not_tested"
-    if row["quantity_judgeable"] is False:
-        return "inconclusive", "quantity_not_judgeable"
     if row["q"] is None:  # 検定したが BH の母集団の外（q を出さない特徴は changed / unchanged にしない）
         return "inconclusive", "outside_bh_population"
     if row["q"] <= q_threshold:
@@ -501,10 +512,22 @@ def compare(prepared: PreparedMatrix, *, factors: list[str], comparisons: list[d
 
     finite = np.isfinite(log2)
     cell_ok = {c: finite[cell_idx[c]].sum(axis=0) >= _MIN_UNITS for c in base.cells}
+    # 量を判定できるか（cell ごとに実検出の割合が min_detected_fraction 以上）。検出状態が無ければ判定しない（None）
+    cell_judgeable = (None if det is None else
+                      {c: det[cell_idx[c]].sum(axis=0) / max(len(cell_idx[c]), 1) >= min_detected_fraction
+                       for c in base.cells})
+    judgeable = {cid: (None if cell_judgeable is None else
+                       np.logical_and.reduce([cell_judgeable[c] for c in
+                                              info[cid]["reference_cells"] + info[cid]["test_cells"]]))
+                 for cid in cids}
+    # 量を判定できない特徴は量の比較として計算しない（当てはめ・事前分布・補正の母集団のどれにも入れない）
     testable = {cid: np.logical_and.reduce([cell_ok[c] for c in
                                             info[cid]["reference_cells"] + info[cid]["test_cells"]])
+                     & (True if judgeable[cid] is None else judgeable[cid])
                 for cid in cids}
     omnibus_ok = np.logical_and.reduce([cell_ok[c] for c in base.cells])
+    if cell_judgeable is not None:
+        omnibus_ok = omnibus_ok & np.logical_and.reduce([cell_judgeable[c] for c in base.cells])
 
     # 量
     want_omnibus = test == "moderated_t" and (len(base.cells) >= 3 or len(cids) >= 2)
@@ -540,6 +563,7 @@ def compare(prepared: PreparedMatrix, *, factors: list[str], comparisons: list[d
     constant = _constant_cells(log2, cell_idx, used_cells, raw, raw_rows)
     rows: list[dict] = []
     bh_n: dict[str, int] = {}
+    not_judgeable_n: dict[str, int] = {}
     presence_n: dict[str, int] = {}
     constant_n: dict[str, int] = {}
     constant_features: list[str] = []
@@ -566,36 +590,46 @@ def compare(prepared: PreparedMatrix, *, factors: list[str], comparisons: list[d
         pres_q = adjust_p_values(pres_p, method)
 
         n_const = 0
+        not_judgeable_n[cid] = 0
         for j, fid in enumerate(feature_ids):
             if det is None:
-                det_ref = det_test = judgeable = None
+                det_ref = det_test = judgeable_j = None
             else:
                 det_ref, det_test = int(det[ref_rows, j].sum()), int(det[test_rows, j].sum())
-                judgeable = all(det[cell_idx[c], j].sum() / len(cell_idx[c]) >= min_detected_fraction
-                                for c in ref_cells + test_cells)
+                judgeable_j = bool(judgeable[cid][j])
+            quant_row = quant[cid][j]
+            if judgeable_j is False:
+                # 量の比較として計算していない（testable から外した）。効果は検出の比較
+                quant_row = _not_tested(QUANTITY_NOT_JUDGEABLE, status=NOT_QUANTIFIED)
+                not_judgeable_n[cid] += 1
             const_cells = [c for c in ref_cells + test_cells if constant[c][j]]
             if const_cells:
                 n_const += 1
                 constant_features.append(fid)
             row = {"feature_id": fid, "contrast_id": cid, "reference": reference,
-                   "test": test_label, "status": quant[cid][j]["status"],
-                   "reason": quant[cid][j]["reason"],
+                   "test": test_label, "status": quant_row["status"],
+                   "reason": quant_row["reason"],
+                   "effect_kind": ("presence" if judgeable_j is False
+                                   else "quantity" if quant_row["status"] == "tested" else None),
                    "n_reference": int(finite[ref_rows, j].sum()),
                    "n_test": int(finite[test_rows, j].sum()),
+                   "n_units_reference": len(ref_rows), "n_units_test": len(test_rows),
                    "detected_reference": det_ref, "detected_test": det_test,
-                   "quantity_judgeable": judgeable,
+                   "quantity_judgeable": judgeable_j,
                    "constant_in_group": const_cells or None,
                    "confounded": contrast_confounded}
             for key in ("log2fc", "se", "ci_low", "ci_high", "ci_unavailable_reason", "statistic",
                         "df", "p"):
-                row[key] = quant[cid][j][key]
-            if simple:
+                row[key] = quant_row[key]
+            if simple and judgeable_j is not False:
                 row["mean_reference"] = _linear_mean(log2[ref_rows, j])
                 row["mean_test"] = _linear_mean(log2[test_rows, j])
             else:
                 row["mean_reference"] = row["mean_test"] = None
-            row["q"] = _num(qs[j])
+            row["q"] = _num(qs[j]) if judgeable_j is not False else None
             row["presence_p"], row["presence_q"] = _num(pres_p[j]), _num(pres_q[j])
+            row["presence_verdict"] = (None if row["presence_q"] is None
+                                       else "changed" if row["presence_q"] <= q_threshold else "inconclusive")
             row["verdict"], row["verdict_reason"] = _verdict(row, q_threshold, eq_log2)
             rows.append(row)
         if n_const:
@@ -652,6 +686,8 @@ def compare(prepared: PreparedMatrix, *, factors: list[str], comparisons: list[d
         "verdict_rule": {"q_threshold": q_threshold, "equivalence_fc": equivalence_fc,
                          "equivalence_log2": eq_log2},
         "bh_population": {"name": bh_population, "n_by_contrast": bh_n,
+                          # 量を判定できず、量の補正の母集団から外した特徴の数（検出の比較は presence の母集団）
+                          "n_not_judgeable_by_contrast": not_judgeable_n,
                           "p_adjust_method": method,
                           "q_interpretation": _q_interpretation(bh_population, method)},
         "presence": presence,

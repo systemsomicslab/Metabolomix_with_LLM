@@ -3,7 +3,8 @@
 このファイルの EXPORT_COLUMNS と CONTRACT_VERSION は**別リポとの契約**。
 massbank-context の load_differential → pathway_activity がこの形を前提に読む。
 列の増減・改名・順序変更は CONTRACT_VERSION の引き上げと下流の同時更新なしに
-やってはいけない。
+やってはいけない。v2（2026-11-26）は v1 の 15 列の名前と順を保ち、末尾に `V2_COLUMNS` を足した
+（massbank-context は v1 も読み続ける）。
 
 旧 ARF 経路と DatasetState 経路
 （dataset_export_differential）の両方がここを参照する。同じ契約の実装が
@@ -16,12 +17,20 @@ from __future__ import annotations
 import math
 from datetime import datetime, timezone
 
-EXPORT_COLUMNS = [
+#: 契約 v1 の 15 列（名前と順は v2 でも変えない）。
+V1_COLUMNS = [
     "spot_id", "name", "name_source", "ontology", "inchikey",
     "inchikey_source", "msi_level", "mz", "rt", "log2fc",
     "p_value", "q_value", "mean_a", "mean_b", "significant",
 ]
-CONTRACT_VERSION = 1
+#: 契約 v2 で末尾に足した列（2026-11-26。massbank-context と同時に決めた。r2 の 1 と 12）:
+#: `id_evidence`（同定の証拠の水準: `msms_matched` / `msms_low_score` / `ms1_only` / `curated`。
+#: `analysis.identity_evidence`）・`quantity_judgeable`（`true` / `false`。検出状態が無く判定していなければ空欄）・
+#: `detected_a` / `detected_b`（群で検出した単位の数）・`n_a` / `n_b`（群の単位の数）。
+#: `quantity_judgeable` が false の行は `log2fc`・`p_value`・`q_value`・`mean_a`・`mean_b` が空で `significant` は false。
+V2_COLUMNS = ["id_evidence", "quantity_judgeable", "detected_a", "detected_b", "n_a", "n_b"]
+EXPORT_COLUMNS = [*V1_COLUMNS, *V2_COLUMNS]
+CONTRACT_VERSION = 2
 LOG2FC_SIGN = "positive means group_b is higher"
 
 
@@ -226,8 +235,16 @@ def unit_of(subject_source) -> str:
     return _UNIT_OF_SUBJECT_SOURCE.get(subject_source, "injection")
 
 
+def _bool_cell(value) -> str:
+    return "" if value is None else ("true" if value else "false")
+
+
+def _int_cell(value) -> str:
+    return "" if value is None else str(int(value))
+
+
 def format_row(row: dict) -> str:
-    """EXPORT_COLUMNS の順に 1 行を組む。row は 15 列すべてのキーを持つこと。"""
+    """EXPORT_COLUMNS の順に 1 行を組む。row は全列のキーを持つこと。"""
     return "\t".join([
         str(row["spot_id"]),
         row["name"] or "",
@@ -244,4 +261,10 @@ def format_row(row: dict) -> str:
         format_number(row["mean_a"], ".6g"),
         format_number(row["mean_b"], ".6g"),
         "true" if row["significant"] else "false",
+        row["id_evidence"] or "",
+        _bool_cell(row["quantity_judgeable"]),
+        _int_cell(row["detected_a"]),
+        _int_cell(row["detected_b"]),
+        _int_cell(row["n_a"]),
+        _int_cell(row["n_b"]),
     ])

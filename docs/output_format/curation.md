@@ -338,7 +338,7 @@ MS-DIAL はアラインメントを保存するたびにメモリ上のタグで
 - `wrong`: 除外。`redundant`: 除外（`n_unannotated` に数える。「調べていない」行）。
 - `assign`: 行の `name`・`ontology`・`inchikey` を記録した値で置き換え、`name_source` と `inchikey_source` を `curation` にする。ARF 経路の `msi_level` は記録名から求め直す（mzTab 経路は空欄）。未注釈だったスポットも InChIKey を得て新しく出力に現れる。
 - 記録した InChIKey が空の `assign`（参照レコードに InChIKey が無かった候補。`RIKEN … from …` 名の未知スペクトルなど）は、その行を出力から落とす（MS-DIAL の InChIKey は残さない。`n_unannotated` に数える）。
-- 15 列と `CONTRACT_VERSION` は変わらない。
+- 契約の列と `CONTRACT_VERSION` は変わらない（契約 v2 の `id_evidence` は、置き換えた行で `curated`）。
 
 ### エクスポートの戻り値の `curation`
 
