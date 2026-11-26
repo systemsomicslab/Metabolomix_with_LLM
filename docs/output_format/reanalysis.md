@@ -213,6 +213,7 @@
 | `correction` | `bh` | `bh`・`none` |
 | `bh_population` | `matrix` | `matrix`（その解析の行列で検定できた全特徴）・`reported`（報告する特徴だけ）・`annotated`（SME のある特徴 = `ds.feature_candidates` に候補のある特徴だけ）。検定できない特徴は母集団に入れない。`annotated` の母集団の外の特徴は報告しても `q` は null。まとめた特徴は元のどちらかに SME があれば母集団に入る。外部の行列では `correction=bh` の解析に `annotated` は使えない（`ANALYSIS_SPEC_INVALID`。`correction=none` なら `notes` に書いて進む） |
 | `thresholds` | すべて `null` | `p`・`q` は「未満」、`fc` は `|log2fc| ≥ log2(fc)`。null の閾値は見ない |
+| `min_detected_fraction` | `0.5` | 量を判定できるかの下限（統計エンジンの比較と同じ規則）。どちらかの群で実検出（gap-fill でない）の割合がこれ未満の特徴は量の比較として出さない（行の効果・平均・統計量・p・q・CI を null、`status="not_quantified"`・`reason="quantity_not_judgeable"`。補正の母集団に入れない）。効果は検出の比較（`detected_*`・`detection_fisher_p`）。検出の情報が無い入力（外部の行列・検出状態の無いデータセット）と `aggregate` の行には効かない（解析の `quantity_rule.applied=false` と理由。外部の行列では `rule_hash` にも入れない）。`null` で見ない（論文が埋め値ごと比べた方法をそのまま再現するとき） |
 
 **同じ信号のまとめ（`features.merge_split`、既定 true）。** 真なら recipe の前（定量行列と検出状態を読んだ直後）に、
 割れの組を試料ごとの大きい方の値（NaN は無視）の 1 列にまとめる。まとめるのは §9 の `merge_groups`（互いに最も近い
@@ -300,7 +301,7 @@ mergeable な組）だけで、`mztab` トピック 13.8 の「同じ信号の�
 
 | 欄 | 意味 |
 |---|---|
-| `status` / `reason` | `tested`・`not_testable`（`insufficient_finite_values`・`zero_variance`・`rank_deficient`・`no_residual_degrees_of_freedom`・`test_statistic_not_finite`）・`not_in_matrix`（recipe の篩で落ちた） |
+| `status` / `reason` | `tested`・`not_testable`（`insufficient_finite_values`・`zero_variance`・`rank_deficient`・`no_residual_degrees_of_freedom`・`test_statistic_not_finite`）・`not_quantified`（`quantity_not_judgeable`。`min_detected_fraction` を下回る群がある）・`not_in_matrix`（recipe の篩で落ちた） |
 | `group_ref` / `group_test` | 群の名前（比較の向き） |
 | `n_ref` / `n_test` | 検定に使った値の数（変換後に有限なもの。OLS は共変量の欠測で除いた後） |
 | `mean_ref` / `mean_test` | 行列の値（変換前）の算術平均 |
@@ -314,10 +315,12 @@ mergeable な組）だけで、`mztab` トピック 13.8 の「同じ信号の�
 | `detected_reference` / `detected_test` | 検定に入れた群の試料のうち、検出された（gap-fill でない）数。まとめた特徴は「どちらかのスポットで検出」の試料を数える。外部の行列・検出状態の無いデータセット・`aggregate` の行・`not_in_matrix` の行は null。群の試料数は `n_ref` / `n_test` ではなく群の `members`（値が欠けた試料も入る） |
 | `detection_fisher_p` | 検出の有無の 2×2 に対する Fisher の正確検定の両側 p（上の 2 欄が null なら null） |
 | `constant_in_group` | 一方の群の**読んだ値**（割れのまとめの後・recipe の前。recipe に補完の段があれば補完の直後＝後の正規化・ドリフト補正の前の値）で、観測の値が 2 つ以上あり、すべて同じ（相対の丸めの誤差の内）なら、その群の名前（TSV では `;` 区切り。両群なら 2 つ）。ほかは null。観測の値は `transform="log2"` なら有限の正値（0 だけの群は印を付けない。その行は検定できない）、`none` なら有限の値（0 も値）。recipe の後の値では探さない。統計エンジンの `constant_in_group` と同じ規則（`spec_statistics.constant_columns`）。埋め値（`half_min`・LOD など）の印で、検定の値も判定も変えない。行の最後の欄 |
+| `quantity_judgeable` | 両群で実検出の割合が `min_detected_fraction` 以上か（false の行は量の比較の欄が null）。規則を当てない解析（`quantity_rule.applied=false`）と `not_in_matrix` の行は null |
 | `detection_driven` | 差が値の大小より検出の有無から来ているか。高い側の群（`direction`）の検出が群の試料数の半分未満か、低い側の群の検出が 0 なら true。`status` が `tested` で `direction` のある行だけ（ほかは null。一方の群の平均がちょうど 0 で変換も補完も無い行は向きが決まらず null）。判定（`meets_thresholds` など）は変えない |
 
 解析ごとに `matrix`（`n_features_in`（まとめた後、recipe の前）・`n_features_out`（recipe の後）・段ごとの報告 `steps`）、
-`bh_population_n`、`q_interpretation`（`correction=bh` のとき。行列の全特徴より狭い母集団〔注釈の無い特徴がある `annotated`・行列の
+`quantity_rule`（`{min_detected_fraction, applied, n_not_judgeable, reason?}`。`reason` は当てなかった理由 `disabled`・`aggregate`・
+`detection_not_in_matrix`）、`bh_population_n`、`q_interpretation`（`correction=bh` のとき。行列の全特徴より狭い母集団〔注釈の無い特徴がある `annotated`・行列の
 一部だけの `reported`〕なら `reproduction_only`、ほかは `discovery_fdr`。`correction=none` は null）と `bh_population`（`{name, n,
 n_features_matrix, narrowed_by, feature_ids}`。ID は先頭 20 件、全量は結果の JSON）、`detection_available`（検出の例数を出せたか）・`n_detection_driven`・`n_constant_in_group`（要約のみ）、
 集約なら `aggregate`（和: `members`・`summed`・`dropped`、まとめがあれば `merged_from`、寄与 `contributions` と
@@ -339,7 +342,7 @@ n_features_matrix, narrowed_by, feature_ids}`。ID は先頭 20 件、全量は�
 
 **戻り値（v1）。** `{status, schema, rule_hash, merge_split: {enabled, source, n_groups_used, n_groups_skipped, groups_hash},
 input_fingerprint, input_read?, comparison, group_ref, group_test, analyses, correlate?, record, notes?, note}`。
-`analyses[]` は解析ごとの要約（`n_rows`・`n_tested`・`n_meets_thresholds`・`n_constant_in_group` ほか）と、行の TSV（`rows`。
+`analyses[]` は解析ごとの要約（`n_rows`・`n_tested`・`n_not_judgeable`・`quantity_rule`・`n_meets_thresholds`・`n_constant_in_group` ほか）と、行の TSV（`rows`。
 上の行の欄の順）。**50 行を超える解析は p の小さい順の先頭 50 行だけ**を載せる（`truncated: true`・`rows_order: "p_ascending"`。
 `n_rows` は全件。p が null の行は後ろ。断らない）。`correlate` の行も TSV で、50 を超えれば先頭だけ（`truncated`）。全行は記録の
 表（解析 ID の表〔`feature_id name id_evidence` ＋行の欄〕と、全量の JSON `result`）。
@@ -446,8 +449,9 @@ hash なので種別によらず同じ（同じ spec でも `lipid` では数字
 **戻り値は要約だけ。** `{status, schema: "analysis-result.v2", rule_hash, matrix_id, input_fingerprint: {dataset_hash,
 sample_table_hash}, primary, warnings, analyses, record}`（`record` は §2 の「記録」）。`analyses[]` は解析ごとの要約:
 
-- compare: `n_rows`・`n_tested`・`verdicts: {changed, unchanged, inconclusive}`・`n_q_below`（`q ≤ 閾値`。この 4 つは全対比の合計で、
-  対比が 2 つ以上なら対比ごとの同じ件数を `by_contrast`〔対比 ID → 件数〕に）・`test`・`warnings`・
+- compare: `n_rows`・`n_tested`・`verdicts: {changed, unchanged, inconclusive}`・`verdict_reasons`（判定の理由ごとの件数。多い順）・
+  `n_not_judgeable`（量を判定できず量の比較として出さなかった行。`quantity_not_judgeable`）・`n_q_below`（`q ≤ 閾値`。これらは全対比の
+  合計で、対比が 2 つ以上なら対比ごとの同じ件数を `by_contrast`〔対比 ID → 件数〕に）・`test`・`warnings`・
   `confounding`（群とバッチの交絡 `{batch_status, by_contrast}`）・`p_adjust_method`、要因の F があれば `factorial`（効果ごとの
   `{df1, n_tested, n_q_below}`）。
 - composition: compare の欄に `tables`（`clr` / `absolute` ごとの同じ件数）・`class_label_kind`・`n_classes`、`lipid` なら
@@ -463,7 +467,8 @@ sample_table_hash}, primary, warnings, analyses, record}`（`record` は §2 の
 pca と plsda は行を持たない。長い一覧は切る。全量（行・CI・事前分布・交絡の表・PCA のスコア）は記録の表 `result`（JSON）で、
 compare の全行は解析 ID の表（`dataset_compare` の全行の表と同じ列。F 検定は `<解析 ID>.ftests`）、composition は
 `<解析 ID>.clr` / `<解析 ID>.absolute`。戻り値は行を TSV で返し（列は `contrast_id feature_id status reason log2fc ci_low ci_high
-rules_out_up_fc rules_out_down_fc auc p q verdict`、composition は先頭に `table` 列）、**50 行を超える解析は p の小さい順の先頭 50 行だけ**を載せる（`truncated: true`・
+rules_out_up_fc rules_out_down_fc auc p q verdict verdict_reason detected_reference n_units_reference detected_test n_units_test
+presence_q`。検出の例数は量を判定できない行の効果の読み先。composition は先頭に `table` 列）、**50 行を超える解析は p の小さい順の先頭 50 行だけ**を載せる（`truncated: true`・
 `rows_order: "p_ascending"`・`notes`。断らない）。compare の要約は `analysis_id`・`kind` の次に `ruled_out_change`（対比ごとの
 「この比較で否定できる変化の大きさ」の分布。`dataset.md` §11.2）、`p_adjust_method` の次に `bh_population`（q の読み方
 `q_interpretation` と母集団の素性。ID の一覧は先頭 20 件）。`rule_hash` は正規化した spec の hash、`matrix_id` は前処理の入力と設定の hash（同じなら同じ ID）。

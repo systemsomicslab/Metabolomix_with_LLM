@@ -16,7 +16,8 @@ MAX_INLINE_ROWS = 50
 LIST_LIMIT = 20
 
 ROW_COLUMNS = ("contrast_id", "feature_id", "status", "reason", "log2fc", "ci_low", "ci_high",
-               "rules_out_up_fc", "rules_out_down_fc", "auc", "p", "q", "verdict")
+               "rules_out_up_fc", "rules_out_down_fc", "auc", "p", "q", "verdict", "verdict_reason",
+               "detected_reference", "n_units_reference", "detected_test", "n_units_test", "presence_q")
 _VERDICTS = ("changed", "unchanged", "inconclusive")
 
 
@@ -60,11 +61,18 @@ def first_by_p(rows: list[dict], limit: int) -> list[dict]:
 
 
 def _counts(rows: list[dict], q_threshold: float) -> dict:
+    """判定ごとの件数と、判定の理由ごとの件数 `verdict_reasons`（多い順）・量を判定できなかった行の数 `n_not_judgeable`
+    （`dataset_compare` の対比の要約と同じ。PM レビューの 12）。"""
     verdicts = dict.fromkeys(_VERDICTS, 0)
+    reasons: dict[str, int] = {}
     for r in rows:
         verdicts[r["verdict"]] = verdicts.get(r["verdict"], 0) + 1
+        if r.get("verdict_reason") is not None:
+            reasons[r["verdict_reason"]] = reasons.get(r["verdict_reason"], 0) + 1
     return {"n_rows": len(rows), "n_tested": sum(1 for r in rows if r["status"] == "tested"),
             "verdicts": verdicts,
+            "verdict_reasons": dict(sorted(reasons.items(), key=lambda kv: (-kv[1], kv[0]))),
+            "n_not_judgeable": sum(1 for r in rows if r.get("quantity_judgeable") is False),
             "n_q_below": sum(1 for r in rows if r["q"] is not None and r["q"] <= q_threshold)}
 
 

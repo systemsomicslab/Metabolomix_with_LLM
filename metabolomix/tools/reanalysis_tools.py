@@ -38,7 +38,7 @@ ROW_COLUMNS = ("feature_id", "status", "reason", "group_ref", "group_test", "n_r
                "mean_ref", "mean_test", "fc_test_over_ref", "log2fc_test_over_ref",
                "statistic", "p", "q", "beta_log2", "effect", "ci_low", "ci_high", "direction", "meets_thresholds",
                "merged_from", "detected_reference", "detected_test", "detection_fisher_p",
-               "detection_driven", "constant_in_group")
+               "detection_driven", "quantity_judgeable", "constant_in_group")
 _SIGNIFICANT = frozenset({"mean_ref", "mean_test", "statistic", "p", "q", "beta_log2",
                           "detection_fisher_p", "effect", "ci_low", "ci_high"})
 _DECIMAL4 = frozenset({"fc_test_over_ref", "log2fc_test_over_ref"})
@@ -249,6 +249,9 @@ def dataset_analysis_run(spec: dict, dataset_handle: str | None = None) -> str:
                               if analysis.get("bh_population") else None),
             "n_rows": len(rows),
             "n_tested": sum(1 for r in rows if r["status"] == "tested"),
+            # 量を判定できず量の比較として出さなかった行（PM レビューの 12）と、その規則を当てたか
+            "n_not_judgeable": sum(1 for r in rows if r.get("quantity_judgeable") is False),
+            "quantity_rule": analysis.get("quantity_rule"),
             "n_meets_thresholds": sum(1 for r in rows if r["meets_thresholds"]),
             "detection_available": any(r["detected_reference"] is not None for r in rows),
             "n_detection_driven": sum(1 for r in rows if r["detection_driven"]),

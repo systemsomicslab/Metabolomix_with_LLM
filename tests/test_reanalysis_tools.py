@@ -169,10 +169,12 @@ def test_analysis_run_rows_have_detection_columns(data):
     out = json.loads(R.dataset_analysis_run(_spec(data), dataset_handle=handle))
     analysis = out["analyses"][0]
     header = analysis["rows"].splitlines()[0].split("	")
-    assert header[-5:] == ["detected_reference", "detected_test", "detection_fisher_p",
-                           "detection_driven", "constant_in_group"]
+    assert header[-6:] == ["detected_reference", "detected_test", "detection_fisher_p",
+                           "detection_driven", "quantity_judgeable", "constant_in_group"]
     assert analysis["detection_available"] is False       # 合成の mzTab は .arf が無い
     assert analysis["n_detection_driven"] == 0
+    # 検出の情報が無いので、量を判定できるかの規則は当てない（PM レビューの 12）
+    assert analysis["quantity_rule"]["applied"] is False and analysis["n_not_judgeable"] == 0
 
 
 def test_analysis_run_on_session_dataset(data):
@@ -1222,7 +1224,7 @@ def test_analysis_run_v1_unchanged_golden(data, tmp_path):
     assert out["schema"] == "analysis-result.v1"
     assert list(out["analyses"][0]) == [
         "analysis_id", "n_features_in", "n_features_out", "bh_population_n", "q_interpretation",
-        "bh_population", "n_rows", "n_tested",
+        "bh_population", "n_rows", "n_tested", "n_not_judgeable", "quantity_rule",
         "n_meets_thresholds", "detection_available", "n_detection_driven", "n_constant_in_group",
         "rows", "truncated"]
     assert out["analyses"][0]["truncated"] is False
