@@ -60,7 +60,9 @@ def pipeline_plan(dataset_root: str, request: dict | None = None,
         **run のフォルダ**（`pipeline_path`）を渡すと処理し直し: `request` は `method_overrides`（全極性）か
         `units: {<極性>: {"method_overrides": …}}` だけ（ほかの項目・空の上書き・元に無い極性は
         `PIPELINE_REQUEST_INVALID`。`details.accepted`）。上書きは元の run の上書きに重ね（同じ受け先の別名は置き換え、
-        値 null は外す）、メソッド・試料の表は元の run の中の写し、生データ・ライブラリ・共有の項目は元の run のもの。
+        値 null は外す）、メソッド・試料の表は元の run の中の写し、生データ・共有の項目は元の run のもの。LBM・MSP・
+        Console の実行体は今の設定から解き、元の run の sha256 と違えば `PIPELINE_SOURCE_CHANGED`（`details.changed` に
+        極性・どれ・ファイル名。元と同じファイルに戻すか、生データのフォルダから新しい run）。
         新しい run は元の run と同じ `runs/` に作られ、`derived_from`（`pipeline_id` / `pipeline_path`）で元を指す。
         写しを持たない古い run は外の原本を元の sha256 で確かめ、変わっていれば `PIPELINE_SOURCE_CHANGED`。
     request:

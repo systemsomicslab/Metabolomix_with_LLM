@@ -380,3 +380,31 @@ def test_the_receipt_compares_a_reprocessed_run_with_its_origin(tmp_path, monkey
     unit = session_handoff.resolve_unit(derived, "negative")
     line = next(n for n in unit.notes if n.startswith("run の完了の点検（negative）"))
     assert "割れたスポットの組 0" in line and IS_NAME in line
+
+
+
+def test_reprocess_refuses_when_the_library_or_the_console_changed(tmp_path, monkeypatch):
+    """PM レビューの 6: 処理し直しは LBM・MSP・Console の実行体を今の設定から解くので、元の run と中身が違えば断る
+    （違いが method_overrides のせいに見えないように）。何が違うかをファイル名だけで返し、run を作らない。"""
+    source, origin = _origin(tmp_path, monkeypatch)
+    runs_before = sorted(p.name for p in origin.parent.iterdir())
+    lbm = source["root"] / "fake.lbm2"
+    original = lbm.read_bytes()
+    lbm.write_bytes(b"another-lbm-library")
+    with pytest.raises(DomainError) as excinfo:
+        service.plan_pipeline(origin, {"method_overrides": {"Minimum peak height": 50000}})
+    exc = excinfo.value
+    assert exc.code == "PIPELINE_SOURCE_CHANGED"
+    assert [(c["polarity"], c["which"], c["origin_file"], c["current_file"]) for c in exc.details["changed"]] == [
+        ("negative", "lbm", "fake.lbm2", "fake.lbm2")]
+    assert str(source["root"]) not in json.dumps(exc.details["changed"])
+    assert sorted(p.name for p in origin.parent.iterdir()) == runs_before        # run を作らない
+    lbm.write_bytes(original)
+    exe = Path(source["exe"])
+    exe.write_bytes(exe.read_bytes() + b"-rebuilt")
+    with pytest.raises(DomainError) as excinfo:
+        service.plan_pipeline(origin, {"method_overrides": {"Minimum peak height": 50000}})
+    assert [c["which"] for c in excinfo.value.details["changed"]] == ["exe"]
+    exe.write_bytes(exe.read_bytes()[: -len(b"-rebuilt")])
+    planned = service.plan_pipeline(origin, {"method_overrides": {"Minimum peak height": 50000}})
+    assert Path(planned["pipeline_path"]) != origin

@@ -375,13 +375,14 @@ def _origin_sheet(inputs: dict, origin_root: Path, record: dict, origin_request:
     return str(path)
 
 
-def _derived_request(run_path: Path, request: dict | None) -> tuple[Path, dict, dict]:
+def _derived_request(run_path: Path, request: dict | None) -> tuple[Path, dict, dict, dict]:
     """処理し直し: 元の run と変える設定（`method_overrides`）だけから、新しい run の要求を組む（r2 の 11）。
 
     受けるのは `method_overrides`（全極性）と `units: {<極性>: {"method_overrides": …}}`（極性ごと）だけで、
-    値 null のキーは元の run の上書きを外す。ほかの条件（生データ・メソッド・試料の表・ライブラリ・共有の項目）は
-    元の run のもの: メソッドと試料の表は元の run の中の写し。戻り値は
-    `(生データのフォルダ, 要求, derived_from)`。
+    値 null のキーは元の run の上書きを外す。生データ・メソッド・試料の表・共有の項目は元の run のもの（メソッドと
+    試料の表は元の run の中の写し）。ライブラリ（LBM・MSP）と Console の実行体は今の設定から解くので、元の run の
+    sha256 と同じかを `_assert_same_tools` が確かめる（違えば `PIPELINE_SOURCE_CHANGED`。PM レビューの 6）。
+    戻り値は `(生データのフォルダ, 要求, derived_from, 元の run の極性ごとの入力)`。
     """
     origin_root = recovery.normalize_pipeline_root(Path(run_path).expanduser())
     record = store.load_run(origin_root)
@@ -438,7 +439,44 @@ def _derived_request(run_path: Path, request: dict | None) -> tuple[Path, dict, 
         units.append(entry)
     out["units"] = units
     derived_from = {"pipeline_id": record["identity"]["pipeline_id"], "pipeline_path": str(origin_root)}
-    return Path(record["identity"]["source_root"]), out, derived_from
+    origin_inputs = {polarity: (state.get("inputs") or {}) for polarity, state in record["units"].items()}
+    return Path(record["identity"]["source_root"]), out, derived_from, origin_inputs
+
+
+#: 処理し直しで元の run と同じでなければならない、設定から解く入力（入力計画の鍵 → 利用者に見せる名前）。
+_PINNED_TOOLS = (("lbm", "LBM（脂質ライブラリ）"), ("msp", "MSP（参照ライブラリ）"), ("exe", "MS-DIAL Console の実行体"))
+
+
+def _assert_same_tools(origin_inputs: dict, plans: dict, origin_root: str) -> None:
+    """処理し直しの run の LBM・MSP・Console の実行体が、元の run と同じ中身（sha256）かを確かめる（PM レビューの 6）。
+
+    この 3 つは今の設定（`[library]` / `[msdial] exe`）やメソッドの宣言から解くので、run の後に設定や原本が変わると、
+    元の run との違い（`versus_origin`）が `method_overrides` のせいに見える。違えば `PIPELINE_SOURCE_CHANGED`
+    （`details.changed` に極性・どれ・ファイル名だけ。研究室のライブラリのパスは出さない）。元の run が sha256 を
+    持たない入力（使っていない・古い run）は比べない。
+    """
+    changed = []
+    for polarity, plan in plans.items():
+        origin = origin_inputs.get(polarity) or {}
+        for key, label in _PINNED_TOOLS:
+            before, after = origin.get(key) or {}, plan.get(key) or {}
+            if not before.get("sha256") or before.get("sha256") == after.get("sha256"):
+                continue
+            changed.append({"polarity": polarity, "which": key, "label": label,
+                            "origin_file": _file_name(before), "current_file": _file_name(after)})
+    if changed:
+        names = "、".join(sorted({c["label"] for c in changed}))
+        raise DomainError(
+            "PIPELINE_SOURCE_CHANGED",
+            f"元の run と今の設定で {names} の中身が違います。処理し直しは method_overrides だけを変えるので、"
+            "このまま進めると元の run との違いが上書きのせいに見えます。元の run と同じファイルに戻すか、"
+            "生データのフォルダから新しい run として pipeline_run を呼んでください。",
+            {"which": names, "changed": changed, "origin": origin_root})
+
+
+def _file_name(entry: dict) -> str | None:
+    name = entry.get("file") or entry.get("path")
+    return Path(name).name if name else None
 
 
 def _with_sheets(explicit: dict | None, resolved: dict, picks: dict[int, str | None],
@@ -513,9 +551,9 @@ def _prepare_run(dataset_root: Path, request: dict | None,
     戻り値は`(pipeline_path, manifest_error)`——`manifest_error`が非Noneなら
     workerを起動してはいけない。
     """
-    derived_from = None
+    derived_from = origin_inputs = None
     if _is_run_folder(dataset_root):
-        dataset_root, request, derived_from = _derived_request(Path(dataset_root), request)
+        dataset_root, request, derived_from, origin_inputs = _derived_request(Path(dataset_root), request)
     source_root = Path(dataset_root).expanduser()
     resolved = request_mod.resolve_request(source_root, request,
                                            request_file=derived_from is None)
@@ -553,6 +591,8 @@ def _prepare_run(dataset_root: Path, request: dict | None,
             if error is not None:
                 manifest_error = (polarity, error)
 
+    if origin_inputs is not None:
+        _assert_same_tools(origin_inputs, plans, derived_from["pipeline_path"])
     # run は作る時にメソッドと試料の表を自分の中へ写す。保存する要求も写しを指す（外のパスを残さない）。
     resolved = request_mod.with_in_run_sources(resolved, plans)
     inputs = {"fingerprint": canonical_hash({"units": fingerprints}), "units": plans}
