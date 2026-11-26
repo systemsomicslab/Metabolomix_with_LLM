@@ -356,3 +356,19 @@ def test_a_passed_wait_seconds_is_dropped_with_a_note_over_mcp(tool, args):
     assert any("wait_seconds" in note and "r2 の 10" in note for note in out["notes"])
 
 
+
+def test_a_job_that_finishes_right_after_the_wait_returns_its_result(fresh, mini, monkeypatch):
+    """PM レビューの 11: 待ちが切れた直後に仕事が終わると、wait は None を返すが done は立っている。そのときも
+    置かれた結果を返す（None を返さない・受付番号も返さない）。"""
+    app, state = mini
+    state["release"].set()
+    original = pending_loads.PendingLoad.wait
+
+    def late(self, seconds):
+        original(self, _TIMEOUT)      # 仕事が終わるまで待ち……
+        return None                    # ……待ちはその直前に切れたことにする
+
+    monkeypatch.setattr(pending_loads.PendingLoad, "wait", late)
+    out = _call(app, "dataset_homolog_check", {"spec": "s"})
+    assert out == {"status": "success", "spec": "s"}
+    assert fresh._entries == {}

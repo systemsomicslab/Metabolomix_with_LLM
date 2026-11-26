@@ -237,6 +237,8 @@ def load_dataset(directory: str | None = None, mztab_path: str | None = None,
         return mztab_error(exc.code, exc.message, exc.details or None)
     # 受付そのものを待つ（受付簿から捨てられても結果を失わない）。
     payload = pending.wait(handle_dispatch.CALL_WAIT_SECONDS)
+    if payload is None and pending.done.is_set():
+        payload = pending.payload  # 待ちが切れた直後に終わった（PM レビューの 11）
     if payload is not None:
         pending_loads.registry.discard(pending.load_id)  # 受付番号を誰にも渡していないので覚えない
         return payload

@@ -290,6 +290,9 @@ def _wrap_call(fn, name: str, *, takes_handle: bool):
             return mztab_error(exc.code, exc.message, exc.details or None)
         payload = await anyio.to_thread.run_sync(entry.wait, CALL_WAIT_SECONDS)
         if entry.done.is_set():
+            # 待ちが切れた直後に終わった仕事は、wait が None を返しても結果が置いてある（終わりは結果を置いてから
+            # done を立てる）。None を返さず、置かれた結果を読む（PM レビューの 11）。
+            payload = entry.payload
             pending_loads.jobs.discard(entry.job_id)  # 受付番号を誰にも渡していないので覚えない
             if isinstance(payload, _Raised):
                 raise payload.exc
