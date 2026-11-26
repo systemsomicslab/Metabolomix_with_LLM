@@ -147,12 +147,16 @@ def calibration_of(ds) -> dict:
 def window(calibration: dict | None, mz: float, polarity: str | None) -> dict:
     """理論 m/z の照合の窓 `{center_ppm, width_ppm, basis}`（実測 − 理論の ppm が中心から幅の内なら入る）。
 
-    `polarity` の較正が無く、較正が 1 つの極性だけなら、それを使う（極性の分からないデータセット）。
+    `polarity` の較正が無く、較正が 1 つだけで、極性が分からない（`polarity` が None か、ただ 1 つの較正が
+    `unknown`＝付加体の読めない同定だけ）なら、それを使う。分かっている極性に別の極性の較正は当てない（陽の目標に
+    陰の較正の中心と幅を使わない。PM レビューの 15）。そのときは既定の窓。
     """
     by = (calibration or {}).get("by_polarity") or {}
     entry = by.get(polarity) if polarity else None
     if entry is None and len(by) == 1:
-        entry = next(iter(by.values()))
+        only = next(iter(by))
+        if polarity is None or only == "unknown":
+            entry = by[only]
     if entry is None:
         return {"center_ppm": 0.0, "width_ppm": DEFAULT_WIDTH_PPM, "basis": "default"}
     for band in entry["bands"]:

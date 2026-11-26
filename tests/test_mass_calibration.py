@@ -215,3 +215,16 @@ def test_calibration_ignores_requalification():
     ds.identity_requalified = {fid: {"verdict": "qualified", "rule_hash": "h"} for fid in ds.feature_ids}
     band = cal.measure(ds)["by_polarity"]["positive"]["bands"][0]
     assert band["n_matched"] == 0 and band["evidence"] == "all_rank1"
+
+
+
+def test_a_known_polarity_does_not_borrow_the_other_polaritys_calibration():
+    """PM レビューの 15: 較正が陰だけのとき、陽の目標は既定の窓（陰の中心と幅を借りない）。極性が分からないとき
+    （None・較正が unknown だけ）だけ、ただ 1 つの較正を使う。"""
+    negative = _calibration(-4.0, 5.0, "negative")
+    assert cal.window(negative, 150.0, "positive") == {"center_ppm": 0.0, "width_ppm": cal.DEFAULT_WIDTH_PPM,
+                                                      "basis": "default"}
+    assert cal.window(negative, 150.0, "negative")["center_ppm"] == -4.0
+    assert cal.window(negative, 150.0, None)["center_ppm"] == -4.0
+    unknown = _calibration(3.0, 4.0, "unknown")
+    assert cal.window(unknown, 150.0, "positive")["center_ppm"] == 3.0

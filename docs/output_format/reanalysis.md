@@ -888,7 +888,8 @@ n_matched, bands: [{min_mz, max_mz, n, n_matched, center_ppm, width_ppm, basis, 
 較正は次の照合に**自動で当たる**（引数で渡さない。`ppm` と `ppm_offset` の引数は無くした）: `dataset_feature_search` の目標照合と
 `rt_offset` の見積もり（`mztab` §13.8）・`dataset_claim_evidence` の既定の特徴と走査（§7）・`dataset_novel_candidates`（下）・
 キュレーションの質量の帯（`curation` トピックの `ppm_calibrated`）・`library_match_feature` / `library_msms_qualify` の
-`mz_tol_ppm` の絞り込みの中心（`query.mz_center_ppm`）。極性の分からない照合は、較正が 1 つの極性だけならそれを使う。
+`mz_tol_ppm` の絞り込みの中心（`query.mz_center_ppm`）。極性の分からない照合は、較正が 1 つの極性だけならそれを使う。分かっている極性に別の極性の較正は当てない（その極性の
+較正が無ければ既定の窓。較正が付加体の読めない同定だけ〔`unknown`〕なら、それを使う）。
 観測どうしを比べる照合（割れたスポットの `ppm`・特徴どうしの関係の `mz_tol`・別アダクトの取り違えの `adduct_isomer_ppm`）は
 系統的なずれが打ち消し合うので当てない。
 
