@@ -15,24 +15,55 @@ MCP 層は `metabolomix/tools/pipeline_tools.py` と `metabolomix/tools/console_
 1. metabolomix/tools/pipeline_tools.py  pipeline_run()
 2. └─ metabolomix/pipeline/service.py  start_pipeline()
 3.    ├─ metabolomix/pipeline/service.py  _prepare_run()
-4.    │  ├─ metabolomix/pipeline/request.py  resolve_request()
-5.    │  ├─ [単位（極性）ごと] metabolomix/pipeline/inputs.py  inspect_inputs()
-6.    │  │  └─ metabolomix/pipeline/inputs.py  _assert_open_format_inputs()
-7.    │  │     └─ metabolomix/console/raw_integrity.py  broken_open_format_files()
-8.    │  ├─ [単位（極性）ごと] metabolomix/pipeline/service.py  _precheck_manifest()
-9.    │  │  └─ metabolomix/analysis/sample_manifest.py  parse_manifest()
-10.   │  ├─ metabolomix/pipeline/store.py  find_or_create_run()
-11.   │  └─ [manifest不正を検出した場合] metabolomix/pipeline/service.py  _mark_needs_input_without_launch()
-12.   ├─ [manifest不正が無かった場合のみ] metabolomix/pipeline/store.py  load_run()
-13.   ├─ [manifest不正あり、または既存run(活動中/completed/失敗/取消/部分完了)を再利用した場合] metabolomix/pipeline/service.py  _dispatch_summary()
-14.   ├─ [新規作成直後の`planned` runのときだけ] metabolomix/pipeline/service.py  _launch_and_await()
-15.   │  ├─ metabolomix/pipeline/service.py  launch_pipeline_worker()
-16.   │  │  └─ metabolomix/core/process_control.py  launch_detached()
-17.   │  └─ metabolomix/pipeline/service.py  _await_launch_handshake()
-18.   └─ metabolomix/pipeline/service.py  _dispatch_summary()
-19.      └─ metabolomix/pipeline/service.py  _launch_warnings()
+4.    │  ├─ [dataset_root が run のフォルダ(処理し直し)] metabolomix/pipeline/service.py  _derived_request()
+5.    │  │  └─ metabolomix/console/method_keys.py  merge_overrides()
+6.    │  ├─ metabolomix/pipeline/request.py  resolve_request()
+7.    │  ├─ [生データのフォルダ] metabolomix/pipeline/service.py  _require_sample_manifest()
+8.    │  ├─ [単位（極性）ごと] metabolomix/pipeline/inputs.py  inspect_inputs()
+9.    │  │  └─ metabolomix/pipeline/inputs.py  _assert_open_format_inputs()
+10.   │  │     └─ metabolomix/console/raw_integrity.py  broken_open_format_files()
+11.   │  ├─ [単位（極性）ごと] metabolomix/pipeline/service.py  _precheck_manifest()
+12.   │  │  └─ metabolomix/analysis/sample_manifest.py  parse_manifest()
+13.   │  ├─ metabolomix/pipeline/request.py  with_in_run_sources()
+14.   │  ├─ metabolomix/pipeline/store.py  find_or_create_run()
+15.   │  │  └─ [新しい run を作るとき] metabolomix/pipeline/store.py  copy_sources_into_run()
+16.   │  └─ [manifest不正を検出した場合] metabolomix/pipeline/service.py  _mark_needs_input_without_launch()
+17.   ├─ [manifest不正が無かった場合のみ] metabolomix/pipeline/store.py  load_run()
+18.   ├─ [manifest不正あり、または既存run(活動中/completed/失敗/取消/部分完了)を再利用した場合] metabolomix/pipeline/service.py  _dispatch_summary()
+19.   ├─ [新規作成直後の`planned` runのときだけ] metabolomix/pipeline/service.py  _launch_and_await()
+20.   │  ├─ metabolomix/pipeline/service.py  launch_pipeline_worker()
+21.   │  │  └─ metabolomix/core/process_control.py  launch_detached()
+22.   │  └─ metabolomix/pipeline/service.py  _await_launch_handshake()
+23.   └─ metabolomix/pipeline/service.py  _dispatch_summary()
+24.      └─ metabolomix/pipeline/service.py  _launch_warnings()
 
-手順 6-7: 開いた形式(mzML・imzML・mzXML)の主ファイルが根の閉じタグ(`</indexedmzML>` / `</mzML>` / `</mzXML>`)で
+手順 7(試料の表を尋ねる。r2 の 11): `sample_manifest` を省いた単位(`value_sources` が `default`)があれば、生データの
+フォルダの `sample-manifest.tsv` を黙って拾わず、run を作る前に `SAMPLE_MANIFEST_REQUIRED` で止める。`details.options` は
+呼び直しの `request` の候補(省いた単位のすべてに既定名の表があればそれを指すもの、と表なしの null)で、公開層
+(`pipeline_tools._intake_error`)が `needs_input`(`field: "sample_manifest"`・`patch: true`・`retry_tools` は呼んだ道具)にする。
+明示した null は「表なし」(各ファイルが別の群)で尋ねない。要求ファイル(`analysis-request.json`)に書いた値も明示として扱う。
+
+手順 13-15(run の中の写し。r2 の 11): 新しい run は、単位ごとにメソッドと試料の表を `<極性>/source/method/<元の名前>` と
+`<極性>/source/samples/<元の名前>` へ写し(写した後に計画の時の sha256 と照らし、違えば `INPUT_CHANGED`)、以後は Console の
+`-i`・事前検査のやり直し・受領・再開の比較のどれも写しだけを読む(`inputs.unit_manifest_path`)。保存する要求の `method_file` /
+`sample_manifest` も写し(単位の根の相対)を指し、run の記録と要求に外のメソッドと表の場所を残さない。メソッドの相対のパスの
+宣言(LBM・Text DB・注釈器の設定表)は写しの中で原本のフォルダ基準の絶対パスにする(`store._absolutize_method_references`。
+そのとき計画の `method.sha256` は写しの値、原本の値は `method.source_sha256`、書き直したキーは `method.absolutized_keys`)。
+計画の `sample_manifest` は `{"path", "sha256", "name"}`(表なしは `path: null`)。写しを持たない古い run(この欄が無い)は
+今までどおり外の表(省いていれば既定名)を読む。受付の後に外の表を書き換えても run は変わらない(受付し直せば中身の hash が
+違うので別の run)。
+
+手順 4-5(処理し直し。r2 の 11): `dataset_root` が run のフォルダ(`pipeline-run.json` かその親)なら、`_derived_request` が
+元の run の保存した要求から新しい要求を組む。受けるのは `method_overrides`(全単位)と `units: {<極性>: {"method_overrides":
+…}}`(極性ごと)だけで、ほかのキー・空の上書き・元に無い極性は `PIPELINE_REQUEST_INVALID`(`details.accepted`)。上書きは元の
+run の上書きに重ね(`method_keys.merge_overrides`。同じ受け先の別名・大文字小文字違いは置き換え、値 null は外す)、メソッドと
+試料の表は元の run の中の写し、共有の項目と生データのフォルダは元の run のもの。写しを持たない古い run は外の原本を元の
+sha256 で確かめ、変わっていれば `PIPELINE_SOURCE_CHANGED`。要求ファイルは読まず(`resolve_request(request_file=False)`)、
+内部のキー `derived_from`(`{"pipeline_id", "pipeline_path"}`)を足す: 要求の hash に元の run の ID が入り、`create_run` が
+`identity.derived_from` に写す。新しい run は元の run と同じ `<生データのフォルダ>/runs/` に置く。旧 v1 の run は
+`PIPELINE_RUN_LEGACY`。
+
+手順 9-10: 開いた形式(mzML・imzML・mzXML)の主ファイルが根の閉じタグ(`</indexedmzML>` / `</mzML>` / `</mzXML>`)で
 終わるかと、サイズが下限(`raw_integrity.MIN_OPEN_FORMAT_BYTES`、32 KiB)以上かを確かめる(imzML は閉じタグだけ。`.ibd` は
 見ない)。mzML は見出し(`<run` の前まで)も読み、中身の無い自己終了の `referenceableParamGroupList` /
 `referenceableParamGroup` / `fileDescription` / `fileContent` / `sampleList` を断る(登録の前に装置の情報を抜いて書き直された
@@ -42,10 +73,10 @@ mzML で、MS-DIAL は exit 0 のままスペクトルを読まずピーク 0 �
 `PIPELINE_INPUT_INVALID`(`details.files` に `{"name", "size", "reason"}`、`reason` は `truncated` / `too_small` /
 `empty_header_element`(`element` に要素名) / `unreadable`)で断る。
 
-事前検査(手順 8-9)が既知の不正入力(壊れた実験情報シートなど)を見つけたら、`find_or_create_run` で run は作るが
-worker は起動しない(手順 11 で `needs_input` として保存し、手順 12 を飛ばして手順 13 の発送 receipt を返す)。
-manifest が正常でも、`find_or_create_run`(手順 10)が既存 run(活動中・completed・失敗・取消・部分完了)を再利用したときは、
-手順 12 で読み直した status が `planned` でないので起動しない(手順 13)。起動するのは新規に作られた `status="planned"` の
+事前検査(手順 11-12)が既知の不正入力(壊れた実験情報シートなど)を見つけたら、`find_or_create_run` で run は作るが
+worker は起動しない(手順 16 で `needs_input` として保存し、手順 17 を飛ばして手順 18 の発送 receipt を返す)。
+manifest が正常でも、`find_or_create_run`(手順 14)が既存 run(活動中・completed・失敗・取消・部分完了)を再利用したときは、
+手順 17 で読み直した status が `planned` でないので起動しない(手順 18)。起動するのは新規に作られた `status="planned"` の
 run だけ。既存 run を進めるのは `pipeline_resume`。
 
 要求は `pipeline-request.v3`(`request.resolve_request`)で、1 極性の形も 2 極性の `units` の形も単位の並びに正規化する。
@@ -102,8 +133,9 @@ worker 自身の確かめは「workerが1回分を進める経路」の節(手�
 保存だけ)。
 
 手順 5 の `_resolved_settings` は `plan_pipeline` の発送 receipt にだけ足す(`_dispatch_summary(include_resolved=True)`)。
-載せるのは解決済みの method(`source_path` / `sha256`)・LBM・polarity(`value` / `source`)・`library_mode`・MSP(ファイル名・
-sha256・出どころ。置き場所は載せない)・`alignment_reference` だけで、`raw_stat`・`entries`・`overrides` などの中間データは
+載せるのは解決済みの method(`source_path`〔run の中の写しの、単位の根の相対〕 / `source_name` / `sha256`)・LBM・
+polarity(`value` / `source`)・`library_mode`・MSP(ファイル名・sha256・出どころ。置き場所は載せない)・`alignment_reference`・
+`sample_manifest`(写しの `path` / 元の `name` / `sha256`。表なしは null)だけで、`raw_stat`・`entries`・`overrides` などの中間データは
 `record["inputs"]` に残す。method には結果を大きく変えるキー(`metabolomix/console/method_file.py` の `KEY_PARAM_KEYS`)の実効値
 `key_params`・宣言の無いキー `key_params_undeclared`・要求の上書き `user_overrides` も載せる。`pipeline_run` の receipt は最小のまま。
 
@@ -171,7 +203,9 @@ hash も完了済み run の再利用も変わらない。ただし古い要求�
 7.       └─ metabolomix/pipeline/receipt.py  stage_error_summary()
 
 受領の要約の `method_params` は `metabolomix/pipeline/receipt.py` の `unit_method_params()` が単位の実効メソッドを読み直して
-作る(受領より前の run も同じに見える)。`load_dataset` の `processing` も同じもの。Console の `-i` の形を記録した run なら
+作る(受領より前の run も同じに見える)。受領の要約の `alignment_check` は受領に書いた完了の点検を
+`metabolomix/pipeline/alignment_check.py` の `compact()` で縮めたもの(内部標準は検出の少ない 20 件)。処理し直しの run は
+`derived_from`(`{"pipeline_id", "pipeline_path"}`)も返す。`load_dataset` の `processing` も同じもの。Console の `-i` の形を記録した run なら
 `console_input`(`csv` / `folder`)も付く。
 
 `load_run` は読取専用で、このツールは `pipeline-run.json` を書き換えない。`status="running"` のときだけ `same_process` で
@@ -196,15 +230,22 @@ worker identity の生存を確かめ、結果は `status` を変えずに `obse
 1. metabolomix/tools/pipeline_tools.py  pipeline_resume()
 2. └─ metabolomix/pipeline/service.py  resume_pipeline()
 3.    ├─ metabolomix/pipeline/recovery.py  prepare_resume()
-4.    │  └─ metabolomix/pipeline/request.py  merge_updates()
-5.    ├─ [直前が needs_input のときだけ] metabolomix/pipeline/service.py  _recheck_manifests()
-6.    │  └─ metabolomix/pipeline/service.py  _precheck_manifest()
-7.    ├─ [status=="planned"のときだけ] metabolomix/pipeline/store.py  load_run()
-8.    └─ [status=="planned"のときだけ] metabolomix/pipeline/service.py  _launch_and_await()
-9.       ├─ metabolomix/pipeline/service.py  launch_pipeline_worker()
-10.      │  └─ metabolomix/core/process_control.py  launch_detached()
-11.      └─ metabolomix/pipeline/service.py  _await_launch_handshake()
-12.   └─ [起動したとき] metabolomix/pipeline/service.py  _launch_warnings()
+4.    │  ├─ metabolomix/pipeline/request.py  merge_updates()
+5.    │  └─ [updates があるとき] metabolomix/pipeline/recovery.py  _copy_updated_sheets()
+6.    ├─ [直前が needs_input のときだけ] metabolomix/pipeline/service.py  _recheck_manifests()
+7.    │  └─ metabolomix/pipeline/service.py  _precheck_manifest()
+8.    ├─ [status=="planned"のときだけ] metabolomix/pipeline/store.py  load_run()
+9.    └─ [status=="planned"のときだけ] metabolomix/pipeline/service.py  _launch_and_await()
+10.      ├─ metabolomix/pipeline/service.py  launch_pipeline_worker()
+11.      │  └─ metabolomix/core/process_control.py  launch_detached()
+12.      └─ metabolomix/pipeline/service.py  _await_launch_handshake()
+13.   └─ [起動したとき] metabolomix/pipeline/service.py  _launch_warnings()
+
+手順 5(r2 の 11): `updates.sample_manifest` が替えた表を run の中(`<極性>/source/samples/`)へ写し、保存する要求も写しを
+指す。同じ中身なら今の写しを使い、別の中身で名前がぶつかれば `<名前の幹>-<sha256 の先頭 8 字><拡張子>` に写す(前の写しは
+前の版の要求の証跡として残す)。替えた表が無ければ何も書かずに `SAMPLE_MANIFEST_NOT_FOUND`。入力の変化(`INPUT_CHANGED` /
+`STAGED_INPUT_MISMATCH`)の検査の後に行う。run は写しだけを読むので、外の表をその場で直しても `pipeline_resume()` には
+見えない——直した表は `updates` で渡す(事前検査で止まった run も同じ)。
 
 受付の事前検査で `needs_input` に止まった run は、起動の前に保存済みの要求と入力計画で単位ごとの事前検査
 (`_precheck_manifest`)をやり直す。直っていなければ `needs_input` のまま保存し直し、worker を起動しない
@@ -384,8 +425,15 @@ MS-DIAL GUI が解析のたびに保存する `<project>_param_<終了時刻>.tx
 24.      │     └─ metabolomix/mztab/evidence.py  matching_arfs()
 25.      └─ metabolomix/pipeline/service.py  _handle_receipt()
 26.         └─ metabolomix/pipeline/receipt.py  write_receipt()
-27.   └─ metabolomix/pipeline/engine.py  finish_success()
-28.      └─ metabolomix/pipeline/engine.py  final_status()
+27.            └─ metabolomix/pipeline/receipt.py  attach_alignment_checks()
+28.               ├─ [検証を通った単位ごと] metabolomix/pipeline/alignment_check.py  check_unit()
+29.               │  ├─ metabolomix/dataset/msdial_adapter.py  load_msdial_folder()
+30.               │  ├─ metabolomix/pipeline/session_handoff.py  bind_manifest_rows()
+31.               │  ├─ metabolomix/analysis/alignment_qc.py  find_split_pairs()
+32.               │  └─ metabolomix/analysis/stats/data.py  internal_standards_of()
+33.               └─ [処理し直しの run] metabolomix/pipeline/alignment_check.py  compare_with_origin()
+34.   └─ metabolomix/pipeline/engine.py  finish_success()
+35.      └─ metabolomix/pipeline/engine.py  final_status()
 
 手順 2・4: worker は自分が Windows の Job に入っているか(何段目でも)と直近の Job の制限を確かめ
 (`process_control.current_job_state`)、run の記録の `worker.in_job` / `worker.nearest_job` に残す。閉じたら止めるか分からない
@@ -453,7 +501,18 @@ validated が 1 つ以上で欠けがある → `partial`。validated が 0 → 
 (研究室の資産はファイル名と sha256 だけ)・試料の対応表・検証の結果・次の呼び出し(`load_dataset(pipeline_path=…, polarity=…)`)
 を載せる。Console の実行体はファイル名と sha256 で示す(版の欄は無い)。`console.input` は `upstream.console_input` の写し
 (それを記録する前の run は `null`＝フォルダ入力)。CSV を作ったシートと今のシートの sha256 が違えば警告
-`CONSOLE_INPUT_MANIFEST_CHANGED`。訂正後のシートで Console の絞り込みをやり直すときは、同じ生データに対し訂正後のシートを
+`CONSOLE_INPUT_MANIFEST_CHANGED`(run は写しを読むので、これが出るのは `pipeline_resume` の `updates` で表を替えた後)。
+訂正後のシートで Console の絞り込みをやり直すときは、同じ生データに対し訂正後のシートを
 指定し、`request_id` を省いて `pipeline_run` を呼ぶ。受付はシートの内容の hash も比較し、新しい run を作る。解析フォルダが
 照合できなかった単位(`alignment: null`)の次の呼び出しには `source="mztab"` を付ける(既定の解析フォルダでは
 `ALIGNMENT_NOT_FOUND` / `ALIGNMENT_AMBIGUOUS` で止まる)。
+
+完了の点検(手順 27-33。r2 の 11): `attach_alignment_checks` は検証を通った単位の照合した `.arf` を開き(試料の表は受領の行を
+`bind_manifest_rows` で当てる)、`units.<極性>.alignment_check` に割れの要約(`split_pairs`: `find_split_pairs` を既定の
+しきい値で回した `n_pairs` / `by_type` / `n_mergeable_pairs` / `n_merge_groups` / `n_features_affected` /
+`injection_order_source`)と内部標準の検出(`internal_standards`: `internal_standards_of` が見分けた特徴ごとの
+`n_detected`。検出の少ない順の全件と `n` / `n_samples` / `n_not_detected` / `n_detected_in_all`)を書く。処理し直しの run は
+元の run の同じ極性(元の受領の点検、無ければ元の解析フォルダを数える)と並べた `versus_origin`(`compare_with_origin`。割れの
+組の数と、名前で突き合わせた内部標準の `lost` / `gained` / `fewer` / `more`)も足し、受領の頂に `derived_from` を写す。点検に
+失敗しても run は止めず `error` に code を書く(受領の警告にしない)。`load_dataset(pipeline_path=…)` は
+`session_handoff.resolve_unit` が `alignment_check.summary_line` の 1 行を注記に足す。

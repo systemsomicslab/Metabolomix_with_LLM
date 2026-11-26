@@ -2,9 +2,8 @@
 
 ISA の試料の表（`s_*.txt` と `a_*.txt`）か mwTab（`SUBJECT_SAMPLE_FACTORS`）から、因子の列付きの
 sample-manifest.v2 を raw のフォルダに書く（組み立ては `metabolomix/rawmeta/sample_table.py`）。pipeline の
-受付（`pipeline_plan` / `pipeline_run`）は、要求で別のシートを指さなければ raw のフォルダの
-`sample-manifest.tsv` を読む。書く前に、pipeline の受付と同じ厳密な読み手（`sample_manifest.parse_manifest`）で
-読み直して確かめる。
+受付（`pipeline_plan` / `pipeline_run`）には要求の `sample_manifest` で渡す（省くと尋ねる。既定名を黙って読まない。
+r2 の 11）。書く前に、pipeline の受付と同じ厳密な読み手（`sample_manifest.parse_manifest`）で読み直して確かめる。
 """
 from __future__ import annotations
 
@@ -126,7 +125,8 @@ def pipeline_sample_sheet(
     sample_table_format: "auto"（既定。1 行目が `#METABOLOMICS WORKBENCH` なら mwTab）/ "isa" / "mwtab"。
     qc_selector / blank_selector: [列名, 正規表現]。当たった試料を role=qc（群 QC）/ role=blank（群 blank）に
         する。列が `Sample Name` なら表に行の無い試料（ファイルの幹）にも当てる。
-    output_name: 書くファイル名（既定 `sample-manifest.tsv`。pipeline が既定で読む名前）。既にあれば
+    output_name: 書くファイル名（既定 `sample-manifest.tsv`。pipeline の受付が `sample_manifest` を省いたときに
+        選択肢として示す名前）。既にあれば
         `SAMPLE_SHEET_EXISTS`（`overwrite=True` で書き直す）。
     """
     from metabolomix.analysis import sample_manifest
@@ -188,7 +188,8 @@ def pipeline_sample_sheet(
         "conflicting_samples": built["conflicting_samples"],
         "renamed_factor_columns": built["renamed_factor_columns"],
         "notes": notes,
-        "next": (f"pipeline_plan / pipeline_run は raw_dir の {output_name} を読む（既定名でなければ要求の "
-                 "sample_manifest で指す）。読み込み済みのデータセットには dataset_set_sample_metadata で当てる"),
+        "next": (f"pipeline_plan / pipeline_run の request の sample_manifest に {output_name} を渡す"
+                 "（raw_dir の相対なら dataset_root 基準）。読み込み済みのデータセットには "
+                 "dataset_set_sample_metadata で当てる"),
     }
     return json_payload(truncate_lists(summary, _LIST_LIMIT, keys=_LIST_KEYS))

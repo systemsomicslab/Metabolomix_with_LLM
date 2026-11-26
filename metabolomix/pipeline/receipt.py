@@ -286,12 +286,23 @@ def _samples(pipeline_root: Path, record: dict, request: dict | None, polarity: 
         return out
     unit_req = request_mod.unit_request(request, index, dataset_root)
     raw_root = request_mod.unit_source_root(dataset_root, request["units"][index])
-    source = inputs_mod.manifest_source_record(raw_root, unit_req)
-    if not source.get("path"):
+    unit_inputs = store.absolutize_unit_inputs(
+        ((record.get("units") or {}).get(polarity) or {}).get("inputs") or {}, unit_root)
+    manifest_path = inputs_mod.unit_manifest_path(unit_inputs, raw_root=raw_root, unit_request=unit_req)
+    if manifest_path is None:
         return out
-    manifest_path = Path(source["path"])
-    out["manifest"] = {"path": _relative_to(manifest_path, dataset_root) or str(manifest_path),
-                       "sha256": source.get("sha256")}
+    try:
+        digest = _sha256_file(manifest_path)
+    except OSError:
+        digest = None
+    if "sample_manifest" in unit_inputs:
+        # run の中の写し（r2 の 11）。場所は run の相対、`name` は元の名前。
+        out["manifest"] = {"path": _relative_to(manifest_path, pipeline_root) or manifest_path.name,
+                           "name": (unit_inputs.get("sample_manifest") or {}).get("name"),
+                           "sha256": digest}
+    else:
+        out["manifest"] = {"path": _relative_to(manifest_path, dataset_root) or str(manifest_path),
+                           "sha256": digest}
     if not manifest_path.is_file():
         warnings.append({"code": "SAMPLE_MANIFEST_INVALID", "unit": polarity,
                          "message": f"実験情報シートが受領の時点で見つかりません: "
@@ -461,14 +472,86 @@ def build_receipt(record: dict, pipeline_root) -> dict:
     }
 
 
+def _absolute_rows(pipeline_root: Path, unit: dict) -> list[dict] | None:
+    """受領の単位の試料の表の行（`source_file` は絶対に戻す）。"""
+    rows = (unit.get("samples") or {}).get("rows")
+    if not isinstance(rows, list) or not rows:
+        return None
+    out = []
+    for row in rows:
+        if isinstance(row, dict):
+            row = dict(row)
+            source = row.get("source_file")
+            if isinstance(source, str) and source and not Path(source).is_absolute():
+                row["source_file"] = str(pipeline_root / source)
+            out.append(row)
+    return out or None
+
+
+def _unit_check(pipeline_root: Path, unit: dict, measure: str) -> dict:
+    """検証を通った単位の解析フォルダを点検する（`alignment_check.check_unit`）。"""
+    from metabolomix.pipeline import alignment_check
+
+    alignment = unit.get("alignment") or {}
+    if not alignment.get("arf"):
+        return {"error": "ANALYSIS_FOLDER_UNMATCHED"}
+    return alignment_check.check_unit(pipeline_root / unit["analysis_dir"] / alignment["arf"],
+                                      _absolute_rows(pipeline_root, unit), measure=measure)
+
+
+def _origin_check(derived_from: dict, polarity: str, measure: str) -> dict:
+    """元の run の同じ極性の点検: 受領にあればそれ、無ければ（点検の前の受領）元の解析フォルダを数える。"""
+    from metabolomix.pipeline.recovery import normalize_pipeline_root
+
+    try:
+        origin_root = normalize_pipeline_root(Path(derived_from["pipeline_path"]))
+        origin_record = store.load_run(origin_root)
+    except (DomainError, OSError, KeyError, ValueError) as exc:
+        return {"error": getattr(exc, "code", None) or "ORIGIN_RUN_UNREADABLE"}
+    origin = (((read_receipt(origin_root, origin_record) or {}).get("units") or {}).get(polarity)
+              or None)
+    if origin is None or origin.get("status") != "validated":
+        return {"error": "ORIGIN_UNIT_NOT_VALIDATED"}
+    held = origin.get("alignment_check")
+    if isinstance(held, dict) and not held.get("error"):
+        return held
+    return _unit_check(origin_root, origin, measure)
+
+
+def attach_alignment_checks(receipt: dict, record: dict, pipeline_root) -> None:
+    """受領の検証を通った単位に、完了の点検 `alignment_check` を足す（r2 の 11。`alignment_check`）。
+
+    処理し直しの run（`identity.derived_from`）は元の run の同じ極性と並べた `versus_origin` も足す。
+    点検は Console の成否ではないので、失敗しても `error` に code を書くだけで受領の警告にしない。
+    """
+    from metabolomix.pipeline import alignment_check
+
+    pipeline_root = Path(pipeline_root)
+    request = _load_request(pipeline_root, record) or {}
+    measure = request.get("measure") or "peak_height"
+    derived = (record.get("identity") or {}).get("derived_from")
+    for polarity, unit in (receipt.get("units") or {}).items():
+        if unit.get("status") != "validated":
+            continue
+        check = _unit_check(pipeline_root, unit, measure)
+        if isinstance(derived, dict) and derived.get("pipeline_path"):
+            check["versus_origin"] = alignment_check.compare_with_origin(
+                check, _origin_check(derived, polarity, measure), derived.get("pipeline_id"))
+        unit["alignment_check"] = check
+
+
 def write_receipt(record: dict, pipeline_root) -> tuple[dict, dict]:
     """受領を組み立てて `results/receipt.json` へ書き、(受領, 登録した ref) を返す。
 
+    検証を通った単位には完了の点検（`attach_alignment_checks`）を足す。
     同じ場所へ上書きする（受領は run の今の姿を 1 つだけ指す）。前の ref は
     `store.current_result_refs` が最後の 1 件に畳むので、上書きで壊れたとは読まれない。
     """
     pipeline_root = Path(pipeline_root)
     receipt = build_receipt(record, pipeline_root)
+    attach_alignment_checks(receipt, record, pipeline_root)
+    if (record.get("identity") or {}).get("derived_from"):
+        receipt["derived_from"] = dict(record["identity"]["derived_from"])
     path = pipeline_root / RECEIPT_RELATIVE_PATH
     atomic_write_json(path, receipt)
     ref = persist_result(pipeline_root, {

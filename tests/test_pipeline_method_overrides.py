@@ -17,7 +17,7 @@ from metabolomix.pipeline import receipt as receipt_mod
 from metabolomix.pipeline import request as request_mod
 from metabolomix.pipeline import service
 from tests.config_fixtures import use_config
-from tests.pipeline_fixtures import make_source
+from tests.pipeline_fixtures import explicit_sheet, make_source
 
 
 def _root(tmp_path, name="source"):
@@ -205,15 +205,15 @@ def test_plan_reports_overrides_and_a_new_run_is_made_for_them(tmp_path, monkeyp
     monkeypatch.setattr(service, "_HANDSHAKE_TIMEOUT_S", 0.1)
     monkeypatch.setattr(service, "_HANDSHAKE_POLL_S", 0.02)
 
-    planned = service.plan_pipeline(source["root"], {
-        "method_overrides": {"Minimum peak height": 50000}})
+    planned = service.plan_pipeline(source["root"], explicit_sheet(source["root"], {
+        "method_overrides": {"Minimum peak height": 50000}}))
     method = planned["resolved"]["units"]["negative"]["method"]
     assert method["user_overrides"] == {"Minimum peak height": {"from": None, "to": "50000"}}
     assert method["key_params"]["Minimum peak height"] == "50000"
 
-    first = service.start_pipeline(source["root"])
-    second = service.start_pipeline(source["root"], {
-        "method_overrides": {"Minimum peak height": 50000}})
+    first = service.start_pipeline(source["root"], explicit_sheet(source["root"]))
+    second = service.start_pipeline(source["root"], explicit_sheet(source["root"], {
+        "method_overrides": {"Minimum peak height": 50000}}))
     assert first["pipeline_path"] != second["pipeline_path"]
     # 計画だけの run（上と同じ要求）は起動のときに使い回す。
     assert second["pipeline_path"] == planned["pipeline_path"]

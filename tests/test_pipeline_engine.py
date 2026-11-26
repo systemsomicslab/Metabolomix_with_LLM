@@ -452,6 +452,7 @@ def _imported_module_names(source: str) -> set[str]:
     "metabolomix/pipeline/engine.py", "metabolomix/pipeline/worker.py",
     "metabolomix/pipeline/service.py", "metabolomix/pipeline/recovery.py",
     "metabolomix/pipeline/store.py", "metabolomix/pipeline/receipt.py",
+    "metabolomix/pipeline/alignment_check.py",
 ])
 def test_pipeline_modules_do_not_import_global_session(relative):
     source = (REPO_ROOT / relative).read_text(encoding="utf-8")

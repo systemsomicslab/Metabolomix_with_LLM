@@ -16,7 +16,7 @@ import pytest
 from metabolomix.pipeline import service
 from metabolomix.pipeline.store import load_run, save_run
 from tests.config_fixtures import use_config
-from tests.pipeline_fixtures import create_synthetic_run, make_two_polarity_source
+from tests.pipeline_fixtures import explicit_sheet, create_synthetic_run, make_two_polarity_source
 
 _FAKE_CONSOLE = Path(__file__).resolve().parent / "fixtures" / "fake_console.py"
 
@@ -153,7 +153,7 @@ def test_start_pipeline_does_not_relaunch_over_an_active_reused_run(tmp_path, mo
     source = _prepare_source(tmp_path, monkeypatch)
     launch_calls = _counting_launch(monkeypatch)
 
-    first = service.start_pipeline(source["root"])
+    first = service.start_pipeline(source["root"], explicit_sheet(source["root"]))
     assert first["launched"] is True
     assert first["units"] == ["negative"]
 
@@ -164,7 +164,7 @@ def test_start_pipeline_does_not_relaunch_over_an_active_reused_run(tmp_path, mo
                         "started_at": "2026-09-06T00:00:00+00:00"}
     save_run(pipeline_path, record, expected_revision=record["state_revision"])
 
-    second = service.start_pipeline(source["root"])
+    second = service.start_pipeline(source["root"], explicit_sheet(source["root"]))
     assert second["pipeline_path"] == first["pipeline_path"]
     assert second["launched"] is False
     assert len(launch_calls) == 1
@@ -174,13 +174,13 @@ def test_start_pipeline_does_not_relaunch_over_a_reused_completed_run(tmp_path, 
     source = _prepare_source(tmp_path, monkeypatch)
     launch_calls = _counting_launch(monkeypatch, pid_base=2000)
 
-    first = service.start_pipeline(source["root"])
+    first = service.start_pipeline(source["root"], explicit_sheet(source["root"]))
     pipeline_path = Path(first["pipeline_path"])
     record = copy.deepcopy(load_run(pipeline_path))
     record["status"] = "completed"
     save_run(pipeline_path, record, expected_revision=record["state_revision"])
 
-    assert service.start_pipeline(source["root"])["launched"] is False
+    assert service.start_pipeline(source["root"], explicit_sheet(source["root"]))["launched"] is False
     assert len(launch_calls) == 1
 
 
@@ -227,7 +227,7 @@ def test_plan_pipeline_never_launches_a_worker(tmp_path, monkeypatch):
 
     monkeypatch.setattr(service, "launch_detached", poison)
 
-    receipt = service.plan_pipeline(source["root"])
+    receipt = service.plan_pipeline(source["root"], explicit_sheet(source["root"]))
     assert receipt["launched"] is False
     assert receipt["status"] == "planned"
     assert load_run(Path(receipt["pipeline_path"]))["status"] == "planned"
@@ -238,17 +238,20 @@ def test_plan_receipt_shows_the_resolved_settings_per_unit(tmp_path, monkeypatch
     大きな中間データ（raw 一覧・stat・entries・overrides）は載せない。"""
     source = _prepare_source(tmp_path, monkeypatch)
 
-    receipt = service.plan_pipeline(source["root"])
+    receipt = service.plan_pipeline(source["root"], explicit_sheet(source["root"]))
 
     assert receipt["units"] == ["negative"]
     resolved = receipt["resolved"]["units"]["negative"]
-    assert resolved["method"]["source_path"] == str(Path(source["method"]).resolve())
+    # メソッドは run の中の写し（単位の根の相対）。元の名前は source_name（r2 の 11）。
+    assert resolved["method"]["source_path"] == f"source/method/{Path(source['method']).name}"
+    assert resolved["method"]["source_name"] == Path(source["method"]).name
     assert len(resolved["method"]["sha256"]) == 64
     assert resolved["lbm"]["path"] == str(Path(source["lbm"]).resolve())
     assert resolved["polarity"]["value"] == "negative"
     assert resolved["polarity"]["source"]
     assert set(resolved) == {"method", "lbm", "polarity", "library_mode", "msp",
-                             "alignment_reference"}
+                             "alignment_reference", "sample_manifest"}
+    assert resolved["sample_manifest"] is None
     assert resolved["library_mode"] == "auto"
     assert resolved["msp"] == {"file": None, "sha256": None, "source": "not_used"}
     # 結果を大きく変えるキー（KEY_PARAM_KEYS）の実効値と、宣言の無いキーは起動前に見せる。
@@ -270,8 +273,8 @@ def test_plan_of_two_polarities_resolves_each_unit(tmp_path, monkeypatch):
     use_config(monkeypatch, tmp_path, {"msdial.exe": source["negative"]["exe"]})
     monkeypatch.setattr("metabolomix.console.runner.probe_console_exe", lambda *a, **k: "console")
 
-    receipt = service.plan_pipeline(source["root"], {"units": [
-        {"polarity": "negative", "raw_dir": "neg"}, {"polarity": "positive", "raw_dir": "pos"}]})
+    receipt = service.plan_pipeline(source["root"], explicit_sheet(source["root"], {"units": [
+        {"polarity": "negative", "raw_dir": "neg"}, {"polarity": "positive", "raw_dir": "pos"}]}))
 
     assert receipt["units"] == ["negative", "positive"]
     resolved = receipt["resolved"]["units"]
@@ -287,7 +290,7 @@ def test_request_file_downstream_keys_appear_as_a_warning_in_the_plan(tmp_path, 
     (source["root"] / "analysis-request.json").write_text(
         json.dumps({"target": "differential", "comparisons": []}), encoding="utf-8")
 
-    receipt = service.plan_pipeline(source["root"])
+    receipt = service.plan_pipeline(source["root"], explicit_sheet(source["root"]))
 
     assert [w["code"] for w in receipt["warnings"]] == ["REQUEST_FILE_DOWNSTREAM_IGNORED"]
 
@@ -300,8 +303,8 @@ def test_request_file_unit_keys_ignored_appear_as_a_warning_in_the_plan(tmp_path
     (source["root"] / "analysis-request.json").write_text(
         json.dumps({"polarity": "negative", "timeout_s": 60}), encoding="utf-8")
 
-    receipt = service.plan_pipeline(source["root"], {"units": [
-        {"polarity": "negative", "raw_dir": "neg"}, {"polarity": "positive", "raw_dir": "pos"}]})
+    receipt = service.plan_pipeline(source["root"], explicit_sheet(source["root"], {"units": [
+        {"polarity": "negative", "raw_dir": "neg"}, {"polarity": "positive", "raw_dir": "pos"}]}))
 
     assert [w["code"] for w in receipt["warnings"]] == ["REQUEST_FILE_UNIT_KEYS_IGNORED"]
 
@@ -316,7 +319,7 @@ def test_start_pipeline_saves_needs_input_without_launching_on_bad_manifest(tmp_
 
     monkeypatch.setattr(service, "launch_detached", poison)
 
-    receipt = service.start_pipeline(source["root"])
+    receipt = service.start_pipeline(source["root"], explicit_sheet(source["root"]))
 
     assert receipt["launched"] is False
     assert receipt["status"] == "needs_input"
@@ -336,7 +339,7 @@ def test_resume_of_a_needs_input_run_rechecks_the_manifest_before_launching(tmp_
         raise AssertionError("壊れたシートのまま worker を起動した")
 
     monkeypatch.setattr(service, "launch_detached", poison)
-    pipeline_path = Path(service.start_pipeline(source["root"])["pipeline_path"])
+    pipeline_path = Path(service.start_pipeline(source["root"], explicit_sheet(source["root"]))["pipeline_path"])
 
     still_broken = service.resume_pipeline(pipeline_path)
 
@@ -347,9 +350,12 @@ def test_resume_of_a_needs_input_run_rechecks_the_manifest_before_launching(tmp_
     assert record["status"] == "needs_input"
     assert record["needs_input"]["stage_id"] == "prepare_input:negative"
 
-    manifest.unlink()  # シートを外せば検査は通る
+    # run は作った時の写しを読むので、外のシートを外しても直らない（r2 の 11）。
+    manifest.unlink()
+    assert service.resume_pipeline(pipeline_path)["status"] == "needs_input"
+    # 訂正は updates で渡す（ここでは表なし）。
     launch_calls = _counting_launch(monkeypatch)
-    fixed = service.resume_pipeline(pipeline_path)
+    fixed = service.resume_pipeline(pipeline_path, {"sample_manifest": None})
     assert fixed["status"] == "planned"
     assert len(launch_calls) == 1
     assert load_run(pipeline_path)["needs_input"] is None
@@ -360,7 +366,7 @@ def test_start_pipeline_handshake_timeout_does_not_relaunch(tmp_path, monkeypatc
     launch_calls = _counting_launch(monkeypatch, pid_base=700)
     monkeypatch.setattr(service, "_HANDSHAKE_TIMEOUT_S", 0.15)
 
-    receipt = service.start_pipeline(source["root"])
+    receipt = service.start_pipeline(source["root"], explicit_sheet(source["root"]))
 
     assert receipt["launch"]["handshake"] == "not_confirmed"
     assert len(launch_calls) == 1
@@ -386,7 +392,7 @@ def test_worker_run_worker_completes_a_real_pipeline(tmp_path, monkeypatch):
     from metabolomix.pipeline import worker
 
     source = _prepare_source(tmp_path, monkeypatch)
-    plan = service.plan_pipeline(source["root"], {"save_project": False})
+    plan = service.plan_pipeline(source["root"], explicit_sheet(source["root"], {"save_project": False}))
     pipeline_path = Path(plan["pipeline_path"])
     _use_fake_console_script(monkeypatch)
 
@@ -409,7 +415,7 @@ def test_plan_receipt_shows_the_lab_msp_without_its_location(tmp_path, monkeypat
     from tests.lab_msp_fixtures import write_lab_msp_config
     source = _prepare_source(tmp_path, monkeypatch)
     write_lab_msp_config(tmp_path, monkeypatch, directory_name="secret_share")
-    receipt = service.plan_pipeline(source["root"], {"library_mode": "msp_only"})
+    receipt = service.plan_pipeline(source["root"], explicit_sheet(source["root"], {"library_mode": "msp_only"}))
     resolved = receipt["resolved"]["units"]["negative"]
     assert resolved["library_mode"] == "msp_only"
     assert resolved["lbm"] == {"path": None, "sha256": None}
@@ -424,7 +430,7 @@ def test_plan_receipt_shows_lbm_without_location(tmp_path, monkeypatch):
     from tests.lab_msp_fixtures import write_lab_msp_config
     source = _prepare_source(tmp_path, monkeypatch)
     write_lab_msp_config(tmp_path, monkeypatch, directory_name="secret_share", lbm=True)
-    receipt = service.plan_pipeline(source["root"], {"library_mode": "msp_then_lbm"})
+    receipt = service.plan_pipeline(source["root"], explicit_sheet(source["root"], {"library_mode": "msp_then_lbm"}))
     resolved = receipt["resolved"]["units"]["negative"]
     assert resolved["library_mode"] == "msp_then_lbm"
     assert set(resolved["lbm"]) == {"file", "sha256", "source"}
@@ -473,7 +479,7 @@ def test_status_details_do_not_reveal_the_lab_msp_location(tmp_path, monkeypatch
     from tests.lab_msp_fixtures import write_lab_msp_config
     source = _prepare_source(tmp_path, monkeypatch)
     write_lab_msp_config(tmp_path, monkeypatch, directory_name="secret_share")
-    receipt = service.plan_pipeline(source["root"], {"library_mode": "msp_only"})
+    receipt = service.plan_pipeline(source["root"], explicit_sheet(source["root"], {"library_mode": "msp_only"}))
     status = recovery.read_status(Path(receipt["pipeline_path"]), include_details=True)
     assert "secret_share" not in json.dumps(status, ensure_ascii=False)
     inputs = status["record"]["units"]["negative"]["inputs"]
@@ -489,7 +495,7 @@ def test_status_details_do_not_reveal_the_lab_lbm_location(tmp_path, monkeypatch
     from tests.lab_msp_fixtures import write_lab_msp_config
     source = _prepare_source(tmp_path, monkeypatch)
     write_lab_msp_config(tmp_path, monkeypatch, directory_name="secret_share", lbm=True)
-    receipt = service.plan_pipeline(source["root"], {"library_mode": "msp_then_lbm"})
+    receipt = service.plan_pipeline(source["root"], explicit_sheet(source["root"], {"library_mode": "msp_then_lbm"}))
     saved = store.load_run(Path(receipt["pipeline_path"]))
     assert "secret_share" in saved["units"]["negative"]["inputs"]["lbm"]["path"]
 
@@ -515,7 +521,7 @@ def _auto_source_with_library_lbm(tmp_path, monkeypatch):
 def test_auto_plan_shows_only_the_name_of_a_library_lbm(tmp_path, monkeypatch):
     from metabolomix.pipeline import recovery, store
     source, paths = _auto_source_with_library_lbm(tmp_path, monkeypatch)
-    receipt = service.plan_pipeline(source["root"], {"library_mode": "auto"})
+    receipt = service.plan_pipeline(source["root"], explicit_sheet(source["root"], {"library_mode": "auto"}))
     assert "secret_share" not in json.dumps(receipt, ensure_ascii=False)
     resolved = receipt["resolved"]["units"]["negative"]
     assert resolved["lbm"]["path"] == "lab_lipids.lbm2"
@@ -533,7 +539,7 @@ def test_auto_plan_shows_only_the_name_of_a_library_lbm(tmp_path, monkeypatch):
 
 def test_auto_plan_keeps_the_full_path_of_a_declared_lbm(tmp_path, monkeypatch):
     source = _prepare_source(tmp_path, monkeypatch)
-    receipt = service.plan_pipeline(source["root"], {"library_mode": "auto"})
+    receipt = service.plan_pipeline(source["root"], explicit_sheet(source["root"], {"library_mode": "auto"}))
     assert receipt["resolved"]["units"]["negative"]["lbm"]["path"] == \
         str(source["lbm"].resolve())
 
@@ -594,12 +600,12 @@ def test_plan_receipt_shows_alignment_reference(tmp_path, monkeypatch):
         text[2 + i] = "\t".join(cells)
     sheet.write_text("\n".join(text) + "\n", encoding="utf-8", newline="\n")
 
-    receipt = service.plan_pipeline(source["root"])
+    receipt = service.plan_pipeline(source["root"], explicit_sheet(source["root"]))
     reference = receipt["resolved"]["units"]["negative"]["alignment_reference"]
     assert reference["injection_order_source"] == "manifest"
     assert (reference["file_id"], reference["sample_file"]) == (4, "S4.wiff")
 
-    method_receipt = service.plan_pipeline(source["root"], {"alignment_reference": "method"})
+    method_receipt = service.plan_pipeline(source["root"], explicit_sheet(source["root"], {"alignment_reference": "method"}))
     assert method_receipt["resolved"]["units"]["negative"]["alignment_reference"][
         "file_id"] is None
 

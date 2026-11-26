@@ -43,7 +43,9 @@ from metabolomix.console import input_csv as console_input_csv
 from metabolomix.console import job_manager
 from metabolomix.console import machine_slot
 from metabolomix.console import method_file as method_file_mod
+from metabolomix.console import method_keys as method_keys_mod
 from metabolomix.core.atomic_io import DomainError, canonical_hash
+from metabolomix.core.polarity_names import canonical_polarity
 from metabolomix.core.process_control import launch_detached
 from metabolomix.handoff.schema import SCHEMA_VERSION, AnalysisJob
 from metabolomix.dataset import alignment_files
@@ -136,13 +138,13 @@ def _plan_fingerprint(plan: dict) -> str:
     return canonical_hash(content)
 
 
-def _precheck_manifest(raw_root: Path, unit_req: dict, plan: dict) -> DomainError | None:
+def _precheck_manifest(raw_root: Path, manifest_path: Path | None, plan: dict) -> DomainError | None:
     """既知の不正入力（壊れたシート等）をConsole起動前に検出する（spec §9.2）。
 
+    `manifest_path` は単位が読む表（受付では要求が指す外の表、run を作った後は run の中の写し）。
     `expected_sources`は`plan["entries"]`のトップレベル名（primaryのみ）——
     ディレクトリ形式raw（`.d`等）でも1測定単位=1entryになるのはここだけ。
     """
-    manifest_path = inputs_mod.resolve_manifest_path(raw_root, unit_req)
     if manifest_path is None:
         return None
     if not manifest_path.is_file():
@@ -218,6 +220,8 @@ def _resolved_settings(inputs: dict) -> dict:
     else:
         resolved_lbm = {"path": lbm.get("path"), "sha256": lbm.get("sha256")}
     resolved_method = {"source_path": method.get("source_path"), "sha256": method.get("sha256")}
+    if method.get("source_name"):
+        resolved_method["source_name"] = method["source_name"]
     for key in ("user_overrides", "key_params", "key_params_undeclared"):
         if method.get(key) is not None:
             resolved_method[key] = method[key]
@@ -229,6 +233,10 @@ def _resolved_settings(inputs: dict) -> dict:
         "msp": resolved_msp,
         "alignment_reference": inputs.get("alignment_reference"),
     }
+    if "sample_manifest" in inputs:
+        sheet = inputs.get("sample_manifest") or {}
+        resolved["sample_manifest"] = ({"path": sheet["path"], "name": sheet.get("name"),
+                                        "sha256": sheet.get("sha256")} if sheet.get("path") else None)
     if library_mode in ("msp_only", "msp_then_lbm"):
         resolved["dot_product_cutoffs"] = inputs.get("dot_product_cutoffs")
     return resolved
@@ -300,23 +308,221 @@ def _recheck_manifests(pipeline_path: Path) -> tuple[str, DomainError] | None:
         unit_state = record["units"][polarity]
         unit_root = pipeline_path / (unit_state.get("unit_root") or polarity)
         plan = store.absolutize_unit_inputs(unit_state["inputs"], unit_root)
-        error = _precheck_manifest(
-            request_mod.unit_source_root(source_root, unit),
-            request_mod.unit_request(request, index, source_root), plan)
+        raw_root = request_mod.unit_source_root(source_root, unit)
+        manifest_path = inputs_mod.unit_manifest_path(
+            plan, raw_root=raw_root, unit_request=request_mod.unit_request(request, index, source_root))
+        error = _precheck_manifest(raw_root, manifest_path, plan)
         if error is not None:
             return store.unit_stage_id("prepare_input", polarity), error
     return None
+
+
+def _is_run_folder(path: Path) -> bool:
+    """`path` が run のフォルダ（`pipeline-run.json` そのものかその親）か。"""
+    path = Path(path).expanduser()
+    if path.name == store.RUN_FILENAME:
+        return path.is_file()
+    return (path / store.RUN_FILENAME).is_file()
+
+
+#: 処理し直しの要求が受けるキー（r2 の 11）。
+_DERIVED_KEYS = frozenset({"method_overrides", "units"})
+
+
+def _derived_fail(message: str, **details) -> None:
+    raise DomainError("PIPELINE_REQUEST_INVALID", message,
+                      {"accepted": sorted(_DERIVED_KEYS), **details})
+
+
+def _source_changed(which: str, name: str, origin: Path) -> DomainError:
+    return DomainError(
+        "PIPELINE_SOURCE_CHANGED",
+        f"元の run の{which}（{name}）が、run を作った後に書き換えられたか消えています。この run は"
+        "作った時の写しを持たない古い run なので、同じ条件を組めません。元の条件を入れた要求で"
+        "生データのフォルダから pipeline_run を呼んでください。",
+        {"which": which, "file": name, "origin": str(origin)})
+
+
+def _origin_method(inputs: dict, origin_root: Path) -> str:
+    """元の run が Console に渡したメソッドの原本（run の中の写し。古い run は外の原本を sha256 で確かめる）。"""
+    method = inputs.get("method") or {}
+    path = Path(method["source_path"])
+    if method.get("sha256") and (not path.is_file() or inputs_mod._sha256_file(path) != method["sha256"]):
+        raise _source_changed("メソッド", method.get("source_name") or path.name, origin_root)
+    return str(path)
+
+
+def _origin_sheet(inputs: dict, origin_root: Path, record: dict, origin_request: dict,
+                  index: int) -> str | None:
+    """元の run が読んだ試料の表（run の中の写し。null は表なし）。古い run は外の表を、受領が記録した
+    sha256（無ければ受付の sha256）で確かめる。元の run が表を読んでいなければ None。"""
+    source_root = Path(record["identity"]["source_root"])
+    unit = origin_request["units"][index]
+    path = inputs_mod.unit_manifest_path(
+        inputs, raw_root=request_mod.unit_source_root(source_root, unit),
+        unit_request=request_mod.unit_request(origin_request, index, source_root))
+    if "sample_manifest" in inputs:
+        return str(path) if path else None
+    receipt = receipt_mod.read_receipt(origin_root, record) or {}
+    recorded = ((((receipt.get("units") or {}).get(unit["polarity"]) or {}).get("samples") or {})
+                .get("manifest") or {}).get("sha256")
+    expected = recorded or inputs.get("manifest_sha256")
+    if not expected:
+        return None
+    if path is None or not path.is_file() or inputs_mod._sha256_file(path) != expected:
+        raise _source_changed("試料の表", path.name if path else inputs_mod.DEFAULT_MANIFEST_NAME,
+                              origin_root)
+    return str(path)
+
+
+def _derived_request(run_path: Path, request: dict | None) -> tuple[Path, dict, dict]:
+    """処理し直し: 元の run と変える設定（`method_overrides`）だけから、新しい run の要求を組む（r2 の 11）。
+
+    受けるのは `method_overrides`（全極性）と `units: {<極性>: {"method_overrides": …}}`（極性ごと）だけで、
+    値 null のキーは元の run の上書きを外す。ほかの条件（生データ・メソッド・試料の表・ライブラリ・共有の項目）は
+    元の run のもの: メソッドと試料の表は元の run の中の写し。戻り値は
+    `(生データのフォルダ, 要求, derived_from)`。
+    """
+    origin_root = recovery.normalize_pipeline_root(Path(run_path).expanduser())
+    record = store.load_run(origin_root)
+    if store.is_legacy(record):
+        raise store.legacy_refusal(origin_root, "処理し直し")
+    request = {} if request is None else request
+    if not isinstance(request, dict):
+        _derived_fail("request はオブジェクトである必要があります。", value=request)
+    unknown = set(request) - _DERIVED_KEYS
+    if unknown:
+        _derived_fail(
+            "run のフォルダを渡した pipeline_run は処理し直しで、変える設定（method_overrides）だけを受けます。"
+            "ほかの条件は元の run のものを使います（変えるなら生データのフォルダから新しい run）。",
+            unknown_keys=sorted(unknown))
+    top = request.get("method_overrides") or {}
+    per_unit = request.get("units") or {}
+    if not isinstance(top, dict):
+        _derived_fail("method_overrides は {キー: 値} のオブジェクトです。", value=top)
+    if not isinstance(per_unit, dict) or any(
+            not isinstance(v, dict) or set(v) - {"method_overrides"} for v in per_unit.values()):
+        _derived_fail('処理し直しの units は {<極性>: {"method_overrides": {…}}} の形です。', value=per_unit)
+    origin_request = json.loads(
+        (origin_root / record["request"]["saved_path"]).read_text(encoding="utf-8"))
+    polarities = [u["polarity"] for u in origin_request["units"]]
+    per_unit = {canonical_polarity(p): v for p, v in per_unit.items()}
+    stray = sorted(set(per_unit) - set(polarities))
+    if stray:
+        _derived_fail(f"元の run に極性 {', '.join(stray)} の単位はありません。", available=polarities)
+    if not top and not any((v.get("method_overrides") or {}) for v in per_unit.values()):
+        _derived_fail("変える設定（method_overrides）がありません。同じ条件なら元の run をそのまま使えます。")
+
+    out: dict = {"schema": origin_request.get("schema", request_mod.SCHEMA)}
+    for key in sorted(request_mod.SHARED_KEYS):
+        if origin_request.get(key) is not None:
+            out[key] = origin_request[key]
+    units = []
+    for index, unit in enumerate(origin_request["units"]):
+        polarity = unit["polarity"]
+        state = record["units"][polarity]
+        inputs = store.absolutize_unit_inputs(
+            state["inputs"], origin_root / (state.get("unit_root") or polarity))
+        entry = {key: value for key, value in unit.items()
+                 if value is not None and key not in ("sample_manifest", "method_overrides")}
+        entry["method_file"] = _origin_method(inputs, origin_root)
+        entry["sample_manifest"] = _origin_sheet(inputs, origin_root, record, origin_request, index)
+        overrides = dict(unit.get("method_overrides") or {})
+        for patch in (top, (per_unit.get(polarity) or {}).get("method_overrides") or {}):
+            try:
+                overrides = method_keys_mod.merge_overrides(overrides, patch)
+            except method_keys_mod.MethodOverrideError as exc:
+                _derived_fail(str(exc), polarity=polarity)
+        if overrides:
+            entry["method_overrides"] = overrides
+        units.append(entry)
+    out["units"] = units
+    derived_from = {"pipeline_id": record["identity"]["pipeline_id"], "pipeline_path": str(origin_root)}
+    return Path(record["identity"]["source_root"]), out, derived_from
+
+
+def _with_sheets(explicit: dict | None, resolved: dict, picks: dict[int, str | None],
+                 file_has_units: bool) -> dict:
+    """要求に、単位 `picks` の `sample_manifest` を足した写し（`SAMPLE_MANIFEST_REQUIRED` の選択肢）。"""
+    out = copy.deepcopy(explicit or {})
+    if "units" in out:
+        for index, value in picks.items():
+            out["units"][index]["sample_manifest"] = value
+    elif not file_has_units and len(resolved["units"]) == 1:
+        out["sample_manifest"] = picks[0]
+    else:
+        units = []
+        for index, unit in enumerate(resolved["units"]):
+            entry = {key: value for key, value in unit.items()
+                     if value is not None and key != "sample_manifest"}
+            entry["sample_manifest"] = picks.get(index, unit.get("sample_manifest"))
+            units.append(entry)
+        out["units"] = units
+    return out
+
+
+def _require_sample_manifest(source_root: Path, explicit: dict | None, resolved: dict) -> None:
+    """`sample_manifest` を省いた単位があれば `SAMPLE_MANIFEST_REQUIRED`（既定の表を黙って拾わない。r2 の 11）。
+
+    `details.options` は呼び直しの `request` の候補: 既定の表（生データのフォルダの `sample-manifest.tsv`。
+    省いた単位のすべてにあるときだけ）と、表なし（null。各ファイルが別の群）。公開層が `needs_input` にする。
+    """
+    sources = (resolved.get("value_sources") or {}).get("units") or []
+    missing = [index for index in range(len(resolved["units"]))
+               if (sources[index] if index < len(sources) else {}).get("sample_manifest", "default")
+               == "default"]
+    if not missing:
+        return
+    defaults: dict[int, str] = {}
+    listed = []
+    for index in missing:
+        unit = resolved["units"][index]
+        raw_dir = unit.get("raw_dir") or "."
+        candidate = request_mod.unit_source_root(source_root, unit) / inputs_mod.DEFAULT_MANIFEST_NAME
+        if candidate.is_file():
+            defaults[index] = (inputs_mod.DEFAULT_MANIFEST_NAME if raw_dir == "."
+                               else f"{raw_dir}/{inputs_mod.DEFAULT_MANIFEST_NAME}")
+        listed.append({"index": index, "raw_dir": raw_dir, "polarity": unit.get("polarity"),
+                       "default_sheet": defaults.get(index)})
+    file_has_units = "units" in request_mod.read_request_file(source_root)[0]
+    options = []
+    if len(defaults) == len(missing):
+        options.append({"value": {"request": _with_sheets(explicit, resolved, defaults, file_has_units)},
+                        "label": f"生データのフォルダの {inputs_mod.DEFAULT_MANIFEST_NAME} を試料の表にする"})
+    options.append({"value": {"request": _with_sheets(explicit, resolved, {i: None for i in missing},
+                                                      file_has_units)},
+                    "label": ("試料の表なし（各ファイルが別の群になり、`N percent detected in one group` は"
+                              "群ごとに効かない）")})
+    raise DomainError(
+        "SAMPLE_MANIFEST_REQUIRED",
+        ("試料の表（sample_manifest）が指定されていません。Console に群・役割・注入順を渡すには表が要ります"
+         "（既定の表を黙って拾うのはやめました）。表のパスを request の sample_manifest に入れるか、"
+         "表なしなら null を入れて呼び直してください。ISA / mwTab からは pipeline_sample_sheet で作れます。"),
+        {"units": listed, "options": options})
 
 
 def _prepare_run(dataset_root: Path, request: dict | None,
                  request_id: str | None) -> tuple[Path, DomainError | None]:
     """resolve_request→単位ごとの inspect_inputs と事前検査→find_or_create_run。
 
+    `dataset_root` が run のフォルダなら処理し直し（`_derived_request`）。生データのフォルダなら、
+    `sample_manifest` を省いた単位があれば `SAMPLE_MANIFEST_REQUIRED`（`_require_sample_manifest`）。
+    メソッドと試料の表は run を作る時に run の中へ写し（`store.copy_sources_into_run`）、保存する要求も
+    写しを指す（`request.with_in_run_sources`）。
+
     戻り値は`(pipeline_path, manifest_error)`——`manifest_error`が非Noneなら
     workerを起動してはいけない。
     """
+    derived_from = None
+    if _is_run_folder(dataset_root):
+        dataset_root, request, derived_from = _derived_request(Path(dataset_root), request)
     source_root = Path(dataset_root).expanduser()
-    resolved = request_mod.resolve_request(source_root, request)
+    resolved = request_mod.resolve_request(source_root, request,
+                                           request_file=derived_from is None)
+    if derived_from is not None:
+        resolved["derived_from"] = derived_from
+    else:
+        _require_sample_manifest(source_root, request, resolved)
     exe_path = _resolve_exe_path()
 
     plans: dict[str, dict] = {}
@@ -337,14 +543,18 @@ def _prepare_run(dataset_root: Path, request: dict | None,
                 f"2 つの単位が同じ極性（{polarity}）に解決されました。polarity を明示してください。",
                 {"polarity": polarity})
         resolved = request_mod.pin_polarity(resolved, index, polarity)
-        plan["manifest_sha256"] = inputs_mod.manifest_source_record(raw_root, unit_req)["sha256"]
+        plan["sample_manifest"] = inputs_mod.manifest_source_record(raw_root, unit_req)
+        plan["manifest_sha256"] = plan["sample_manifest"]["sha256"]
         plans[polarity] = plan
         fingerprints[polarity] = _plan_fingerprint(plan)
         if manifest_error is None:
-            error = _precheck_manifest(raw_root, unit_req, plan)
+            manifest_path = plan["sample_manifest"]["path"]
+            error = _precheck_manifest(raw_root, Path(manifest_path) if manifest_path else None, plan)
             if error is not None:
                 manifest_error = (polarity, error)
 
+    # run は作る時にメソッドと試料の表を自分の中へ写す。保存する要求も写しを指す（外のパスを残さない）。
+    resolved = request_mod.with_in_run_sources(resolved, plans)
     inputs = {"fingerprint": canonical_hash({"units": fingerprints}), "units": plans}
     pipeline_path = store.find_or_create_run(
         source_root, resolved, inputs, request_id=request_id)
@@ -598,18 +808,17 @@ _CONSOLE_INPUT_FOLDER_REASONS = {
 }
 
 
-def _console_input(unit_request: dict, raw_root: str | None, dataset_root: Path,
+def _console_input(manifest_path: Path | None, dataset_root: Path,
                    raw_paths: list[Path], method_path: Path) -> dict:
     """Console の `-i` を決める: 実験情報シートがあれば試料の表（CSV）を解析フォルダに書き、無ければフォルダ。
 
-    フォルダを渡すと Console は各ファイルに別の群を振る（`console.input_csv`）。シートの場所は受付の
-    事前検査と同じく単位の raw のフォルダ（`raw_root`）から解き、行は受領（`receipt._samples`）と同じく
-    解析フォルダを基準に解す。CSV には全 raw を `raw_paths`（`list_raw_inputs`）の順に書く（`include` は
+    フォルダを渡すと Console は各ファイルに別の群を振る（`console.input_csv`）。シートは run の中の写し
+    （`inputs.unit_manifest_path`）で、行は受領（`receipt._samples`）と同じく解析フォルダを基準に解す。CSV には全 raw を `raw_paths`（`list_raw_inputs`）の順に書く（`include` は
     見ない）。戻り値は監視入力と run の記録の `upstream.console_input` に入る:
     `{"form": "csv", "path", "sha256", "manifest_sha256", "n_files", "classes", "file_types",
     "acquisition_type", "analytical_order_source", "batch_order"?}` か `{"form": "folder", "reason", ...}`。
     """
-    path = inputs_mod.resolve_manifest_path(Path(raw_root), unit_request) if raw_root else None
+    path = manifest_path
     if path is None:
         return {"form": "folder", "reason": "no_manifest"}
     try:
@@ -646,8 +855,9 @@ def _run_console_unit(context: dict, *, cancel_path: Path, waited_s: float | Non
         method_abs = ((unit_root / method_rel) if method_rel
                       else Path(inputs_snapshot["method"]["source_path"]))
         raw_paths = [p.resolve() for p in job_manager.list_raw_inputs(dataset_root)]
-        console_input = _console_input(request, inputs_snapshot.get("source_root"), dataset_root,
-                                       raw_paths, method_abs)
+        manifest_path = inputs_mod.unit_manifest_path(
+            inputs_snapshot, raw_root=inputs_snapshot.get("source_root"), unit_request=request)
+        console_input = _console_input(manifest_path, dataset_root, raw_paths, method_abs)
         now = _now_iso()
         job = AnalysisJob(
             schema=SCHEMA_VERSION, job_id=f"pipeline_{context['pipeline_id']}_{context['unit']}",

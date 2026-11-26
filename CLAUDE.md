@@ -164,7 +164,9 @@ metabolomix/rawmeta/   raw の取得時刻のメタデータ（.wiff の OLE・m
                     ISA / mwTab の試料の表から因子の列付きの sample-manifest.v2 を組む部品。MCP の入口は
                     list_data_files(all_files=True) と tools/sample_sheet_tools.py（pipeline_sample_sheet）
 metabolomix/pipeline/  生データフォルダ起点の統括（受付 request/inputs/store・独立 worker が回す engine・
-                    工程 handler の service・再開/取消の recovery・受領の receipt・load_dataset へ渡す session_handoff）
+                    工程 handler の service・再開/取消の recovery・受領の receipt と完了の点検 alignment_check・
+                    load_dataset へ渡す session_handoff）。run は作る時にメソッドと試料の表を `<極性>/source/` へ写し、
+                    以後は写しだけを読む。run のフォルダを `pipeline_run` に渡すと処理し直し（`derived_from`。r2 の 11）
 metabolomix/handoff/   Console 成果物の受け渡しスキーマ（analysis-job.json）
 metabolomix/curation/  アラインメントのキュレーション（証拠収集・機械判別・フラグ記録・ビューア HTML）
 metabolomix/pathway/   MSLipidMapper 連携（最小 mzTab-M の受け渡し・Rscript ブリッジ・JSON-LD 読み取り・隣接比較）

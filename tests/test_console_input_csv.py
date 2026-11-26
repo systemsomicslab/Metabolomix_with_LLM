@@ -20,7 +20,7 @@ from metabolomix.pipeline import receipt as receipt_mod
 from metabolomix.pipeline import recovery, service
 from metabolomix.pipeline.store import load_run
 from tests.config_fixtures import use_config
-from tests.pipeline_fixtures import make_source, write_sample_manifest
+from tests.pipeline_fixtures import explicit_sheet, make_source, write_sample_manifest
 
 _FAKE_CONSOLE = Path(__file__).resolve().parent / "fixtures" / "fake_console.py"
 
@@ -185,8 +185,7 @@ def test_supervision_inputs_choose_the_i_argument(tmp_path):
 def test_no_manifest_keeps_the_folder_input(tmp_path):
     raws = _raw_folder(tmp_path / "input", ["S0.mzML"])
     (tmp_path / "raw").mkdir()
-    result = service._console_input({}, str(tmp_path / "raw"), tmp_path / "input", raws,
-                                    tmp_path / "m.txt")
+    result = service._console_input(None, tmp_path / "input", raws, tmp_path / "m.txt")
     assert result == {"form": "folder", "reason": "no_manifest"}
     assert not (tmp_path / "input" / input_csv.CSV_FILENAME).exists()
 
@@ -196,7 +195,8 @@ def test_an_unreadable_manifest_falls_back_to_the_folder_with_a_reason(tmp_path)
     raw_root = tmp_path / "raw"
     raw_root.mkdir()
     (raw_root / "sample-manifest.tsv").write_text("not a manifest\n", encoding="utf-8")
-    result = service._console_input({}, str(raw_root), tmp_path / "input", raws, tmp_path / "m.txt")
+    result = service._console_input(raw_root / "sample-manifest.tsv", tmp_path / "input", raws,
+                                    tmp_path / "m.txt")
     assert result == {"form": "folder", "reason": "manifest_unreadable",
                       "error_code": "SAMPLE_MANIFEST_INVALID"}
 
@@ -207,7 +207,8 @@ def test_a_path_the_csv_cannot_carry_falls_back_to_the_folder(tmp_path):
     raw_root.mkdir()
     _manifest(raw_root / "sample-manifest.tsv", [("S0.mzML", "sample", "a", "", "1", ""),
                                                  ("試料.mzML", "sample", "b", "", "2", "")])
-    result = service._console_input({}, str(raw_root), tmp_path / "input", raws, tmp_path / "m.txt")
+    result = service._console_input(raw_root / "sample-manifest.tsv", tmp_path / "input", raws,
+                                    tmp_path / "m.txt")
     assert result == {"form": "folder", "reason": "path_not_csv_safe", "files": ["試料.mzML"]}
 
 
@@ -220,8 +221,7 @@ def test_manifest_writes_the_csv_into_the_analysis_folder(tmp_path):
     method = tmp_path / "m.txt"
     method.write_text("Acquisition type: AIF\n", encoding="ascii")
 
-    result = service._console_input({"sample_manifest": "sheet.tsv"}, str(raw_root),
-                                    tmp_path / "input", raws, method)
+    result = service._console_input(sheet, tmp_path / "input", raws, method)
 
     csv_path = tmp_path / "input" / input_csv.CSV_FILENAME
     assert result["form"] == "csv"
@@ -260,7 +260,7 @@ def _run(tmp_path, monkeypatch, *, manifest: bool, before_worker=None):
                               source_names=[f"S{i}.wiff" for i in range(8)],
                               groups=["control"] * 3 + ["treated"] * 3 + ["", ""],
                               roles=["sample"] * 6 + ["qc", "blank"])
-    plan = service.plan_pipeline(source["root"], {"save_project": False})
+    plan = service.plan_pipeline(source["root"], explicit_sheet(source["root"], {"save_project": False}))
     pipeline_path = Path(plan["pipeline_path"])
     seen = _use_fake_console_script(monkeypatch)
     if before_worker:
@@ -317,14 +317,19 @@ def test_receipt_warns_when_the_manifest_changed_after_console_used_it(tmp_path,
 
     write_sample_manifest(source["root"] / "sample-manifest.tsv",
                           source_names=[f"S{i}.wiff" for i in range(8)])   # 群を書き直した
+    # run は作った時の写しを読むので、外の表を書き直しただけでは何も変わらない（r2 の 11）。
+    assert receipt_mod.build_receipt(record, pipeline_path)["warnings"] == []
 
+    # 訂正は resume の updates で渡す。受領は訂正後の表で書き直り、Console が使った表との違いを警告する。
+    recovery.prepare_resume(pipeline_path, updates={"sample_manifest": "sample-manifest.tsv"})
+    record = load_run(pipeline_path)
     warnings = receipt_mod.build_receipt(record, pipeline_path)["warnings"]
     assert [w["code"] for w in warnings] == ["CONSOLE_INPUT_MANIFEST_CHANGED"]
     assert "pipeline_run" in warnings[0]["message"]
 
     # 訂正前の Console 成果物を使い回さず、案内どおりの受付で新たに実行できる。
     from metabolomix.pipeline import worker
-    args = (source["root"], {"save_project": False})
+    args = (source["root"], {"save_project": False, "sample_manifest": "sample-manifest.tsv"})
     corrected = Path(service.plan_pipeline(*args)["pipeline_path"])
     assert corrected != pipeline_path
     assert worker.run_worker(corrected)["status"] == "completed"
@@ -335,7 +340,9 @@ def test_receipt_warns_when_the_manifest_changed_after_console_used_it(tmp_path,
     assert Path(service.plan_pipeline(*args)["pipeline_path"]) == corrected
 
 
-def test_completed_run_uses_the_sheet_read_by_console_for_reuse(tmp_path, monkeypatch):
+def test_console_reads_the_copy_taken_when_the_run_was_made(tmp_path, monkeypatch):
+    """受付の後に外の表を書き換えても、Console は run を作った時に写した表を読む（r2 の 11）。
+    書き換えた表で受け付け直せば、別の run になる。"""
     original = None
 
     def change_sheet(raw_root):
@@ -347,10 +354,11 @@ def test_completed_run_uses_the_sheet_read_by_console_for_reuse(tmp_path, monkey
     source, pipeline_path, _ = _run(tmp_path, monkeypatch, manifest=True, before_worker=change_sheet)
     sheet = source["root"] / "sample-manifest.tsv"
     used = load_run(pipeline_path)["units"]["negative"]["upstream"]["console_input"]
-    assert used["manifest_sha256"] == hashlib.sha256(sheet.read_bytes()).hexdigest()
-    sheet.write_bytes(original)
-    assert used["manifest_sha256"] != hashlib.sha256(original).hexdigest()
-    planned = service.plan_pipeline(source["root"], {"save_project": False})
+    assert used["manifest_sha256"] == hashlib.sha256(original).hexdigest()
+    copy = pipeline_path / "negative" / "source" / "samples" / "sample-manifest.tsv"
+    assert copy.read_bytes() == original
+    assert used["manifest_sha256"] != hashlib.sha256(sheet.read_bytes()).hexdigest()
+    planned = service.plan_pipeline(source["root"], explicit_sheet(source["root"], {"save_project": False}))
     assert Path(planned["pipeline_path"]) != pipeline_path
 
 

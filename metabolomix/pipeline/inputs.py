@@ -52,7 +52,7 @@ from metabolomix.core import app_control
 from metabolomix.core import user_config
 from metabolomix.core.atomic_io import DomainError, canonical_hash
 
-__all__ = ["DEFAULT_MANIFEST_NAME", "inspect_inputs", "manifest_source_record",
+__all__ = ["DEFAULT_MANIFEST_NAME", "inspect_inputs", "manifest_source_record", "unit_manifest_path",
            "resolve_manifest_path", "select_method",
            "stage_inputs", "verify_inputs"]
 
@@ -85,12 +85,14 @@ def _sha256_file(path: Path) -> str:
         return hashlib.file_digest(f, "sha256").hexdigest()
 
 
-def resolve_manifest_path(source_root: Path, request: dict) -> Path | None:
+def resolve_manifest_path(source_root: Path, request: dict, *,
+                          default_search: bool = False) -> Path | None:
     """`request["sample_manifest"]`を実パスへ解決する。相対はsource_root基準（spec §7.1）。
 
-    省略時は既定名（`DEFAULT_MANIFEST_NAME`）を探し、無ければ`None`
-    （＝自動一覧生成へ回す）。明示された値は存在しなくてもそのまま返す
-    ——「指定したシートが無い」ことは呼び出し側が
+    null は「試料の表なし」で `None`（各ファイルが別の群。r2 の 11）。既定名（`DEFAULT_MANIFEST_NAME`）を
+    黙って探すのは、それを前提に作られた古い run を読み直すときだけ（`default_search=True`）——受付は
+    省いた `sample_manifest` を尋ねる（`service._prepare_run` の `SAMPLE_MANIFEST_REQUIRED`）。
+    明示された値は存在しなくてもそのまま返す——「指定したシートが無い」ことは呼び出し側が
     `SAMPLE_MANIFEST_NOT_FOUND`として報告すべき事実で、ここで既定名へ
     黙って落とすと誤記入が別のシートで走ってしまう。
     """
@@ -98,11 +100,27 @@ def resolve_manifest_path(source_root: Path, request: dict) -> Path | None:
     if manifest_arg is not None:
         candidate = Path(manifest_arg)
         return candidate if candidate.is_absolute() else Path(source_root) / candidate
+    if not default_search:
+        return None
     default_candidate = Path(source_root) / DEFAULT_MANIFEST_NAME
     return default_candidate if default_candidate.is_file() else None
 
 
-def manifest_source_record(source_root: Path, request: dict) -> dict:
+def unit_manifest_path(unit_inputs: dict, *, raw_root, unit_request: dict | None) -> Path | None:
+    """run の単位が読む試料の表の場所。`unit_inputs` は絶対パスに戻した入力計画（`store.absolutize_unit_inputs`）。
+
+    r2 の 11 からの run は、作るときに run の中へ写した表（`inputs.sample_manifest.path`。null は表なし）
+    だけを読む。写しを持たない古い run は、保存した要求の `sample_manifest`（省いていれば既定名）を外から読む。
+    """
+    if "sample_manifest" in (unit_inputs or {}):
+        path = (unit_inputs.get("sample_manifest") or {}).get("path")
+        return Path(path) if path else None
+    if raw_root is None or unit_request is None:
+        return None
+    return resolve_manifest_path(Path(raw_root), unit_request, default_search=True)
+
+
+def manifest_source_record(source_root: Path, request: dict, *, default_search: bool = False) -> dict:
     """実験情報シートの「今の中身」を表す小さな記録を返す。
 
     `{"path": <str|None>, "sha256": <str|None>}`。パスが解決できない
@@ -114,7 +132,7 @@ def manifest_source_record(source_root: Path, request: dict) -> dict:
     まま再開してしまう（`recovery._stages_to_reset`が読む側）。内容hashで
     比べれば、書き直しはそれだけで下流の差し戻しになる。
     """
-    path = resolve_manifest_path(source_root, request)
+    path = resolve_manifest_path(source_root, request, default_search=default_search)
     if path is None:
         return {"path": None, "sha256": None}
     try:

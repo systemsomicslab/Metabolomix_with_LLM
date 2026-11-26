@@ -56,10 +56,27 @@
     マススライス幅・RT と m/z の範囲・アライメントの許容幅・gap-fill の強制・`Peak count filter`・`N percent detected in one
     group`・付加体）、`undeclared`（メソッドに宣言が無く Console の既定で走ったキー。既定値そのものは書かない）、`overrides`
     （要求の `method_overrides` が変えたキーの `from` / `to`）。特徴の数・gap-fill の割合・1 化合物の分割はこれらで大きく変わる。
-    値を変えて処理し直すのは `pipeline_run` の `request.method_overrides`（新しい run）。`console_input` は Console の `-i` の形:
+    値を変えて処理し直すのは、run のフォルダを `dataset_root` に渡し、`request` に `method_overrides` だけを置いた `pipeline_run`
+    （元の run を指す新しい run。メソッドと試料の表は元の run の写し）。`console_input` は Console の `-i` の形:
     `csv`（実験情報シートの群・種類・注入順を渡した。`N percent detected in one group` は群ごとに効き、メソッドが有効にしていれば
     Blank を見る絞り込みも効く）/ `folder`（各ファイルが別の群で、`N percent detected in one group` は効かない）。この欄の無い
     run はフォルダ入力（2026-11-18 より前）。
+  - run の単位なら注記（`notes`）に受領の**完了の点検**の 1 行が付く: 割れたスポットの組とまとめられる組の数（詳細は
+    `dataset_alignment_qc`）、内部標準のうち全試料で検出された数とどの試料でも検出されなかった数、処理し直しの run なら元の
+    run の割れの組の数と、元は検出されて今は検出されない内部標準。欄の意味は次の項。
+- **pipeline の受領の完了の点検**（`results/receipt.json` の `units.<極性>.alignment_check`。`pipeline_status` の
+  `receipt.alignment_check.<極性>` は内部標準を検出の少ない 20 件に縮めたもの）。r2 の 11 より前の受領には無い。
+  - `split_pairs`: 照合した `.arf` に `dataset_alignment_qc` と同じ割れの探索を既定のしきい値で回した要約（`n_pairs` /
+    `by_type` / `n_mergeable_pairs` / `n_merge_groups` / `n_features_affected` / `injection_order_source`）。注入順と群は
+    受領の試料の表。
+  - `internal_standards`: 内部標準として見分けた特徴（定量の換算・MS-DIAL の内部標準の割り当て・名前の同位体の標識）ごとの
+    `n_detected`（検出の印が立った試料の数。gap-fill は数えない）。`n` / `n_samples` / `n_not_detected` / `n_detected_in_all`、
+    `standards` は検出の少ない順。検出の印の無いフォルダは `detection_known: false` で数は null。
+  - `versus_origin`（処理し直しの run だけ）: 元の run（`pipeline_id`）の同じ極性と並べる。`split_pairs.<n_pairs |
+    n_mergeable_pairs | n_merge_groups>` は `{"origin", "now"}`、`internal_standards` は名前で突き合わせた `lost`（元は 1 試料
+    以上で検出、今は 0 か無い）/ `gained` / `fewer` / `more`（`{"name", "origin", "now"}`）。スポットの ID は run ごとに違う
+    ので ID では比べない。
+  - 点検に失敗した単位は `error`（code）だけ。点検は Console の成否ではないので受領の警告にしない。
 - **MS/MS の実スペクトルは `.dcl`**（`dcl` トピック）。`.arf` のセルの MS/MS の有無は取得の参照があることだけを示す。
 - **最初の概観**。`dataset_overview`（`load_dataset(overview=True)` の `overview` も同じ）は品質 → 全体 → クラス → 分子種の
   4 段の事実（ID つき）。2 群の向きは仮、クラスの段は付加体の選別の後だけ。§11.9。

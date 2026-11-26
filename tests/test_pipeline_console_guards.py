@@ -27,7 +27,7 @@ from metabolomix.pipeline import request as request_mod
 from metabolomix.pipeline.inputs import inspect_inputs, stage_inputs
 from metabolomix.pipeline.store import load_run, save_run
 from tests.config_fixtures import use_config
-from tests.pipeline_fixtures import create_synthetic_run
+from tests.pipeline_fixtures import explicit_sheet, create_synthetic_run
 from tests.pipeline_worker_harness import synthetic_handlers
 
 _GB = 1024 ** 3
@@ -595,7 +595,7 @@ def test_start_returns_a_warning_when_the_worker_stays_in_a_job(tmp_path, monkey
     monkeypatch.setattr(service, "_HANDSHAKE_TIMEOUT_S", 0.05)
     monkeypatch.setattr(service, "_HANDSHAKE_POLL_S", 0.01)
 
-    summary = service.start_pipeline(source["root"])
+    summary = service.start_pipeline(source["root"], explicit_sheet(source["root"]))
 
     assert summary["launched"] is True
     assert [w["code"] for w in summary["warnings"]] == ["WORKER_IN_JOB"]

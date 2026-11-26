@@ -37,6 +37,7 @@ import re
 from dataclasses import dataclass
 
 __all__ = [
+    "merge_overrides",
     "ALIGNMENT_REFERENCE_KEY",
     "CONSOLE_KEYS",
     "ConsoleKey",
@@ -390,6 +391,32 @@ def _normalize_value(row: ConsoleKey, value) -> str:
     if not text:
         raise MethodOverrideError(f"{key} の値が空です。", key=key, value=value, kind=kind)
     return text
+
+
+def merge_overrides(base: dict, patch: dict) -> dict:
+    """`base` の上書きに `patch` を重ねた写し（処理し直しの run が元の run の上書きを引き継ぐ。r2 の 11）。
+
+    `patch` のキーは、同じ受け先を持つ別名・大文字小文字違いの `base` のキーを置き換え、値が None なら
+    外す。検査（`normalize_overrides`）はしない——重ねた結果を要求の検査に通す。
+    """
+    def target(key):
+        if not isinstance(key, str):
+            return key
+        canonical = _canonical_key(key)
+        row = CONSOLE_KEYS.get(canonical)
+        return row.target if row is not None else canonical
+
+    if not isinstance(patch, dict):
+        raise MethodOverrideError(
+            f"method_overrides は {{キー: 値}} のオブジェクトです: {patch!r}", value=patch)
+    out = dict(base or {})
+    for key, value in patch.items():
+        aim = target(key)
+        for existing in [k for k in out if target(k) == aim]:
+            del out[existing]
+        if value is not None:
+            out[key] = value
+    return out
 
 
 def normalize_overrides(overrides, *, alignment_reference_from_method: bool) -> dict[str, str]:
