@@ -523,3 +523,14 @@ def test_select_carries_exploratory(tmp_path, monkeypatch):
     assert info["exploratory"] == {"exploratory_only": True, "reason": ds.exploratory_reason}
     clean, info = qs.select(_pos(tmp_path, root="clean"), adduct=_adduct(), polarity="positive")
     assert clean.exploratory_only is False and "exploratory" not in info
+
+
+
+def test_select_counts_the_dropped_features_in_the_state(tmp_path, monkeypatch):
+    """PM レビューの 16: 選別は落とした特徴の数を `quant_state.n_dropped_by_select` に足し合わせる（統計が母集団の狭めに読む）。"""
+    _point(tmp_path, monkeypatch)
+    ds = _pos(tmp_path)
+    new, info = qs.select(ds, adduct=_adduct(), polarity="positive")
+    assert new.quant_state["n_dropped_by_select"] == info["n_excluded"] == 5
+    again, info2 = qs.select(new, adduct=_adduct(), polarity="positive")
+    assert again.quant_state["n_dropped_by_select"] == 5 + info2["n_excluded"]

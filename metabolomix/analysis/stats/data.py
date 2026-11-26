@@ -85,6 +85,13 @@ class StudyData:
     #: 入力の除外（`exclude_features`。`dataset_exclude` の除外も同じ口）で落とした特徴 ID（並びは入力の順）。
     #: 補正の母集団がデータの全特徴より狭いかを比較が読む（r2 の 5）。外から作った行列は空。
     excluded_features: tuple = ()
+    #: 除外した特徴の列（`{"feature_ids", "values", "detected", "feature_polarity"}`。列は行列の順）。前処理がこの列にも
+    #: 同じ選択・ドリフト補正・品質の足切りを当て、足切りでどのみち落ちる除外は母集団を狭めたと数えない（PM レビューの 16）。
+    #: 無ければ（外から作った行列）除外はすべて狭めたと数える。
+    excluded_columns: dict | None = None
+    #: 定量の選別（`dataset_select_features`）が派生のハンドルで落とした特徴の数（`quant_state` の `n_dropped_by_select`。
+    #: 選別を重ねれば足し合わせ）。0 でなければ補正の母集団は元のデータの全特徴より狭い（PM レビューの 16）。
+    dropped_by_select: int = 0
 
 
 #: 統合したデータセットの試料の表（`samples`）がどの極性の測定か（`quant.merge` は陽イオンの側を土台にする）。
@@ -167,6 +174,17 @@ def sample_runs(ds) -> dict[str, dict]:
     samples, _candidates = _samples_table(ds, names)
     display = list(getattr(ds, "sample_names", None) or names)
     return {str(display[i]): run_of(s) for i, s in enumerate(samples)}
+
+
+def dropped_by_select_of(ds) -> int:
+    """`ds.quant_state` の `n_dropped_by_select`（定量の選別が落とした特徴の数。無ければ 0）。"""
+    raw = getattr(ds, "quant_state", None)
+    if not isinstance(raw, dict):
+        return 0
+    try:
+        return max(int(raw.get("n_dropped_by_select") or 0), 0)
+    except (TypeError, ValueError):
+        return 0
 
 
 def quant_state_of(ds) -> QuantState | None:
@@ -495,6 +513,7 @@ def from_dataset(ds, *, exclude_samples=(), exclude_features=(),
     samples, batch_candidates = _study_samples(ds, names, exclude_samples, group_overrides)
     display = list(getattr(ds, "sample_names", None) or names)
     feature_polarity = merged_feature_polarity(ds)
+    excluded_columns = None
     if exclude_features:
         known = set(feature_ids)
         unknown = [f for f in exclude_features if f not in known]
@@ -507,6 +526,12 @@ def from_dataset(ds, *, exclude_samples=(), exclude_features=(),
         if not keep:
             raise DomainError("STUDY_DATA_INVALID", "exclude_features で特徴が 1 つも残らない",
                               {"field": "exclude_features"})
+        gone = [j for j, f in enumerate(feature_ids) if f in drop]
+        excluded_columns = {
+            "feature_ids": [feature_ids[j] for j in gone], "values": np.array(values[:, gone], copy=True),
+            "detected": None if detected is None else np.array(detected[:, gone], copy=True),
+            "feature_polarity": {feature_ids[j]: feature_polarity[feature_ids[j]] for j in gone
+                                 if feature_ids[j] in feature_polarity}}
         values = values[:, keep]
         detected = None if detected is None else detected[:, keep]
         feature_ids = [feature_ids[j] for j in keep]
@@ -528,7 +553,8 @@ def from_dataset(ds, *, exclude_samples=(), exclude_features=(),
                      feature_names=feature_names, feature_formulas=feature_formulas,
                      batch_candidates=batch_candidates, feature_polarity=feature_polarity,
                      polarity_runs=polarity_runs, internal_standards=standards,
-                     excluded_features=excluded)
+                     excluded_features=excluded, excluded_columns=excluded_columns,
+                     dropped_by_select=dropped_by_select_of(ds))
 
 
 def merge_feature_columns(study: StudyData, groups: list[list[str]], *, how: str = "max") -> StudyData:

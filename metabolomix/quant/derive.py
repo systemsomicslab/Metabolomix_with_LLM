@@ -20,7 +20,7 @@ import numpy as np
 from metabolomix.core import handles, session_state
 from metabolomix.mztab.polarity import dataset_polarity
 
-__all__ = ["QUANT_STATE_SCHEMA", "carry_exploratory", "derive",
+__all__ = ["QUANT_STATE_SCHEMA", "carry_exploratory", "derive", "dropped_by_select",
            "exploratory_info", "quant_state", "register"]
 
 QUANT_STATE_SCHEMA = "lipidmix.quant-state.v1"
@@ -57,6 +57,15 @@ def exploratory_info(ds) -> dict:
         return {}
     return {"exploratory": {"exploratory_only": True,
                             "reason": getattr(ds, "exploratory_reason", None)}}
+
+
+def dropped_by_select(state: dict | None) -> int:
+    """`quant_state` の `n_dropped_by_select`（定量の選別が落とした特徴の数の足し合わせ。無ければ 0）。統計は 0 でなければ
+    補正の母集団を全特徴より狭いと読む（PM レビューの 16）。正規化・統合はこの数を引き継ぐ。"""
+    try:
+        return max(int((state or {}).get("n_dropped_by_select") or 0), 0)
+    except (TypeError, ValueError):
+        return 0
 
 
 def quant_state(*, normalized: bool, method: str | None, unit: str | None, record_id: str,

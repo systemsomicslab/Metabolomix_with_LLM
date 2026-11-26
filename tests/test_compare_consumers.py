@@ -1030,3 +1030,37 @@ def test_narrowed_population_reads_as_reproduction_everywhere(ds, tmp_path):
     assert comparison["statistics"]["bh_population"]["q_interpretation"] == "reproduction_only"
     assert comparison["bh_population_narrowing"]["narrowed_by"] == ["exclude_features"]
     assert comparison["bh_population_narrowing"]["excluded_feature_ids"] == ["f9"]
+
+
+
+@pytest.mark.parametrize("excluded,narrowed,ids", [
+    (["f8"], [], []),
+    (["f9"], ["exclude_features"], ["f9"]),
+    (["f8", "f9"], ["exclude_features"], ["f9"]),
+])
+def test_exclusions_the_filters_drop_anyway_do_not_narrow(ds, excluded, narrowed, ids):
+    """PM レビューの 16: 品質の足切り（ここでは検出率）でどのみち落ちる特徴を除外しても、補正の母集団は狭まらない。
+    足切りを通る特徴の除外だけが狭める（`excluded_feature_ids` にも通るものだけ）。"""
+    ds.detected_mask[ds.feature_ids.index("f8"), :] = False      # f8 はどの注入でも検出されない
+    apply_exclusions(ds, samples=[], features=excluded, mode="add", reason="claim subset")
+    pre = json.loads(dataset_preprocess(**{**FLAT_OFF, "detection_min_rate": 0.5}))
+    bh = json.loads(dataset_compare(matrix_id=pre["matrix_id"], reference_group="C",
+                                    test_group="T"))["bh_population"]
+    assert bh["narrowed_by"] == narrowed and bh["excluded_feature_ids"] == ids
+    assert bh["q_interpretation"] == ("reproduction_only" if narrowed else "discovery_fdr")
+
+
+def test_a_selected_handle_narrows_the_population(ds):
+    """PM レビューの 16: 定量の選別で特徴を落とした派生のハンドル（`quant_state.n_dropped_by_select`）の比較は、母集団を
+    全特徴より狭いと読む（`select_features`）。落としていなければ狭めない。"""
+    from metabolomix.quant import derive as qd
+    ds.quant_state = qd.quant_state(normalized=False, method=None, unit=None, record_id="q_sel",
+                                    steps=["select"], skipped=["normalize"], n_dropped_by_select=3)
+    out = _compare(reference_group="C", test_group="T")
+    assert out["bh_population"]["narrowed_by"] == ["select_features"]
+    assert out["bh_population"]["q_interpretation"] == "reproduction_only"
+    warning = next(w for w in out["warnings"] if w["code"] == "bh_population_narrowed")
+    assert warning["n_dropped_by_select"] == 3 and "選別" in warning["message"]
+    ds.quant_state = qd.quant_state(normalized=False, method=None, unit=None, record_id="q_sel2",
+                                    steps=["select"], skipped=["normalize"], n_dropped_by_select=0)
+    assert _compare(reference_group="C", test_group="T")["bh_population"]["narrowed_by"] == []

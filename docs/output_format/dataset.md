@@ -534,8 +534,10 @@ output?, record, next, notes?}`。
   spec の `input.exclude_features`。数によらず 1 つでも）、`annotated` で注釈の無い特徴がある、`reported` が行列の一部だけ。
   狭めていなければ `discovery_fdr`（`p_adjust=bh`）・`fwer`（`bonferroni` / `holm`）・`unadjusted`（`none`）。`reported` /
   `annotated` でも行列の全特徴を覆えば狭めていない。全特徴での q が要るなら、除外を外し `bh_population="matrix"` で比べ直す。
-  母集団の素性: `n_features_matrix`（行列の特徴の数）・`narrowed_by`（`exclude_features` / `annotated` / `reported`。狭めていなければ
-  `[]`）・`excluded_feature_ids`・`feature_ids`（`annotated` / `reported` で狭めたときの母集団。ほかは null）。戻り値の ID の一覧は
+  母集団の素性: `n_features_matrix`（行列の特徴の数）・`narrowed_by`（`exclude_features` / `select_features` / `annotated` /
+  `reported`。狭めていなければ `[]`。`exclude_features` は入力の除外〔`dataset_exclude` を含む〕のうち、除外しなくても品質の
+  足切りでどのみち落ちたものを数えない。`select_features` は定量の選別〔`dataset_select_features`〕の派生のハンドルで、選別が
+  特徴を落としたとき）・`excluded_feature_ids`（母集団を狭めた除外の特徴）・`feature_ids`（`annotated` / `reported` で狭めたときの母集団。ほかは null）。戻り値の ID の一覧は
   先頭 20 件と `<key>_n_more`（全量は記録の表 `rows` の前提の行と記録の JSON）。狭めたときは警告 `bh_population_narrowed`。
   `p_adjust_method` は補正の方法（記録にも残る）。
 - `effect_size`（`log2_mean_difference` 既定 / `arithmetic_mean_ratio`）の定義は `effect_size_definition`（`name` と、全量の記録の
@@ -650,7 +652,7 @@ n_quantity_not_judgeable = … quantity_not_judgeable_rule = …`（検出状態
 |---|---|
 | `# test = … effect_size_definition = … ci_level = …` | 実際の検定名（`moderated_t` など）・効果量の定義の名前・CI の水準 |
 | `# verdict_q_threshold = … equivalence_fc = … bh_population = … bh_n = … q_interpretation = … p_adjust_method = …` | 判定の規則と BH の母集団（比較の補正の母集団と同じ。`bh_n` は選んだ対比の大きさ）。`p_adjust_method` は**比較の**補正（`bh` / `bonferroni` / `holm` / `none`。比較の記録に無ければ `bh`）で、`q_value` 列の方法ではない。`q_interpretation` は `q_value` の読み方: `discovery_fdr`（BH で、母集団がデータの全特徴）/ `reproduction_only`（母集団が全特徴より狭い。§11.2） |
-| `# bh_population_narrowed_by = … n_features_matrix = … excluded_feature_ids = … bh_population_feature_ids = …` | 母集団を全特徴より狭めた比較だけ（統計エンジンの結果）。狭めたもの（`exclude_features` / `annotated` / `reported`。`;` 区切り）・行列の特徴の数・除外した特徴・狭めた母集団の特徴（`annotated` / `reported` のとき。`;` 区切り） |
+| `# bh_population_narrowed_by = … n_features_matrix = … excluded_feature_ids = … bh_population_feature_ids = …` | 母集団を全特徴より狭めた比較だけ（統計エンジンの結果）。狭めたもの（`exclude_features` / `select_features` / `annotated` / `reported`。`;` 区切り）・行列の特徴の数・除外した特徴・狭めた母集団の特徴（`annotated` / `reported` のとき。`;` 区切り） |
 | `# q_value_method = bh  q_value_source = …  q_value_note = …` | `q_value` 列はいつも Benjamini–Hochberg の q（FDR）。`q_value_source` は `comparison`（比較が BH で、その q）か `recomputed_from_p_value`（比較が `bonferroni` / `holm` / `none` で、同じ母集団〔`bh_population` / `bh_n`〕の p から計算し直した）。計算し直したときだけ `q_value_note`（比較の方法と、`significant` もこの q で読み直したこと。ASCII） |
 | `# unit = … n_units_a = … n_units_b = …` | 比較の単位。`subject`（全試料が被験者 ID を持ち技術反復を 1 個体にまとめた）・`injection`（被験者 ID が無い・まとめを切った）・`mixed`（混在）。`n_units_*` は比較に入った単位の数（`n_a` / `n_b` は注入の数のまま） |
 | `# mean_definition = …` | `mean_a` / `mean_b` は個体ごとの前処理後の線形値の算術平均 |

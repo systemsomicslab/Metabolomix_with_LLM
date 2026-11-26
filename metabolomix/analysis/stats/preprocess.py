@@ -17,6 +17,7 @@ MCP・セッションには依存しない。
 from __future__ import annotations
 
 import copy
+import dataclasses
 import hashlib
 import math
 import warnings
@@ -228,9 +229,14 @@ class PreparedMatrix:
     #: 残した特徴の注釈の組成式（`StudyData.feature_formulas` の写し）。脂質アッセイの組成が、名前で読めない研究室 MSP
     #: の脂質をクラスと組成式から脂質クラスへ救うのに読む。外から作った行列は空。
     feature_formulas: dict = field(default_factory=dict)
-    #: 入力の除外で前処理の前に落とした特徴 ID（`StudyData.excluded_features` の写し）。比較はこれがあれば補正の
-    #: 母集団をデータの全特徴より狭いと読み、q を再現の確かめ（`reproduction_only`）にする（r2 の 5）。
+    #: 入力の除外で前処理の前に落とした特徴 ID のうち、品質の足切りを通ったはずのもの（`StudyData.excluded_features` から、
+    #: 足切りでどのみち落ちるものを除いた）。比較はこれがあれば補正の母集団をデータの全特徴より狭いと読み、q を再現の
+    #: 確かめ（`reproduction_only`）にする（r2 の 5・PM レビューの 16）。
     excluded_features: tuple = ()
+    #: 入力の除外のうち、除外しなくても品質の足切りで落ちたもの（母集団を狭めていない。PM レビューの 16）。
+    excluded_dropped_by_filters: tuple = ()
+    #: 定量の選別が派生のハンドルで落とした特徴の数（`StudyData.dropped_by_select` の写し。PM レビューの 16）。
+    dropped_by_select: int = 0
 
 
 def _positive(x: np.ndarray) -> np.ndarray:
@@ -1301,6 +1307,9 @@ class _Upstream:
     all_ids: list
     feature_ids: list
     cols: np.ndarray
+    #: 入力の除外のうち、足切りを通ったはずのもの（母集団を狭めた）と、どのみち落ちたもの（`_excluded_narrowing`）
+    excluded_narrowing: tuple = ()
+    excluded_dropped: tuple = ()
 
 
 def _standards_excluded(step: dict) -> list[str]:
@@ -1309,6 +1318,28 @@ def _standards_excluded(step: dict) -> list[str]:
     for sub_step in (step.get("by_polarity") or {}).values():
         found += sub_step.get("internal_standards_excluded") or []
     return sorted(set(found))
+
+
+def _excluded_narrowing(study: StudyData, config: dict) -> tuple[tuple, tuple]:
+    """入力の除外（`excluded_features`）を「補正の母集団を狭めたもの」と「品質の足切りでどのみち落ちたもの」に分ける
+    （PM レビューの 16）。除外した列（`excluded_columns`）に同じ選択・ドリフト補正・足切りを当て、残ったものだけが
+    母集団を狭めた。列が無い（外から作った行列）か、足切り以外の理由で止まったなら、すべて狭めたと数える（控えめに）。"""
+    excluded = tuple(getattr(study, "excluded_features", ()) or ())
+    cols = getattr(study, "excluded_columns", None)
+    if not excluded or not cols:
+        return excluded, ()
+    sub_study = dataclasses.replace(
+        study, values=cols["values"], detected=cols["detected"], feature_ids=list(cols["feature_ids"]),
+        feature_polarity=dict(cols.get("feature_polarity") or {}), feature_classes={},
+        annotated_features=frozenset(), feature_names={}, feature_formulas={}, feature_merges=(),
+        internal_standards={}, excluded_features=(), excluded_columns=None)
+    try:
+        survived = set(_upstream(sub_study, config).feature_ids)
+    except DomainError as exc:
+        if "filters" not in (exc.details or {}):
+            return excluded, ()
+        survived = set()      # 除外した特徴がすべて足切りで落ちた
+    return (tuple(f for f in excluded if f in survived), tuple(f for f in excluded if f not in survived))
 
 
 def _upstream(study: StudyData, config: dict) -> _Upstream:
@@ -1367,9 +1398,11 @@ def _upstream(study: StudyData, config: dict) -> _Upstream:
     values = values[np.ix_(rows, cols)]
     raw = raw[np.ix_(rows, cols)]
     detected = None if detected is None else detected[np.ix_(rows, cols)]
+    narrowing, dropped_anyway = _excluded_narrowing(study, config)
     return _Upstream(cfg=cfg, steps=steps, notes=notes, extras=extras, blocks=blocks, samples=samples,
                      values=values, raw=raw, detected=detected, drifted=drifted, all_ids=all_ids,
-                     feature_ids=feature_ids, cols=cols)
+                     feature_ids=feature_ids, cols=cols, excluded_narrowing=narrowing,
+                     excluded_dropped=dropped_anyway)
 
 
 def _finish(study: StudyData, up: _Upstream, cfg: dict, *,
@@ -1450,7 +1483,8 @@ def _finish(study: StudyData, up: _Upstream, cfg: dict, *,
         sample_ids=[samples[k].sample_id for k in bio],
         sample_detected=None if detected is None else np.array(detected[bio], copy=True),
         sample_raw_values=np.array(raw[bio], copy=True),
-        excluded_features=tuple(getattr(study, "excluded_features", ()) or ()))
+        excluded_features=tuple(up.excluded_narrowing), excluded_dropped_by_filters=tuple(up.excluded_dropped),
+        dropped_by_select=int(getattr(study, "dropped_by_select", 0) or 0))
 
 
 def impute_for_pca(log2: np.ndarray, *, method: str = "half_min",

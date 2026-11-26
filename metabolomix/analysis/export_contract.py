@@ -158,7 +158,7 @@ def stats_meta_lines(result: dict) -> list[str]:
     `q_value_source`（`comparison` / `recomputed_from_p_value`）の行に書く（計算し直したときは `q_value_note` も）。
     `bh_population` / `bh_n` はその BH の母集団（比較の補正の母集団と同じ）、`q_interpretation` は `q_value` の
     読み方（`discovery_fdr`。母集団がデータの全特徴より狭ければ `reproduction_only`）。母集団を狭めたときだけ
-    `bh_population_narrowed_by`（`exclude_features` / `annotated` / `reported`）・`n_features_matrix`・
+    `bh_population_narrowed_by`（`exclude_features` / `select_features` / `annotated` / `reported`）・`n_features_matrix`・
     `excluded_feature_ids`・`bh_population_feature_ids`（`;` 区切り）の行を足す。`significant_rule` は 15 列目
     `significant` の規則（R16。`row_significant`。`verdict` は `q_value` の q で読んだ判定）。
     交互作用（`contrast_kind == "interaction"`）は `mean_definition` を「定義しない（空欄）」にし、末尾に

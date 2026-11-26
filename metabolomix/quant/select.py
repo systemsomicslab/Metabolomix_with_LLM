@@ -224,6 +224,8 @@ def select(ds, *, adduct: ReferenceInput | None, apply_curation: bool = True,
     if "internal_standard_ids" in extras:
         extras["internal_standard_ids"] = [i for i in extras["internal_standard_ids"]
                                            if str(i) in kept_ids]
+    # 選別が落とした特徴の数（重ねれば足し合わせ）。統計が補正の母集団を全特徴より狭いと読む（PM レビューの 16）
+    extras["n_dropped_by_select"] = qderive.dropped_by_select(state) + counts["excluded"]
     skipped = list((state or {}).get("skipped") or [])
     if adduct is None:
         skipped.append("adduct_filter")
