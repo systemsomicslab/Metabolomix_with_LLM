@@ -630,6 +630,9 @@ detected_b / n_a / n_b`（**契約 v2**。`CONTRACT_VERSION = 2`。v1 の 15 列
 source の枠の末尾に `# code_version = … code_commit = … code_dirty = …`（書き出したサーバの版）と `# detection_available = …
 n_quantity_not_judgeable = … quantity_not_judgeable_rule = …`（検出状態の有無と、量を判定できなかった行の数）を書く。
 
+**検出の情報が無いデータ**（契約の追記 2026-11-26。massbank-context と同じ文）: `quantity_judgeable` と `detected_a` / `detected_b` を空にし、差の書き出しはメタ行 `detection_available = false`、根拠バンドルは `population.detection_unavailable_reason` を空でない値にして宣言する。`n_a` / `n_b` は書く。読む側はこのときの `quantity_judgeable` を v1 と同じく未判定として扱う。宣言の無いときに空なら契約違反。（`.arf` を伴わない mzTab-M・外部の行列がこれ。`detection_available` は行の `quantity_judgeable` から決めるので、
+空の行があれば必ず `false`。）
+
 統計エンジンの結果（`dataset_compare`）は `msi_note` の後にメタ行を足す（既存のキーと重ならない。受け手は未知のキーを許す）:
 
 | メタ行 | 意味 |

@@ -54,7 +54,9 @@ def dataset_export_differential(output_path: str,
     出力は差次的エクスポートの契約（v2。v1 の 15 列の後に id_evidence・quantity_judgeable・detected_a・detected_b・n_a・n_b、
     contract_version などのメタ行）で、下流のパスウェイ解析にそのまま渡せる。id_evidence は同定の証拠の水準（msms_matched /
     msms_low_score / ms1_only / curated）。量を判定できない行（どちらかの群で実検出の割合が足りない）は log2fc・p_value・q_value・
-    mean_a・mean_b が空で significant は false（効果は detected_a / n_a 対 detected_b / n_b）。
+    mean_a・mean_b が空で significant は false（効果は detected_a / n_a 対 detected_b / n_b）。検出の情報が無いデータ（.arf を
+    伴わない mzTab-M など）は quantity_judgeable・detected_a・detected_b が空で、メタ行 `detection_available = false` で宣言する
+    （n_a・n_b は書く。読む側は未判定として扱う）。
     有意な行だけでなく InChIKey が付いた全行を出す。`q_value` はいつも Benjamini–Hochberg の q（比較が `bonferroni` /
     `holm` / `none` なら同じ母集団の p から計算し直し、`significant` もその q で読む。戻り値の `q_value_source` と `notes`）。
     `ontology` と `msi_level` は空欄（メタ行が宣言する）。メタ行に `result_id` と `preprocess_id`（その結果が読んだ行列の
@@ -732,6 +734,8 @@ def dataset_export_evidence_bundle(output_dir: str, result_id: str | None = None
                                    contrast_id: str | None = None) -> str:
     """2 群結果を根拠バンドル v4（evidence-v4。v3 の samples・intensities・adduct・comparison.polarity に、注釈の行の
     id_evidence と、特徴の行の quantity_judgeable・detected_a・detected_b・n_a・n_b を足したもの）へ出力する。
+    検出の情報が無いデータは quantity_judgeable・detected_a・detected_b が空で、manifest の
+    `population.detection_unavailable_reason`（空でない値）で宣言する（n_a・n_b は書く）。
 
     result_id: `dataset_compare` の結果（省けば直近の差次的結果。`result_id#contrast_id` の形も受ける）。
     contrast_id: 対比を 1 つ選ぶ（対比が 1 つなら省略可）。複数で省けば `needs_input`（`argument="contrast_id"`、選択肢は対比の

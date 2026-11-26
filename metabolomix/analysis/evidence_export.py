@@ -478,6 +478,11 @@ def export_dataset_evidence(ds, result, output_dir, *, curation=None, polarity=N
     except PreconditionError as exc:
         raise DomainError('EVIDENCE_INTENSITIES_UNAVAILABLE',
                           f'試料ごとの値を取り出せません: {exc.message}',exc.details) from exc
+    if detection_reason is None and any(r.get('quantity_judgeable') is None for r in result['results']):
+        # 契約（2026-11-26 の追記）: quantity_judgeable・detected_* が空の行があるなら、検出の情報が無いことを
+        # population.detection_unavailable_reason で必ず宣言する（宣言の無い空は契約違反）。検出の表は使えても、
+        # 比較の行列が検出を持たなかった（外部の行列など）ときがこれ
+        detection_reason = 'detection_not_in_matrix'
     adducts = alignment_qc._feature_adducts(ds)
     computed_mz = getattr(ds,'theoretical_mz_computed',None) or set()
     features, annotations, mapping = [], [], {}

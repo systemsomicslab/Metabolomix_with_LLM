@@ -238,3 +238,49 @@ def test_display_name_marks_weak_candidates():
     assert identity_evidence.display_name(ds, "1") == "118.0863@1.23（候補 Betaine、MS1 のみ）"
     assert identity_evidence.display_name(ds, "2") == "PC 34:1"
     assert identity_evidence.level_counts(ds)["ms1_only"] == 1
+
+
+def test_without_detection_both_exports_declare_it(tmp_path):
+    """契約の追記（2026-11-26。massbank-context と合意）: 検出の情報が無いデータでは quantity_judgeable と
+    detected_a / detected_b を空にし、差の書き出しはメタ行 `detection_available = false`、根拠バンドルは
+    `population.detection_unavailable_reason`（空でない値）で宣言する。n_a / n_b は書く。"""
+    ds = _install(_annotate(_ds(per_group=6)), tmp_path)
+    ds.detected_mask = None                 # .arf を伴わない mzTab-M と同じ: 検出の情報が無い
+    _compare(reference_group="C", test_group="T")
+    path = tmp_path / "out.tsv"
+    export_dataset_result(ds, ds.last_differential, path)
+    lines = path.read_text(encoding="utf-8").splitlines()
+    meta = [line for line in lines if line.startswith("#")]
+    body = [line.split("\t") for line in lines if not line.startswith("#")]
+    rows = [dict(zip(body[0], r)) for r in body[1:]]
+    assert rows
+    assert any(line.startswith("# detection_available = false") for line in meta)
+    for row in rows:
+        assert (row["quantity_judgeable"], row["detected_a"], row["detected_b"]) == ("", "", "")
+        assert row["n_a"] == "6" and row["n_b"] == "6"
+        assert row["log2fc"] != ""          # 量は比べている（未判定として読む）
+
+    bundle = tmp_path / "bundle"
+    evidence_export.export_dataset_evidence(ds, ds.last_differential, bundle, polarity="positive")
+    manifest = json.loads((bundle / "manifest.json").read_text(encoding="utf-8"))
+    assert manifest["population"]["detection_unavailable_reason"]
+    with (bundle / "features.tsv").open(encoding="utf-8", newline="") as stream:
+        features = list(csv.DictReader(stream, delimiter="\t"))
+    assert features
+    for row in features:
+        assert (row["quantity_judgeable"], row["detected_a"], row["detected_b"]) == ("", "", "")
+        assert row["n_a"] == "6" and row["n_b"] == "6"
+
+
+def test_bundle_declares_missing_detection_even_when_the_mask_is_usable(tmp_path, monkeypatch):
+    """行の quantity_judgeable が空なら、検出の表（intensities の detected）が使えても宣言する（宣言の無い空を作らない）。"""
+    ds = _install(_annotate(_ds(per_group=6)), tmp_path)
+    _compare(reference_group="C", test_group="T")
+    record = ds.last_differential
+    view = stats_results.as_two_group(record)
+    for row in view["results"]:
+        row["quantity_judgeable"] = None     # 比較の行列が検出を持たなかった（外部の行列など）
+    monkeypatch.setattr(evidence_export, "as_two_group", lambda *a, **k: view)
+    evidence_export.export_dataset_evidence(ds, record, tmp_path / "b", polarity="positive")
+    manifest = json.loads((tmp_path / "b" / "manifest.json").read_text(encoding="utf-8"))
+    assert manifest["population"]["detection_unavailable_reason"] == "detection_not_in_matrix"

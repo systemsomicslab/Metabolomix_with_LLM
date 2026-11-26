@@ -1104,7 +1104,7 @@ v3 との差分（v4）:
 | `exploratory` | 最上位の欄。探索専用のデータセット（未完了の実行を `allow_incomplete=True` で開いた・検証を通っていない pipeline の単位）から書いたときだけ `{exploratory_only: true, reason}`（書き出しは断らない）。同じものを `comparison.exploratory` にも写す。探索専用でなければどちらの欄も無い |
 | `comparison.unadjusted_confounded` | `allow_confounded=true`（既定）で完全交絡（全対比をまとめた表か、その対比の表）を越えて走った比較だけ `true`（それ以外は欄が無い）。同じ印は来歴 `provenance.result.comparison.unadjusted_confounded`（と `provenance.result.warnings` の説明）にも載る |
 | `intensities_stage` | `pre_imputation`（補完の前）/ `post_imputation`（補完の後） |
-| `population.detection_unavailable_reason` | `detected` が全行空のときの理由。検出状態を使えれば `null` |
+| `population.detection_unavailable_reason` | `intensities.tsv` の `detected` が全行空のとき、または `features.tsv` の `quantity_judgeable`・`detected_a` / `detected_b` が空のときの理由（空でない値。下の表）。検出状態を使えれば `null` |
 | `population.exclusions` | 除外の来歴。エンジンの結果は、その行列を作ったときの除外（`dataset_exclude` の試料・特徴。名前は 20 件で切り、残りは `n_more`）を、結果が読んだ行列の登録から引く（今の `ds.excluded_*` ではない） |
 | `files[].role` | `samples` と `intensities` が増える |
 
@@ -1133,6 +1133,8 @@ v3 との差分（v4）:
   行列が登録に無い（除外・試料の表の変更で古くなった）ときは `missing_state`（`dataset_preprocess` と `dataset_compare` を
   やり直す）、結果の行と行列の特徴の集合が違えば `EVIDENCE_INTENSITIES_MISMATCH`。
 
+**検出の情報が無いデータ**（契約の追記 2026-11-26。massbank-context と同じ文）: `quantity_judgeable` と `detected_a` / `detected_b` を空にし、差の書き出しはメタ行 `detection_available = false`、根拠バンドルは `population.detection_unavailable_reason` を空でない値にして宣言する。`n_a` / `n_b` は書く。読む側はこのときの `quantity_judgeable` を v1 と同じく未判定として扱う。宣言の無いときに空なら契約違反。
+
 `detection_unavailable_reason` の値:
 
 | 値 | 意味 |
@@ -1141,6 +1143,7 @@ v3 との差分（v4）:
 | `not_imported` | 検出状態が無く、理由も記録されていない |
 | `mask_shape_mismatch` | 検出状態の形が特徴 × 試料と合わない |
 | `sample_axis_mismatch` | 結果の試料が `ds.sample_names` に無い（検出状態の試料軸とずれている） |
+| `detection_not_in_matrix` | 検出の表は使えるが、比較の行列が検出を持たなかった（`features.tsv` の `quantity_judgeable` が空） |
 
 `features.tsv` に任意の列 `adduct` が増える（mzTab-M の SML の `adduct_ions`。SML が無い特徴は rank 1 の SME の付加体。無ければ
 空）。`features.tsv` の `significant` は差次的の書き出しの `significant` 列と同じ印で、エンジンの結果は判定 `verdict` が
