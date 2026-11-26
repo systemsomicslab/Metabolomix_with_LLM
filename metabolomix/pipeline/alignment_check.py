@@ -86,14 +86,17 @@ def _standards(ds) -> dict:
 
 
 def check_unit(analysis_dir: Path, rows: list[dict] | None, *, measure: str = "peak_height") -> dict:
-    """解析フォルダの割れの要約と内部標準の検出（`split_pairs` / `internal_standards`）。読めなければ `error`。"""
+    """解析フォルダの割れの要約と内部標準の検出（`split_pairs` / `internal_standards`）。読めなければ `error`。
+
+    点検は Console が終わった後の受領の工程で回るので、想定外の例外（数え方の誤りを含む）でも工程を落とさず、
+    例外の型を `error` に書いて返す（PM レビューの 8）。"""
     try:
         ds = _open(Path(analysis_dir), rows, measure)
+        return {"split_pairs": _split_summary(ds), "internal_standards": _standards(ds)}
     except DomainError as exc:
         return {"error": exc.code}
-    except (OSError, ValueError, KeyError, MemoryError) as exc:
+    except Exception as exc:  # noqa: BLE001 — 点検の失敗で受領（Console の後）を落とさない
         return {"error": type(exc).__name__}
-    return {"split_pairs": _split_summary(ds), "internal_standards": _standards(ds)}
 
 
 def _detections(check: dict) -> dict[str, int | None]:

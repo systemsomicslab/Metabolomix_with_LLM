@@ -408,3 +408,34 @@ def test_reprocess_refuses_when_the_library_or_the_console_changed(tmp_path, mon
     exe.write_bytes(exe.read_bytes()[: -len(b"-rebuilt")])
     planned = service.plan_pipeline(origin, {"method_overrides": {"Minimum peak height": 50000}})
     assert Path(planned["pipeline_path"]) != origin
+
+
+
+def test_an_unexpected_error_in_the_check_does_not_stop_the_receipt(tmp_path, monkeypatch):
+    """PM レビューの 8: 完了の点検で想定外の例外が出ても、受領の工程を落とさず、単位に {"error": 型} を書いて続ける。"""
+    _source_, origin = _origin(tmp_path, monkeypatch)
+    gaps = [False] * 8
+
+    def broken(ds):
+        raise RuntimeError("数え方の誤り")
+
+    original = alignment_check._split_summary
+    monkeypatch.setattr(alignment_check, "_split_summary", broken)
+    receipt = _validate(origin, [(IS_NAME, 753.6134, 10.0, gaps)])
+    assert receipt["units"]["negative"]["status"] == "validated"
+    assert receipt["units"]["negative"]["alignment_check"] == {"error": "RuntimeError"}
+    assert (origin / receipt_mod.RECEIPT_RELATIVE_PATH).is_file()
+
+    # 元の run との比べで落ちても、その単位の点検は残し、比べにだけ error を書く
+    monkeypatch.setattr(alignment_check, "_split_summary", original)
+    derived = Path(service.plan_pipeline(
+        origin, {"method_overrides": {"Minimum peak height": 50000}})["pipeline_path"])
+
+    def broken_compare(now, origin_check, origin_id):
+        raise KeyError("x")
+
+    monkeypatch.setattr(alignment_check, "compare_with_origin", broken_compare)
+    receipt = _validate(derived, [(IS_NAME, 753.6134, 10.0, gaps)])
+    check = receipt["units"]["negative"]["alignment_check"]
+    assert check["internal_standards"]["n"] == 1
+    assert check["versus_origin"]["error"] == "KeyError"

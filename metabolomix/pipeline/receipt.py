@@ -506,7 +506,7 @@ def _origin_check(derived_from: dict, polarity: str, measure: str) -> dict:
     try:
         origin_root = normalize_pipeline_root(Path(derived_from["pipeline_path"]))
         origin_record = store.load_run(origin_root)
-    except (DomainError, OSError, KeyError, ValueError) as exc:
+    except Exception as exc:  # noqa: BLE001 — 元の run が読めなくても受領は書く
         return {"error": getattr(exc, "code", None) or "ORIGIN_RUN_UNREADABLE"}
     origin = (((read_receipt(origin_root, origin_record) or {}).get("units") or {}).get(polarity)
               or None)
@@ -522,21 +522,32 @@ def attach_alignment_checks(receipt: dict, record: dict, pipeline_root) -> None:
     """受領の検証を通った単位に、完了の点検 `alignment_check` を足す（r2 の 11。`alignment_check`）。
 
     処理し直しの run（`identity.derived_from`）は元の run の同じ極性と並べた `versus_origin` も足す。
-    点検は Console の成否ではないので、失敗しても `error` に code を書くだけで受領の警告にしない。
+    点検は Console の成否ではないので、失敗しても `error` に code（想定外の例外なら型の名前）を書くだけで受領の
+    警告にしない。単位ごと・元の run との比べごとに広く捕まえ、ほかの単位の点検と受領の書き込みを続ける（Console が
+    終わった後なので、点検の例外で受領の工程を落とすと失うものが大きい。PM レビューの 8）。
     """
     from metabolomix.pipeline import alignment_check
 
     pipeline_root = Path(pipeline_root)
-    request = _load_request(pipeline_root, record) or {}
+    try:
+        request = _load_request(pipeline_root, record) or {}
+    except Exception:  # noqa: BLE001 — 要求が読めなくても既定の測り方で点検する
+        request = {}
     measure = request.get("measure") or "peak_height"
     derived = (record.get("identity") or {}).get("derived_from")
     for polarity, unit in (receipt.get("units") or {}).items():
         if unit.get("status") != "validated":
             continue
-        check = _unit_check(pipeline_root, unit, measure)
+        try:
+            check = _unit_check(pipeline_root, unit, measure)
+        except Exception as exc:  # noqa: BLE001
+            check = {"error": type(exc).__name__}
         if isinstance(derived, dict) and derived.get("pipeline_path"):
-            check["versus_origin"] = alignment_check.compare_with_origin(
-                check, _origin_check(derived, polarity, measure), derived.get("pipeline_id"))
+            try:
+                check["versus_origin"] = alignment_check.compare_with_origin(
+                    check, _origin_check(derived, polarity, measure), derived.get("pipeline_id"))
+            except Exception as exc:  # noqa: BLE001
+                check["versus_origin"] = {"pipeline_id": derived.get("pipeline_id"), "error": type(exc).__name__}
         unit["alignment_check"] = check
 
 
