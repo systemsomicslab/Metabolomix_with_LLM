@@ -1083,3 +1083,31 @@ def test_rows_carry_the_auc_of_the_units():
                          factors=["group"], comparisons=BVA))
     assert rows["f03"]["quantity_judgeable"] is False and rows["f03"]["auc"] is None
     assert rows["f00"]["auc"] == approx(1.0)
+
+
+
+def test_unjudgeable_cell_values_do_not_enter_other_contrasts():
+    """PM レビューの 2: C で判定できない f00 の埋め値は、B_vs_A の残差の分散にも eBayes の事前分布にも入らない。
+
+    C の f00 の埋め値を変えても、B_vs_A のすべての特徴の t と p が変わらない（入っていれば事前分布を通して全特徴が動く）。"""
+    rng = np.random.default_rng(5)
+    x = rng.normal(20.0, 0.2, (12, 8))
+    x[4:8, 1] += 1.0
+    det = np.ones_like(x, dtype=bool)
+    det[8:11, 0] = False                         # C の f00 は 4 個体中 1 個体だけ実検出（残りは gap-fill）
+    groups = ["A"] * 4 + ["B"] * 4 + ["C"] * 4
+
+    def run(fill):
+        y = x.copy()
+        y[8:11, 0] = fill
+        return compare(_prepared(y, groups, detected=det), factors=["group"], comparisons=THREE)
+
+    low, high = run(np.array([10.0, 30.0, 11.0])), run(np.array([20.0, 20.1, 19.9]))
+    for a, b in zip((r for r in low["rows"] if r["contrast_id"] == "B_vs_A"),
+                    (r for r in high["rows"] if r["contrast_id"] == "B_vs_A")):
+        assert a["feature_id"] == b["feature_id"] and a["status"] == b["status"] == "tested"
+        assert a["statistic"] == approx(b["statistic"], rel=1e-12)
+        assert a["p"] == approx(b["p"], rel=1e-12)
+    assert low["prior"] == approx(high["prior"], rel=1e-12)
+    c = _rows(low, "C_vs_A")["f00"]
+    assert c["status"] == "not_quantified" and c["reason"] == "quantity_not_judgeable"

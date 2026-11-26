@@ -441,7 +441,8 @@ n_within_equivalence}`（`n_within_equivalence` は否定できる大きさが�
 
 **量を判定できない特徴は、量の比較として計算しない。** 対比のどれかの群で実検出（gap-fill を除く）の割合が
 `min_detected_fraction`（既定 0.5）に届かない特徴は `quantity_judgeable: false` で、当てはめ（moderated t の事前分布の推定を含む）にも
-量の補正の母集団にも入れない。その行は `status: "not_quantified"`・`reason` と `verdict_reason` が `quantity_not_judgeable`・
+量の補正の母集団にも入れない。対比が複数あるときも、当てはめる前に、特徴ごとに判定できない群（cell）の値を欠測にする（ほかの対比の
+残差の分散と事前分布に、その群の埋め値を入れない）。その行は `status: "not_quantified"`・`reason` と `verdict_reason` が `quantity_not_judgeable`・
 `effect_kind: "presence"` で、`log2fc`・`se`・CI・統計量・`p`・`q`・群の平均は **null**（埋め値に支えられた倍率と q を表に写させない）。
 効果は検出の比較: `detected_reference` / `n_units_reference` 対 `detected_test` / `n_units_test`（例 6/6 対 0/6）と、その Fisher の
 正確検定 `presence_p`・`presence_q`（量とは別の母集団＝対比ごとに検出の検定ができた全特徴で補正）、`presence_verdict`（`changed` =

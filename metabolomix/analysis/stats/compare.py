@@ -250,6 +250,27 @@ def _variance_tolerance(block: np.ndarray) -> np.ndarray:
     return (1e3 * np.finfo(float).eps * np.maximum(scale, 1.0)) ** 2
 
 
+def _judgeable_cells_only(log2: np.ndarray, cell_idx: dict, cell_judgeable: dict | None) -> np.ndarray:
+    """量を判定できない cell の値を特徴ごとに NaN にした写し（PM レビューの 2）。
+
+    当てはめは対比をまたいで 1 度なので、ある対比で判定できない cell の埋め値も、そのままでは残差の分散と eBayes の
+    事前分布に入る（3 群以上・2 因子・層でふつうに起きる）。NaN にした cell は、その特徴の当てはめから外れる（limma の
+    NA と同じ。その cell の係数は推定できず、使う対比は `inestimable_contrast`）。検出状態が無ければそのまま。
+    """
+    if cell_judgeable is None:
+        return log2
+    out = None
+    for cell, ok in cell_judgeable.items():
+        bad = np.flatnonzero(~np.asarray(ok, dtype=bool))
+        rows = cell_idx.get(cell) or []
+        if bad.size == 0 or not rows:
+            continue
+        if out is None:
+            out = np.array(log2, dtype=float, copy=True)
+        out[np.ix_(rows, bad)] = np.nan
+    return log2 if out is None else out
+
+
 def _moderated(log2, design: Design, cids, testable, omnibus_ok, want_omnibus, effects=None):
     """moderated t（対比ごと）と、必要なら moderated F（omnibus と要因の効果 `effects`）。
 
@@ -614,7 +635,8 @@ def compare(prepared: PreparedMatrix, *, factors: list[str], comparisons: list[d
     effects = factorial_effects(design) if test == "moderated_t" else {}
     if test == "moderated_t":
         quant, prior, omnibus_raw, factorial_raw = _moderated(
-            log2, design, cids, testable, omnibus_ok, want_omnibus, effects)
+            _judgeable_cells_only(log2, cell_idx, cell_judgeable), design, cids, testable, omnibus_ok,
+            want_omnibus, effects)
     else:
         quant = _pairwise_tests(log2, cell_idx, info, cids, testable, test)
         prior, omnibus_raw, factorial_raw = None, None, {}
