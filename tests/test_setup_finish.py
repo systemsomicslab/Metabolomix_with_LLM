@@ -147,3 +147,38 @@ def test_deploy_script_is_bom_prefixed_and_points_to_the_shared_settings():
     text = data.decode("utf-8-sig")
     assert "--detach" in text
     assert "-ConfigPath" in text and "LIPIDMIX_CONFIG" in text
+
+
+def _powershell():
+    import shutil
+
+    return shutil.which("powershell") or shutil.which("pwsh")
+
+
+@pytest.mark.skipif(_powershell() is None, reason="PowerShell が無い")
+def test_deploy_script_finds_servers_started_with_either_separator():
+    """PM レビューの 5: Claude Desktop の設定の例はスラッシュで書くので、逆スラッシュの写しのパスと区切りをそろえて
+    比べる（見落とすと、写しで動くサーバの下で git checkout --detach する）。隣のフォルダは拾わない。"""
+    import subprocess
+
+    lib = ROOT / "scripts" / "deploy_process.ps1"
+    assert lib.read_bytes().startswith(b"\xef\xbb\xbf")
+    assert "deploy_process.ps1" in (ROOT / "scripts" / "deploy.ps1").read_text(encoding="utf-8-sig")
+    deploy = r"C:\Users\me\ms-data-parser-deploy"
+    cases = [
+        ("C:/Users/me/ms-data-parser-deploy/.venv/Scripts/python.exe -u C:/Users/me/ms-data-parser-deploy/server.py", True),
+        (r'"C:\Users\me\ms-data-parser-deploy\.venv\Scripts\python.exe" -u server.py', True),
+        ("c:/users/ME/MS-DATA-PARSER-DEPLOY/server.py", True),
+        ("python.exe C:/Users/me/ms-data-parser-deploy", True),
+        ("C:/Users/me/ms-data-parser-deploy2/server.py", False),
+        ("C:/Users/me/Metabolomix_with_LLM/server.py", False),
+        ("", False),
+    ]
+    script = ". '{}'; ".format(str(lib).replace("'", "''")) + "; ".join(
+        "Write-Output (Test-StartedUnder '{}' '{}')".format(line.replace("'", "''"), deploy) for line, _ in cases)
+    out = subprocess.run([_powershell(), "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", script],
+                         capture_output=True, text=True, timeout=120)
+    assert out.returncode == 0, out.stderr
+    got = [line.strip() for line in out.stdout.splitlines() if line.strip()]
+    assert got == [str(expected) for _, expected in cases]
+

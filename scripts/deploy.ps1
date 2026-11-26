@@ -53,6 +53,8 @@ param(
 )
 # 'Stop' にしない: Windows PowerShell 5.1 は native コマンドの stderr を終了エラーにするため（setup.ps1 と同じ）。
 $ErrorActionPreference = 'Continue'
+# 写しから起動したプロセスの照合（Test-StartedUnder。区切りをそろえて比べる）
+. (Join-Path $PSScriptRoot 'deploy_process.ps1')
 
 function Fail([string]$message) {
     Write-Host "[deploy] 失敗: $message" -ForegroundColor Red
@@ -77,11 +79,11 @@ $Path = [System.IO.Path]::GetFullPath($Path)
 $Config = [System.IO.Path]::GetFullPath($Config)
 
 function Get-DeployProcesses {
-    # 写しのフォルダから起動したプロセス（サーバ・worker・中継）。コマンド行で見分ける。
-    $needle = $Path.TrimEnd('\')
+    # 写しのフォルダから起動したプロセス（サーバ・worker・中継）。コマンド行で見分ける（区切りはスラッシュでも
+    # 逆スラッシュでもよい。Claude Desktop の設定の例はスラッシュで書く）。
     try {
         return @(Get-CimInstance Win32_Process -ErrorAction Stop |
-            Where-Object { $_.CommandLine -and $_.CommandLine.IndexOf($needle, [StringComparison]::OrdinalIgnoreCase) -ge 0 } |
+            Where-Object { Test-StartedUnder $_.CommandLine $Path } |
             Where-Object { $_.ProcessId -ne $PID })
     } catch {
         return @()
