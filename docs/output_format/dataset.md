@@ -517,7 +517,8 @@ output?, record, next, notes?}`。
   値で、`q_sum` の母集団は全組を足した後の全特徴。支配的なスポットの値（`*_dominant`）はこの比較の行そのもの。`{schema,
   rt_overlap_min, n_groups, n_touched, members, sums, n_not_shown?}`（`members` は触れる組のうち 20 組まで）。全組は記録の表
   `signal_groups` / `signal_group_sums`（組が無ければ書かない）。組を作れない・和で比べ直せないときは `notes` に書き、比較は返す。
-  割れたスポットはこの比較ではまとめない（まとめた行列で比べるなら `dataset_analysis_run` の `features.merge_split`）。
+  割れたスポットはこの比較ではまとめない（まとめた行列で比べるなら `dataset_analysis_run` の `features.merge_split`）。組は
+  見せるのと組の和だけで、どのスポットもまとめない。
 - `bh_population.q_interpretation`: **q の読み方は、宣言の名前でなく実際に補正した集合で決まる。** 補正の母集団がデータの全特徴
   （前処理の足切りの後に行列に残った特徴。量を判定できない特徴は検出の絞り込みとして数えない）より狭ければ、方法によらず
   `reproduction_only`（狭めた集合の中での再現の確かめで、探索の FDR ではない）。狭めるのは、入力の除外（`dataset_exclude` の特徴・

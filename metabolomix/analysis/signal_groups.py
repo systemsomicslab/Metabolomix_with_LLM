@@ -4,17 +4,24 @@ ST003841 では同じ m/z の小さいスポットを使って論文と食い違
 7 スポットの和を見ずに「総量でなく異性体の入れ替わり」と読んだ。行がスポットごとで、同じ信号の兄弟も、支配的な
 スポットも、組の和も見えなかったため。
 
-組（signal group）は次の辺でつないだ連結成分（2 スポット以上）:
+組（signal group）は**見せるための組**で、次の辺でつないだ成分（2 スポット以上）:
 
 - `co_eluting`: 同じ極性で、実測 m/z の差が較正の幅（`mass_calibration`。観測どうしなので中心は打ち消し合う）以内、かつ
-  RT の差が `RT_OVERLAP_MIN` 以内（同じ信号がアラインメントで 2 つ以上のスポットになったもの）。
+  RT の差が `RT_OVERLAP_MIN` 以内（同じ信号がアラインメントで 2 つ以上のスポットになったように見えるもの）。
 - `isomer`: 同じ極性・同じ組成式（注釈の組成式）で、m/z の差が較正の幅以内（同じイオンの異性体。RT は問わない）。
-- `split`: `alignment_qc` の割れの組（まとめる組。`feature_search.merge_plan` の `groups`）。
+- `split`: `alignment_qc` の割れの組（`feature_search.merge_plan` の `groups`）。
+
+つなぎは鎖にしない（PM レビューの 3。RT 5.00〜5.27 の 4 スポットが 0.09 分ずつの鎖で 1 つになった）: `co_eluting` は、つないだ
+後の部分の RT の幅が `RT_OVERLAP_MIN` 以内、組全体の m/z の幅が較正の幅以内のときだけつなぎ、`isomer` は組全体の m/z の幅が
+較正の幅以内のときだけつなぐ。`split` は `alignment_qc` が確かめた組なので幅を問わない。
 
 組の中のスポットは信号（検出セルの値の和。除外した試料を除く）の降順、同じなら検出の数の降順に並べ、先頭を支配的な
-スポットとする。`same_signal` は `co_eluting` と `split` だけでつないだ部分（同じ物質のスポット）。目標照合と割れの
-まとめ（`merge_units`）はこの部分を 1 つの単位に数え、試料ごとの大きい方の値で 1 列にする。組の和（`sum_study`）は、
-部分ごとに大きい方の値を取ってから部分どうしを足す（同じ信号を 2 度数えない）。
+スポットとする。`same_signal` は `co_eluting` と `split` だけでつないだ部分。組の和（`sum_study`）は、部分ごとに大きい方の
+値を取ってから部分どうしを足す（同じ信号を 2 度数えない）。
+
+**組は見せるのと組の和だけに使う。** 判定（目標照合・主張の根拠）と統計で 1 つに数える単位（`merge_split`）は
+`alignment_qc` の割れの組（相補の検出・互いに最も近い・注釈の両立・ΔRT の下限・迷う組はまとめない）だけで、
+`co_eluting` のつなぎはそれを素通りしない。
 """
 from __future__ import annotations
 
@@ -23,10 +30,10 @@ import math
 import numpy as np
 
 __all__ = ["SCHEMA", "RT_OVERLAP_MIN", "MAX_SHOWN_GROUPS", "MEMBER_COLUMNS", "SUM_COLUMNS", "groups_of",
-           "merge_units", "units_for", "touching", "member_rows", "sum_study", "sum_rows", "tsv", "block"]
+           "touching", "member_rows", "sum_study", "sum_rows", "tsv", "block"]
 
 SCHEMA = "signal-groups.v1"
-#: 同じ信号とみなす RT の差の上限（分）。
+#: 同じ信号に見える RT の差の上限（分）。`co_eluting` でつないだ部分の RT の幅もこれを越えない。
 RT_OVERLAP_MIN = 0.1
 #: 戻り値に載せる組の数の上限（全組は記録の表か `dataset_feature_search` で引く）。
 MAX_SHOWN_GROUPS = 20
@@ -43,8 +50,16 @@ _CACHE_ATTR = "_signal_groups_cache"
 
 
 class _Union:
+    """連結成分と、成分ごとの m/z と RT の幅（`span`）。"""
+
     def __init__(self, n: int):
         self.parent = list(range(n))
+        self.mz = [[math.inf, -math.inf] for _ in range(n)]
+        self.rt = [[math.inf, -math.inf] for _ in range(n)]
+
+    def place(self, i: int, mz: float, rt: float | None) -> None:
+        self.mz[i] = [mz, mz]
+        self.rt[i] = [rt, rt] if rt is not None else [math.inf, -math.inf]
 
     def find(self, i: int) -> int:
         while self.parent[i] != i:
@@ -52,10 +67,20 @@ class _Union:
             i = self.parent[i]
         return i
 
+    def span(self, a: int, b: int) -> tuple[float, float]:
+        """`a` と `b` の成分をつないだときの m/z の幅（ppm。小さい側に対して）と RT の幅（分。RT が無ければ 0）。"""
+        ra, rb = self.find(a), self.find(b)
+        lo, hi = min(self.mz[ra][0], self.mz[rb][0]), max(self.mz[ra][1], self.mz[rb][1])
+        rlo, rhi = min(self.rt[ra][0], self.rt[rb][0]), max(self.rt[ra][1], self.rt[rb][1])
+        return (hi - lo) / lo * 1e6, (rhi - rlo) if rhi >= rlo else 0.0
+
     def join(self, a: int, b: int) -> None:
         ra, rb = self.find(a), self.find(b)
         if ra != rb:
-            self.parent[max(ra, rb)] = min(ra, rb)
+            keep, drop = min(ra, rb), max(ra, rb)
+            self.parent[drop] = keep
+            self.mz[keep] = [min(self.mz[keep][0], self.mz[drop][0]), max(self.mz[keep][1], self.mz[drop][1])]
+            self.rt[keep] = [min(self.rt[keep][0], self.rt[drop][0]), max(self.rt[keep][1], self.rt[drop][1])]
 
 
 def _formula(ds, fid: str) -> str | None:
@@ -84,11 +109,14 @@ def _signals(ds) -> tuple[np.ndarray, np.ndarray]:
     return np.where(present, values, 0.0).sum(axis=1), present.sum(axis=1)
 
 
-def _cache_key(ds, split_groups) -> tuple:
+def _cache_key(ds, split_groups, calibration: dict) -> tuple:
+    import json
+
     matrix = getattr(ds, "feature_matrix", None)
     return (len(ds.feature_ids), id(matrix), np.shape(matrix), id(getattr(ds, "feature_candidates", None)),
             getattr(ds, "metadata_revision", 0), frozenset(getattr(ds, "excluded_features", None) or ()),
-            frozenset(getattr(ds, "excluded_samples", None) or ()), tuple(tuple(g) for g in split_groups))
+            frozenset(getattr(ds, "excluded_samples", None) or ()), tuple(tuple(g) for g in split_groups),
+            json.dumps(calibration, sort_keys=True, default=str))
 
 
 def _default_polarity(ds) -> str | None:
@@ -112,12 +140,12 @@ def groups_of(ds, *, split_groups=(), calibration: dict | None = None) -> dict:
     from metabolomix.analysis.stats.data import merged_feature_polarity
 
     split_groups = [[str(f) for f in g] for g in split_groups or ()]
-    key = _cache_key(ds, split_groups)
+    if calibration is None:
+        calibration = mass_calibration.calibration_of(ds)
+    key = _cache_key(ds, split_groups, calibration)
     cached = getattr(ds, _CACHE_ATTR, None)
     if cached is not None and cached[0] == key:
         return cached[1]
-    if calibration is None:
-        calibration = mass_calibration.calibration_of(ds)
     excluded = set(getattr(ds, "excluded_features", None) or ())
     ids = [str(f) for f in ds.feature_ids]
     metadata = getattr(ds, "feature_metadata", None) or {}
@@ -136,6 +164,9 @@ def groups_of(ds, *, split_groups=(), calibration: dict | None = None) -> dict:
     rows.sort()
     max_width = max((row[4] for row in rows), default=0.0)
     union, same = _Union(len(ids)), _Union(len(ids))
+    for mz, index, rt, *_ in rows:
+        union.place(index, mz, rt)
+        same.place(index, mz, rt)
     kind_of: dict[int, set[str]] = {}
 
     def link(a: int, b: int, kind: str, *, same_signal: bool) -> None:
@@ -150,9 +181,14 @@ def groups_of(ds, *, split_groups=(), calibration: dict | None = None) -> dict:
             gap = (mz_b - mz_a) / mz_a * 1e6
             if gap > max_width:
                 break
-            if gap > max(width_a, width_b) or pol_a != pol_b:
+            width = max(width_a, width_b)
+            if gap > width or pol_a != pol_b:
                 continue
-            if rt_a is not None and rt_b is not None and abs(rt_a - rt_b) <= RT_OVERLAP_MIN + 1e-9:
+            # 鎖にしない: つないだ後の組の m/z の幅（と、同じ信号の部分の RT の幅）が上限を越えるならつながない
+            if union.span(ia, ib)[0] > width + 1e-9:
+                continue
+            if (rt_a is not None and rt_b is not None and abs(rt_a - rt_b) <= RT_OVERLAP_MIN + 1e-9
+                    and same.span(ia, ib)[1] <= RT_OVERLAP_MIN + 1e-9):
                 link(ia, ib, "co_eluting", same_signal=True)
             elif formula_a is not None and formula_a == formula_b:
                 link(ia, ib, "isomer", same_signal=False)
@@ -193,38 +229,6 @@ def groups_of(ds, *, split_groups=(), calibration: dict | None = None) -> dict:
     except AttributeError:
         pass
     return value
-
-
-def merge_units(info: dict, split_groups=()) -> list[list[str]]:
-    """判定と統計で 1 つに数える単位（同じ物質の部分のうち 2 スポット以上。先頭が残す ID）。
-
-    割れの組を含む部分は、その組の残す ID（`alignment_qc` の keep。含む組が 2 つ以上なら信号の大きい方）を先頭に、
-    ほかは支配的なスポットを先頭にする。組に入らなかった割れの組（m/z の無い特徴など）はそのまま足す。
-    割れの組がちょうど 1 つの部分になっていれば、単位はその組と同じ（`merge_groups_hash` も同じ）。
-    """
-    split_groups = [[str(f) for f in g] for g in split_groups or () if len(g) >= 2]
-    keep = {g[0] for g in split_groups}
-    units = []
-    for group in info["groups"]:
-        for part in group["same_signal"]:
-            if len(part) < 2:
-                continue
-            heads = [f for f in part if f in keep]
-            head = heads[0] if heads else part[0]
-            if len(heads) == 1:
-                own = next(g for g in split_groups if g[0] == head)
-                if set(own) == set(part):
-                    units.append(list(own))
-                    continue
-            units.append([head, *[f for f in part if f != head]])
-    covered = {f for unit in units for f in unit}
-    units.extend(list(g) for g in split_groups if not covered.intersection(g))
-    return units
-
-
-def units_for(ds, split_groups=()) -> list[list[str]]:
-    """データセットの判定と統計の単位（`groups_of` に割れの組を入れて `merge_units`）。"""
-    return merge_units(groups_of(ds, split_groups=split_groups), split_groups)
 
 
 def touching(info: dict, feature_ids) -> list[dict]:

@@ -49,7 +49,7 @@ def _flat(level: float, n: int = 8) -> list[float]:
 
 def _info(ds, split=()):
     return signal_groups.groups_of(ds, split_groups=split,
-                                   calibration={"schema": "mass-calibration.v1", "polarities": {}})
+                                   calibration={"schema": "mass-calibration.v1", "by_polarity": {}})
 
 
 # ---- 組の作り方 ----
@@ -96,23 +96,51 @@ def test_detected_signal_orders_members_and_ties_go_to_detections():
     assert _info(ds)["groups"][0]["members"] == ["a", "b"]
 
 
-def test_split_pairs_join_the_signal_and_keep_their_head():
+def test_split_pairs_join_the_displayed_group():
     ds = _ds({"s1": {"mz": 650.6, "rt": 20.0}, "s2": {"mz": 650.604, "rt": 20.6},
               "d": {"mz": 650.6, "rt": 20.05}},
              {"s1": _flat(10.0), "s2": _flat(20.0), "d": _flat(30.0)})
-    alone = _info(ds, split=[["s2", "s1"]])
-    [group] = alone["groups"]
+    [group] = _info(ds, split=[["s2", "s1"]])["groups"]
     assert set(group["members"]) == {"s1", "s2", "d"} and "split" in group["kinds"]
-    # 割れの組を含む部分は、組の残す ID（s2）が先頭
-    assert signal_groups.merge_units(alone, [["s2", "s1"]]) == [["s2", "d", "s1"]]
-    # 割れの組がちょうど 1 つの部分なら、単位は組そのもの（並びも hash も変わらない）
-    ds2 = _ds({"s1": {"mz": 650.6, "rt": 20.0}, "s2": {"mz": 650.604, "rt": 20.6}},
-              {"s1": _flat(10.0), "s2": _flat(20.0)})
-    assert signal_groups.merge_units(_info(ds2, split=[["s1", "s2"]]), [["s1", "s2"]]) == [["s1", "s2"]]
-    # 同じ信号の部分（割れを含まない）は支配的なスポットが先頭
-    ds3 = _ds({"a": {"mz": 300.0, "rt": 5.0}, "b": {"mz": 300.0, "rt": 5.02}},
-              {"a": _flat(1.0), "b": _flat(9.0)})
-    assert signal_groups.merge_units(_info(ds3)) == [["b", "a"]]
+    assert group["kinds"] == ["co_eluting", "split"]
+
+
+def test_co_eluting_links_do_not_chain_across_a_wide_rt_span():
+    """PM レビューの 3: 同じ m/z の 4 スポット（RT 5.00〜5.27、0.09 分ずつ）を鎖で 1 つの同じ信号にしない。"""
+    ds = _ds({"r1": {"mz": 300.0, "rt": 5.00}, "r2": {"mz": 300.0, "rt": 5.09},
+              "r3": {"mz": 300.0, "rt": 5.18}, "r4": {"mz": 300.0, "rt": 5.27}},
+             {"r1": _flat(10.0), "r2": _flat(20.0), "r3": _flat(30.0), "r4": _flat(40.0)})
+    info = _info(ds)
+    for group in info["groups"]:
+        for part in group["same_signal"]:
+            rts = [ds.feature_metadata[f]["rt"] for f in part]
+            assert max(rts) - min(rts) <= signal_groups.RT_OVERLAP_MIN + 1e-9
+    assert max(len(part) for g in info["groups"] for part in g["same_signal"]) == 2
+
+
+def test_group_mass_span_is_bounded_by_the_calibration_width():
+    """m/z の差がそれぞれ幅以内でも、組全体の m/z の幅が較正の幅を越える鎖はつながない。"""
+    calibration = {"schema": "mass-calibration.v1", "by_polarity": {"positive": {"n": 50, "bands": [
+        {"min_mz": None, "max_mz": None, "n": 50, "center_ppm": 0.0, "width_ppm": 5.0, "basis": "band"}]}}}
+    ds = _ds({"m1": {"mz": 300.0, "rt": 5.0}, "m2": {"mz": 300.0012, "rt": 5.0}, "m3": {"mz": 300.0024, "rt": 5.0}},
+             {"m1": _flat(1.0), "m2": _flat(2.0), "m3": _flat(3.0)})
+    ds.feature_metadata = {f: {**m, "adduct": "[M+H]+"} for f, m in ds.feature_metadata.items()}
+    info = signal_groups.groups_of(ds, calibration=calibration)
+    for group in info["groups"]:
+        mzs = [ds.feature_metadata[f]["mz"] for f in group["members"]]
+        assert (max(mzs) - min(mzs)) / min(mzs) * 1e6 <= 5.0 + 1e-6
+
+
+def test_groups_follow_the_calibration():
+    """組は較正を覚える鍵に入れる（較正が変われば組も作り直す）。"""
+    ds = _ds({"a": {"mz": 300.0, "rt": 5.0}, "b": {"mz": 300.003, "rt": 5.0}},     # 10 ppm 離れる
+             {"a": _flat(1.0), "b": _flat(2.0)})
+    wide = {"schema": "mass-calibration.v1", "by_polarity": {"positive": {"n": 50, "bands": [
+        {"min_mz": None, "max_mz": None, "n": 50, "center_ppm": 0.0, "width_ppm": 15.0, "basis": "band"}]}}}
+    narrow = {"schema": "mass-calibration.v1", "by_polarity": {"positive": {"n": 50, "bands": [
+        {"min_mz": None, "max_mz": None, "n": 50, "center_ppm": 0.0, "width_ppm": 3.0, "basis": "band"}]}}}
+    assert len(signal_groups.groups_of(ds, calibration=wide)["groups"]) == 1
+    assert signal_groups.groups_of(ds, calibration=narrow)["groups"] == []
 
 
 # ---- 組の和 ----
@@ -187,7 +215,9 @@ def test_compare_attaches_the_group_with_its_dominant_and_sum(tmp_path):
     assert out["record"]["tables"]["signal_group_sums"] == 1
 
 
-def test_target_on_two_co_eluting_spots_resolves_to_the_dominant():
+def test_co_eluting_spots_are_shown_together_but_not_merged_for_a_target():
+    """PM レビューの 3: 較正の幅と RT で重なるだけの 2 スポットは、alignment_qc の割れの組でなければ 1 つの候補に数えない
+    （見せる組には入り、どちらが支配的かは `signal_groups` の `members` と候補の `signal_group` 列で見える）。"""
     from metabolomix.tools.dataset_analysis_tools import dataset_feature_search
 
     ds = _ds({"small": {"mz": 104.0706, "rt": 1.20}, "big": {"mz": 104.0707, "rt": 1.25},
@@ -198,14 +228,14 @@ def test_target_on_two_co_eluting_spots_resolves_to_the_dominant():
               "rt_min": 1.2}
     out = json.loads(dataset_feature_search(targets=[target], include_statistics=False))
     [summary] = out["targets"]
-    # 2 スポットは同じ信号（ΔRT 0.05 分・同じ m/z）。1 つの候補と数え、支配的なスポットを選ぶ（ST003841）
-    assert summary["status"] == "resolved" and summary["selected_feature_id"] == "big"
-    assert summary["merged_from"] == ["big", "small"]
-    assert summary["signal_group"] == "sg1" and summary["group_dominant"] == "big"
-    assert out["signal_groups"]["n_touched"] == 1 and "sums" not in out["signal_groups"]
-    # 同じ信号をまとめないと、従来どおり 2 つの候補
-    plain = json.loads(dataset_feature_search(targets=[target], include_statistics=False, merge_split=False))
-    assert plain["targets"][0]["status"] == "needs_input"
+    assert summary["status"] == "needs_input" and summary["reason"] == "multiple_qualified_candidates"
+    assert summary.get("merged_from") is None
+    assert out["merge_split"]["n_groups"] == 0 and "n_split_groups" not in out["merge_split"]
+    members = [line.split("\t") for line in out["signal_groups"]["members"].splitlines()[1:]]
+    assert [m[2] for m in members] == ["big", "small"]           # 見せる組では支配的なスポットが先頭
+    header = out["candidates"].splitlines()[0].split("\t")
+    rows = [dict(zip(header, line.split("\t"))) for line in out["candidates"].splitlines()[1:]]
+    assert {r["signal_group"] for r in rows if r["feature_id"] in ("big", "small")} == {"sg1"}
 
 
 def test_feature_search_adds_group_sums_when_a_comparison_exists(tmp_path):

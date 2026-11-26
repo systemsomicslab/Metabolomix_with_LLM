@@ -1287,12 +1287,11 @@ def result_summaries(ds, results: list[dict]) -> list[dict]:
 
 def merge_plan(ds, *, alignment_qc_path: str | None = None, dataset_hash: str | None = None,
                field: str = "alignment_qc_path") -> dict:
-    """1 つにまとめる同じ信号の単位を決める。``{"source", "groups", "split_groups", "skipped", "alignment_qc_sha256"}``。
+    """1 つにまとめる単位を決める。``{"source", "groups", "skipped", "alignment_qc_sha256"}``。
 
-    ``split_groups`` は `alignment_qc` の `merge_groups`（互いに最も近い mergeable な 2 スポット）。``groups`` は
-    同じ信号の単位（r2 の 4。`signal_groups.units_for`）: 割れの組に、較正の幅と RT `RT_OVERLAP_MIN` で重なるスポットを
-    足した部分（2 スポット以上。割れの組を含む部分は組の残す ID が先頭、ほかは信号の大きいスポット）。割れの組
-    だけの部分は組そのもの（`analysis_spec` の `features.merge_split` と同じ規則・同じ実装）。
+    ``groups`` は `alignment_qc` の `merge_groups`（互いに最も近い mergeable な 2 スポット。残す ID が先頭）だけ。
+    較正の幅と RT で重なるだけのスポット（`signal_groups` の `co_eluting`）は足さない（見せる組と組の和だけに使う。
+    `alignment_qc` が分けた組を素通りしない。PM レビューの 3）。`analysis_spec` の `features.merge_split` と同じ規則。
     ``alignment_qc_path`` は `dataset_alignment_qc` が書いた JSON（今のデータセットの指紋で
     作ったものだけを受ける）。無ければ `dataset_alignment_qc` がこのデータセットに持たせた最後の結果
     （`alignment_qc.remembered`。データ・試料の表・除外が変わっていないものだけ）、それも無ければ
@@ -1301,7 +1300,7 @@ def merge_plan(ds, *, alignment_qc_path: str | None = None, dataset_hash: str | 
     ``groups`` は残す ID が先頭の並び、``skipped`` はデータセットに 2 つ揃わない割れの組。
     ``dataset_hash`` は計算済みの `dataset_fingerprint(ds)`（任意）、``field`` はエラーに書く欄の名前。
     """
-    from metabolomix.analysis import alignment_qc, signal_groups
+    from metabolomix.analysis import alignment_qc
 
     if alignment_qc_path is None:
         last = alignment_qc.remembered(ds, dataset_hash=dataset_hash)
@@ -1315,8 +1314,7 @@ def merge_plan(ds, *, alignment_qc_path: str | None = None, dataset_hash: str | 
                                                dataset_hash=dataset_hash)
         source = "alignment_qc"
     usable, skipped = alignment_qc.usable_merge_groups(qc, ds.feature_ids)
-    return {"source": source, "groups": signal_groups.units_for(ds, usable), "split_groups": usable,
-            "skipped": skipped, "alignment_qc_sha256": sha256}
+    return {"source": source, "groups": usable, "skipped": skipped, "alignment_qc_sha256": sha256}
 
 
 def merged_dataset(ds, groups) -> tuple[object, dict[str, list[str]]]:

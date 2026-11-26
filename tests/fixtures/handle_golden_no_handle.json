@@ -267,7 +267,6 @@
    "enabled": true,
    "groups": [],
    "n_groups": 0,
-   "n_split_groups": 0,
    "recomputed": [],
    "renamed": {},
    "source": "find_split_pairs"
@@ -396,7 +395,6 @@
    "enabled": true,
    "groups": [],
    "n_groups": 0,
-   "n_split_groups": 0,
    "recomputed": [],
    "renamed": {},
    "source": "find_split_pairs"

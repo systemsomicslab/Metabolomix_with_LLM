@@ -685,7 +685,7 @@ def _signal_groups(ds, study, spec, engine, entry, shown_ids, cids, notes) -> tu
 
     try:
         plan = feature_search.merge_plan(ds, dataset_hash=entry.get("dataset_hash"))
-        info = signal_groups.groups_of(ds, split_groups=plan["split_groups"])
+        info = signal_groups.groups_of(ds, split_groups=plan["groups"])
     except DomainError as exc:
         notes.append(f"同じ信号の組を作れなかった（{exc.code}）: {exc.message}")
         return None, []

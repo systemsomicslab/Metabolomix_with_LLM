@@ -413,7 +413,8 @@ def dataset_feature_search(
     実測の m/z で、較正を当てない。
 
     同じ信号の組（r2 の 4）: `features` / `candidates` の末尾の `signal_group` は行が入る組（較正の幅と RT で重なるスポット・同じ
-    組成式の異性体・割れの組の連結成分）。`signal_groups` は行に触れる組の中のスポット（信号の大きい順。先頭が支配的なスポット）と、
+    組成式の異性体・割れの組をつないだもの。鎖にはしない: 組全体の m/z の幅は較正の幅、重なりでつないだ部分の RT の幅は 0.1 分
+    まで）。組は見せるのと組の和だけに使い、判定と統計で 1 つに数えるのは割れの組だけ（`merge_split`）。`signal_groups` は行に触れる組の中のスポット（信号の大きい順。先頭が支配的なスポット）と、
     統計があれば組の和で比べ直した log2fc・q・判定（`sums`。支配的なスポットそのものの値と並ぶ）。`targets[*]` は選んだ特徴の
     `signal_group` と `group_dominant`。
 
@@ -431,10 +432,10 @@ def dataset_feature_search(
         ほかの値は `DATASET_BAD_REQUEST`。
     with_group_labels: True（opt-in）なら `stats` の末尾に `comparison`（`<group_b>_vs_<group_a>`）・`group_a`・`group_b`・
         `log2fc_test_over_ref` を足す。既定 False では列は変わらない。
-    merge_split: True（既定）なら、同じ信号のスポット（割れたアライメントスポットの組〔`dataset_alignment_qc` の `merge_groups`〕と、
-        較正の幅と RT 0.1 分で重なるスポット。異性体は入れない）を試料ごとの大きい方の値で 1 列にまとめた行列で、差次的結果と
-        同じ前処理・同じ検定・まとめた後の全特徴での BH をやり直した値を `stats` に出す（単位が 1 つでもあれば全行。無ければ
-        やり直さない）。目標照合でも単位のスポットを 1 つの候補と数える（同じ信号の 2 スポットなら信号の大きい方）。まとめる前の値は
+    merge_split: True（既定）なら、割れたアライメントスポットの組（`dataset_alignment_qc` の `merge_groups`。相補の検出・互いに
+        最も近い・注釈の両立を確かめた組だけ。較正の幅と RT で重なるだけのスポットはまとめない）を試料ごとの大きい方の値で
+        1 列にまとめた行列で、差次的結果と同じ前処理・同じ検定・まとめた後の全特徴での BH をやり直した値を `stats` に出す（組が
+        1 つでもあれば全行。無ければやり直さない）。目標照合でも組のスポットを 1 つの候補と数える（残す ID）。まとめる前の値は
         `stats_unmerged`、単位は `merged_from`。やり直せないときは `FEATURE_MERGE_UNAVAILABLE`。False ならまとめない。
     alignment_qc_path: `dataset_alignment_qc` が今のデータセットで書いた JSON（割れの組の出所。統計が無くても同じ信号の組に効く）。
         省略時はこのハンドルで `dataset_alignment_qc` が最後に出した結果（データ・試料の表・除外が変わっていないもの）、無ければ
@@ -508,10 +509,10 @@ def dataset_feature_search(
     plan = None
     try:
         if merge_split:
-            # 同じ信号の単位（割れの組＋較正の幅と RT で重なるスポット）。判定でも統計でも 1 つに数える
+            # 割れの組（alignment_qc）。判定でも統計でも 1 つに数える
             plan = feature_search.merge_plan(ds, alignment_qc_path=alignment_qc_path,
                                              dataset_hash=dataset_hash)
-        groups = signal_groups.groups_of(ds, split_groups=plan["split_groups"] if plan else ())
+        groups = signal_groups.groups_of(ds, split_groups=plan["groups"] if plan else ())
         if targets is None:
             rows, truncated = feature_search.search_window(
                 ds, **window, max_results=max_results, sort=sort)
@@ -557,7 +558,7 @@ def dataset_feature_search(
                                  + ", ".join(without_rt) + "。")
             # 特徴の m/z 配列は 1 回だけ作り、全目標で使い回す
             mz_array = feature_search._feature_mz_array(ds)
-            # 同じ信号の単位は判定でも 1 つの候補（残す ID）として数える
+            # 割れの組は判定でも 1 つの候補（残す ID）として数える
             merged_map = feature_search.merge_map(plan["groups"]) if merge_split else None
             matches = [feature_search.match_target(ds, target, max_results=max_results,
                                                    mz_array=mz_array, merged_from=merged_map)
@@ -638,11 +639,11 @@ def dataset_feature_search(
     group_sums = None
     if not include_statistics:
         if plan is not None:
-            # 候補の数え方と組に使った同じ信号の単位（統計はやり直していない）
+            # 候補の数え方と組に使った割れの組（統計はやり直していない）
             wanted = set(stat_features)
             merge_block.update({
                 "source": plan["source"], "alignment_qc_sha256": plan["alignment_qc_sha256"],
-                "n_groups": len(plan["groups"]), "n_split_groups": len(plan["split_groups"]),
+                "n_groups": len(plan["groups"]),
                 "groups": [list(group) for group in plan["groups"] if wanted.intersection(group)]})
         payload["merge_split"] = merge_block
     else:
@@ -663,7 +664,7 @@ def dataset_feature_search(
             merge_block.update({
                 "source": plan["source"],
                 "alignment_qc_sha256": plan["alignment_qc_sha256"],
-                "n_groups": len(plan["groups"]), "n_split_groups": len(plan["split_groups"]),
+                "n_groups": len(plan["groups"]),
                 "groups": list(merged["touched"].values()),
                 "renamed": merged["renamed"],
                 "recomputed": list(merged["results"]),
