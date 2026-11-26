@@ -104,16 +104,22 @@ _RULED_OUT_QUANTILES = (("min", 0.0), ("p10", 0.1), ("p25", 0.25), ("median", 0.
 def ruled_out_change(rows: list[dict], cids, equivalence_fc: float) -> dict:
     """対比ごとの「この比較で否定できる変化の大きさ」（r2 の 2）。
 
-    検定した行の `max(rules_out_up_fc, rules_out_down_fc)`（増えても減ってもこの倍率を超える変化は区間が否定する）の
-    分位点 `fc_quantiles`、区間のある行と無い行の数、否定できる大きさが同等の幅（`equivalence_fc`）より小さい行の数
-    `n_within_equivalence`（区間が同等の幅に収まる行。q が閾値を超えれば unchanged になる行）。"""
+    検定して変化と判定しなかった行（`verdict` が changed でない行）の `max(rules_out_up_fc, rules_out_down_fc)`（増えても
+    減ってもこの倍率を超える変化は区間が否定する）の分位点 `fc_quantiles`、その行のうち区間のある行と無い行の数、否定できる
+    大きさが同等の幅（`equivalence_fc`）より小さい行の数 `n_within_equivalence`（区間が同等の幅に収まる行。q が閾値を超えれば
+    unchanged になる行）。changed の行は `n_changed` に別に数え、分布に入れない: 区間が 0 を含まないので、その行の
+    `rules_out_*` は「無変化の否定」ではなく変化の大きさの上端で、混ぜると「この比較で否定できる大きさ」が大きく見える
+    （PM レビューの 10）。`n_tested = n_changed + n_with_ci + n_without_ci`。"""
     out = {}
     for cid in cids:
         tested = [r for r in rows if r["contrast_id"] == cid and r["status"] == "tested"]
-        values = sorted(max(r["rules_out_up_fc"], r["rules_out_down_fc"]) for r in tested
+        changed = [r for r in tested if r.get("verdict") == "changed"]
+        rest = [r for r in tested if r.get("verdict") != "changed"]
+        values = sorted(max(r["rules_out_up_fc"], r["rules_out_down_fc"]) for r in rest
                         if r.get("rules_out_up_fc") is not None and r.get("rules_out_down_fc") is not None)
         out[cid] = {
-            "n_tested": len(tested), "n_with_ci": len(values), "n_without_ci": len(tested) - len(values),
+            "n_tested": len(tested), "n_changed": len(changed), "n_with_ci": len(values),
+            "n_without_ci": len(rest) - len(values),
             "fc_quantiles": ({name: round(float(np.quantile(values, q)), 3) for name, q in _RULED_OUT_QUANTILES}
                              if values else None),
             "equivalence_fc": equivalence_fc,

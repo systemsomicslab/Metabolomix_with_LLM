@@ -93,7 +93,7 @@ def test_two_groups_default_moderated_t_summary_shape(ds):
     # 先頭は否定できる変化の大きさ（r2 の 2）、次に交絡（読み落とさせない）
     assert list(out)[:3] == ["status", "ruled_out_change", "confounding"]
     ruled = out["ruled_out_change"]["T_vs_C"]
-    assert ruled["n_tested"] == ruled["n_with_ci"] + ruled["n_without_ci"]
+    assert ruled["n_tested"] == ruled["n_changed"] + ruled["n_with_ci"] + ruled["n_without_ci"]
     assert set(ruled["fc_quantiles"]) == {"min", "p10", "p25", "median", "p75", "p90", "max"}
     assert ruled["fc_quantiles"]["min"] >= 1.0 and ruled["equivalence_fc"] == 1.2
     assert out["confounding"].keys() >= {"batch_table", "by_contrast", "warnings"}

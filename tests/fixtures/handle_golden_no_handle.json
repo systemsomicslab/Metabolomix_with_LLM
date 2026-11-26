@@ -133,16 +133,17 @@
    "RA_vs_HC": {
     "equivalence_fc": 1.2,
     "fc_quantiles": {
-     "max": 1.997,
-     "median": 1.197,
+     "max": 1.197,
+     "median": 1.195,
      "min": 1.194,
-     "p10": 1.195,
+     "p10": 1.194,
      "p25": 1.195,
-     "p75": 1.597,
-     "p90": 1.837
+     "p75": 1.196,
+     "p90": 1.196
     },
+    "n_changed": 1,
     "n_tested": 3,
-    "n_with_ci": 3,
+    "n_with_ci": 2,
     "n_within_equivalence": 2,
     "n_without_ci": 0
    }

@@ -780,8 +780,9 @@ def dataset_compare(
     `reports/stats/` に記録を 1 件追記し、その隣に全特徴 × 全対比の全列の表 `rows`（統計量・df・CI・SE・群ごとの n・検出と
     埋め値の個体の数・補正の母集団に入ったか・同定の列。前提の行に正規化と補正の母集団）と、F 検定があれば `ftests` を書く
     （`read_report(analysis_id=record.record_id, table="rows")` で読み戻す。書けないときは record.written=false。比較は成功）。
-    戻り値の先頭は `ruled_out_change`（対比ごとの「この比較で否定できる変化の大きさ」の分布。行の rules_out_up_fc = 2^ci_high・
-    rules_out_down_fc = 2^-ci_low の大きい方の分位点と、同等の幅を下回る行の数）。全行の表の行は個体の分離 `auc`（P(test > reference)
+    戻り値の先頭は `ruled_out_change`（対比ごとの「この比較で否定できる変化の大きさ」の分布。changed と判定しなかった検定した行の
+    rules_out_up_fc = 2^ci_high・rules_out_down_fc = 2^-ci_low の大きい方の分位点と、同等の幅を下回る行の数。changed の行は
+    n_changed に別に数える）。全行の表の行は個体の分離 `auc`（P(test > reference)
     + 0.5·P(同じ)。量で比べた単純な対比の行だけ）も持つ。「差は見つからない」はその大きさまでしか
     否定しない。次が `confounding`（群とバッチの交絡。対比ごとの `by_contrast`）、次が `internal_standards`（内部標準を見分けた数・
     正規化の係数から除いた数・群で動いた行。動けば warning）。`normalization_sensitivity` は同じ前処理で正規化だけ替えた

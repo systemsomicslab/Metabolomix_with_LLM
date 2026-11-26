@@ -429,10 +429,13 @@ Welch–Satterthwaite）。p は log2 の検定のままなので、算術平均
 **行ごとに「否定できる変化の大きさ」。** `rules_out_up_fc = 2^ci_high`（これを超える増加は CI が否定する）・`rules_out_down_fc =
 2^-ci_low`（これを超える減少は CI が否定する）。CI の外にある向きでは 1 を下回る（例 `ci_low > 0` なら減少はどれも否定される）。
 「差は見つからない」は、`rules_out_*` の大きさまでの変化しか否定しない: `rules_out_down_fc: 2.1` なら「否定できるのは 2.1 倍を超える
-減少まで」。CI が無ければ null。行には個体の分離 `auc`（全行の表の節）もある。要約の先頭 `ruled_out_change` は対比ごとのその分布: `{n_tested, n_with_ci, n_without_ci,
+減少まで」。CI が無ければ null。行には個体の分離 `auc`（全行の表の節）もある。要約の先頭 `ruled_out_change` は対比ごとのその分布: `{n_tested, n_changed, n_with_ci, n_without_ci,
 fc_quantiles: {min, p10, p25, median, p75, p90, max}（行の max(rules_out_up_fc, rules_out_down_fc)）, equivalence_fc,
 n_within_equivalence}`（`n_within_equivalence` は否定できる大きさが同等の幅を下回る行＝`q` が閾値を超えれば `unchanged` になる行）。
-中央値が 3 なら、この比較の半分の特徴では 3 倍の変化すら否定できない（「変わっていない」と言えるのは `unchanged` の行だけ）。
+分布は検定して `changed` と判定しなかった行だけから作り、`changed` の行は `n_changed` に別に数える（その行の CI は 0 を含まないので、
+`rules_out_*` は無変化の否定ではなく変化の大きさの上端。混ぜると否定できる大きさが大きく見える）。`n_with_ci` / `n_without_ci` は
+分布に入れた行のうち CI のある行と無い行で、`n_tested = n_changed + n_with_ci + n_without_ci`。
+中央値が 3 なら、変化と判定しなかった特徴の半分では 3 倍の変化すら否定できない（「変わっていない」と言えるのは `unchanged` の行だけ）。
 
 **同等の幅の既定は 1.2 倍のままにする。** `unchanged` は「実用上同じ」と主張する判定で、幅を広げれば実在する 1.5 倍の変化を
 `unchanged` と呼ぶようになる。n が小さい比較で `unchanged` がほとんど出ないのは判定の誤りではなく、データがその主張を支えない

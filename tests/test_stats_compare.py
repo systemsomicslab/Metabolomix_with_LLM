@@ -1111,3 +1111,21 @@ def test_unjudgeable_cell_values_do_not_enter_other_contrasts():
     assert low["prior"] == approx(high["prior"], rel=1e-12)
     c = _rows(low, "C_vs_A")["f00"]
     assert c["status"] == "not_quantified" and c["reason"] == "quantity_not_judgeable"
+
+
+
+def test_changed_rows_are_counted_apart_from_the_ruled_out_distribution():
+    """PM レビューの 10: changed の行は区間が 0 を含まず、その rules_out_* は変化の大きさの上端なので、否定できる大きさの
+    分布に入れず `n_changed` に数える。"""
+    rng = np.random.default_rng(11)
+    x = rng.normal(20.0, 0.2, (12, 6))
+    x[6:, 0] += 3.0                                    # 1 つだけ B で 8 倍
+    res = compare(_prepared(x, ["A"] * 6 + ["B"] * 6), factors=["group"], comparisons=BVA)
+    block = res["ruled_out_change"]["BvsA"]
+    changed = [r for r in res["rows"] if r["verdict"] == "changed"]
+    rest = [r for r in res["rows"] if r["verdict"] != "changed"]
+    assert changed and block["n_changed"] == len(changed)
+    assert block["n_tested"] == block["n_changed"] + block["n_with_ci"] + block["n_without_ci"]
+    values = sorted(max(r["rules_out_up_fc"], r["rules_out_down_fc"]) for r in rest)
+    assert block["fc_quantiles"]["max"] == approx(values[-1], abs=5e-4)
+    assert block["fc_quantiles"]["max"] < 4.0                # 8 倍の行の上端（約 9 倍）は入らない

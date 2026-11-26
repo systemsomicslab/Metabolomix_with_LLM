@@ -475,8 +475,8 @@ preprocess: {steps, warnings, subject_source}, primary, analyses: [{analysis_id,
 - **`stats-compare.v1`**（compare）: `{matrix_id, test（実際に使った検定名）, effect_size_definition: {name, description},
   ci_level, p_adjust_method, verdict_rule: {q_threshold, equivalence_fc, equivalence_log2}, ruled_out_change, bh_population: {name,
   n_by_contrast, p_adjust_method, q_interpretation}, presence, prior, design, group_n, subject_source, confounding,
-  warnings, rows, omnibus, factorial}`。`ruled_out_change` は対比ごとの `{n_tested, n_with_ci, n_without_ci, fc_quantiles,
-  equivalence_fc, n_within_equivalence}`（`dataset.md` §11.2）。
+  warnings, rows, omnibus, factorial}`。`ruled_out_change` は対比ごとの `{n_tested, n_changed, n_with_ci, n_without_ci, fc_quantiles,
+  equivalence_fc, n_within_equivalence}`（分布は `changed` でない検定した行だけ。`dataset.md` §11.2）。
   - `q_interpretation`: 実際に補正した集合で決まる。母集団がデータの全特徴（前処理の足切りの後の行列）より狭ければ（`input.exclude_features`・
     注釈の無い特徴がある `annotated`・行列の一部だけの `reported`）方法によらず `reproduction_only`（探索の FDR ではない）。
     狭めていなければ `discovery_fdr`（`p_adjust=bh`）・`fwer`（`bonferroni` / `holm`）・`unadjusted`（`none`）。`bh_population` は
