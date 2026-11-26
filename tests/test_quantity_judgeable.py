@@ -199,6 +199,32 @@ def test_flags_decide_before_markers_and_plain_lipid_names():
     assert identity_evidence.id_evidence(ds, "3", curated={"name": "X"}) == "curated"
 
 
+def test_an_inchikey_without_a_name_is_an_identification():
+    ds = _DS(metadata={"1": {"inchikey": "K1"}, "2": {}},
+             annotations={"3": {"inchikey": "K3"}, "4": {"inchikey": "K4", "ambiguous": True}},
+             candidates={"5": [{"rank": 1, "inchikey": "K5"}]})
+    evidence = {f: identity_evidence.feature_evidence(ds, f) for f in "12345"}
+    assert evidence["1"] == {"level": "ms1_only", "name": None, "source": "inchikey_only"}
+    assert evidence["2"]["level"] == "unannotated"
+    assert evidence["3"]["level"] == "ms1_only"
+    assert evidence["4"]["level"] == "unannotated"      # 曖昧な SML の InChIKey は同定にしない（書き出しも読まない）
+    assert evidence["5"] == {"level": "msms_matched", "name": None, "source": "sme"}
+
+
+def test_every_exported_row_has_an_id_evidence(tmp_path):
+    ds = _absent_in_t(tmp_path)
+    ds.feature_metadata["f0"].pop("name", None)          # 名前の無い、InChIKey だけの同定
+    ds.feature_annotations = {}
+    _compare(reference_group="C", test_group="T")
+    path = tmp_path / "out.tsv"
+    export_dataset_result(ds, ds.last_differential, path)
+    body = [line.split("\t") for line in path.read_text(encoding="utf-8").splitlines()
+            if not line.startswith("#")]
+    rows = {r[0]: dict(zip(body[0], r)) for r in body[1:]}
+    assert rows and all(r["id_evidence"] in identity_evidence.CONTRACT_LEVELS for r in rows.values())
+    assert rows["f0"]["id_evidence"] == "ms1_only" and rows["f0"]["name"] == ""
+
+
 def test_sme_without_flags_or_marker_reads_as_msms_matched():
     ds = _DS(metadata={"1": {"name": "Choline", "mz": 104.107, "rt": 1.2}}, candidates={"1": [{}]})
     assert identity_evidence.feature_evidence(ds, "1") == {

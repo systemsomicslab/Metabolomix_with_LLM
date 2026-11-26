@@ -84,7 +84,9 @@ def feature_evidence(ds, fid, *, curated: dict | None = None) -> dict:
     """特徴 1 つの同定の組 `{level, name, source}`。
 
     `name` は印を外した名前（無ければ None）。`source` は水準を決めた根拠: `curation` / `requalified` /
-    `msdial_flags` / `msdial_marker` / `sme`（判定の欄も印も無く、SME の同定がある）/ `name_only` / `none`。
+    `msdial_flags` / `msdial_marker` / `sme`（判定の欄も印も無く、SME の同定がある）/ `name_only` /
+    `inchikey_only`（名前が無く InChIKey だけ）/ `none`。名前が無くても InChIKey（最良証拠・曖昧でない SML・SME の
+    1 位）があれば同定はある（差の書き出しは InChIKey のある行を出すので、その行の水準は空にならない）。
     `curated` はキュレーションで置き換えた同定（`{name, inchikey}`。書き出しと根拠バンドルが渡す）。
     """
     key = str(fid)
@@ -99,11 +101,12 @@ def feature_evidence(ds, fid, *, curated: dict | None = None) -> dict:
     top = min(candidates, key=lambda c: (c.get("rank") is None, c.get("rank") or 0)) if candidates else {}
     _, candidate_name = split_marker(top.get("chemical_name"))
     name = sme_name or sml_name or candidate_name
+    inchikey = _inchikey(meta, annotation, top)
     requalified = (getattr(ds, _REQUALIFIED_ATTR, None) or {}).get(key)
     if requalified is not None:
         level = "msms_matched" if requalified["verdict"] == "qualified" else "msms_low_score"
         return {"level": level, "name": requalified.get("name") or name, "source": "requalified"}
-    if not name and not annotation.get("ambiguous"):
+    if not name and not inchikey and not annotation.get("ambiguous"):
         return {"level": "unannotated", "name": None, "source": "none"}
     flagged = _level_from_flags(annotation)
     if flagged is not None:
@@ -112,9 +115,18 @@ def feature_evidence(ds, fid, *, curated: dict | None = None) -> dict:
         return {"level": marker, "name": name, "source": "msdial_marker"}
     if candidates:
         return {"level": "msms_matched", "name": name, "source": "sme"}
-    if not name:
+    if not name and not inchikey:
         return {"level": "unannotated", "name": None, "source": "none"}
-    return {"level": "ms1_only", "name": name, "source": "name_only"}
+    return {"level": "ms1_only", "name": name, "source": "name_only" if name else "inchikey_only"}
+
+
+def _inchikey(meta: dict, annotation: dict, top: dict) -> str:
+    """同定の InChIKey（最良証拠 → 曖昧でない SML → SME の 1 位。差の書き出しが行を選ぶ順と同じ）。無ければ空。"""
+    for source in (meta, {} if annotation.get("ambiguous") else annotation, top):
+        key = str(source.get("inchikey") or "").strip()
+        if key:
+            return key
+    return ""
 
 
 def id_evidence(ds, fid, *, curated: dict | None = None) -> str:

@@ -24,8 +24,8 @@ V1_COLUMNS = [
     "p_value", "q_value", "mean_a", "mean_b", "significant",
 ]
 #: 契約 v2 で末尾に足した列（2026-11-26。massbank-context と同時に決めた。r2 の 1 と 12）:
-#: `id_evidence`（同定の証拠の水準: `msms_matched` / `msms_low_score` / `ms1_only` / `curated`。
-#: `analysis.identity_evidence`）・`quantity_judgeable`（`true` / `false`。検出状態が無く判定していなければ空欄）・
+#: `id_evidence`（同定の証拠の水準: `msms_matched` / `msms_low_score` / `ms1_only` / `curated`。どの行も空にしない
+#: ＝書き出す行は InChIKey を持ち、InChIKey だけの同定も水準を持つ。`analysis.identity_evidence`）・`quantity_judgeable`（`true` / `false`。検出状態が無く判定していなければ空欄）・
 #: `detected_a` / `detected_b`（群で検出した単位の数）・`n_a` / `n_b`（群の単位の数）。
 #: `quantity_judgeable` が false の行は `log2fc`・`p_value`・`q_value`・`mean_a`・`mean_b` が空で `significant` は false。
 V2_COLUMNS = ["id_evidence", "quantity_judgeable", "detected_a", "detected_b", "n_a", "n_b"]

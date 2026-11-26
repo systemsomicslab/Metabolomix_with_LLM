@@ -539,7 +539,7 @@ detected_b / n_a / n_b`（**契約 v2**。`CONTRACT_VERSION = 2`。v1 の 15 列
 
 | 列（v2 で足した） | 意味 |
 |---|---|
-| `id_evidence` | 同定の証拠の水準: `msms_matched`（MS/MS がライブラリと閾値を超えて一致）/ `msms_low_score`（MS/MS はあるが一致が弱い。MS-DIAL の `low score:`、脂質の印の無い不一致）/ `ms1_only`（MS/MS を使わず m/z と RT だけ。`no MS2:` / `w/o MS2:`）/ `curated`（キュレーションで置き換えた）。決め方は `identity.md` の「同定の証拠の水準」 |
+| `id_evidence` | 同定の証拠の水準: `msms_matched`（MS/MS がライブラリと閾値を超えて一致）/ `msms_low_score`（MS/MS はあるが一致が弱い。MS-DIAL の `low score:`、脂質の印の無い不一致）/ `ms1_only`（MS/MS を使わず m/z と RT だけ。`no MS2:` / `w/o MS2:`）/ `curated`（キュレーションで置き換えた）。**どの行も空にならない**（書き出す行は InChIKey を持ち、名前の無い InChIKey だけの同定も水準を持つ）。決め方は `identity.md` の「同定の証拠の水準」 |
 | `quantity_judgeable` | `true` / `false`（検出状態が無く判定していなければ空欄。メタ行 `detection_available = false`）。**`false` の行は `log2fc`・`p_value`・`q_value`・`mean_a`・`mean_b` が空欄で `significant` は `false`**（量の比較をしていない。効果は検出の数） |
 | `detected_a` / `detected_b` | 群（`group_a` / `group_b`）で実検出した単位の数（検出状態が無ければ空欄） |
 | `n_a` / `n_b` | 群の単位の数（比較に入った個体。メタ行の `n_a` / `n_b`〔注入の数〕とは別物で、メタ行 `n_units_a` / `n_units_b` と同じ） |

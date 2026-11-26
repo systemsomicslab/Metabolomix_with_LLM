@@ -72,7 +72,7 @@ MS/MS を同定確度の根拠にするときの読み方（ツールの戻り�
 | `msms_low_score` | MS/MS はあるが、一致が弱い（閾値に届かない） |
 | `ms1_only` | MS/MS を使わず、m/z と RT だけで合わせた |
 | `curated` | キュレーションで置き換えた（`curation_submit` の `assign`） |
-| `unannotated` | 名前が無い（内部だけ。差の書き出しの行には出ない） |
+| `unannotated` | 名前も InChIKey も無い（内部だけ。差の書き出しの行は InChIKey を持つので出ない） |
 
 決め方（上から先に当てはまったもの）:
 
@@ -80,13 +80,13 @@ MS/MS を同定確度の根拠にするときの読み方（ツールの戻り�
 2. `library_msms_qualify(spot_id=…)` で判定し直した → `qualified` は目標の名前で `msms_matched`、今の同定を目標にした
    `not_qualified` は `msms_low_score`（戻り値の `identity_update`。別の物質を目標にした `not_qualified` と `not_evaluable` は変えない。
    データセットを読み直すと消える）。
-3. 名前が無い → `unannotated`。
+3. 名前も InChIKey（最良証拠・曖昧でない SML・SME の 1 位）も無い → `unannotated`。名前が無く InChIKey だけの同定は 4〜7 で決める。
 4. **MS-DIAL の判定の欄**（mzTab-M の SML の `opt_global_spectrum_matched` / `opt_global_ms2_presence`。`.arf2` は代表の
    `is_spectrum_match` と MS/MS の有無から同じ欄を作る）: 一致が真 → `msms_matched`、一致が偽で MS/MS がある → `msms_low_score`、
    どちらも偽 → `ms1_only`。
 5. 名前の印: `low score:` → `msms_low_score`、`no MS2:` / `w/o MS2:` → `ms1_only`。
 6. 判定の欄も印も無く、SME の同定がある → `msms_matched`（判定の欄を持たない古い mzTab-M。脂質の弱い一致はここでは区別できない）。
-7. それ以外（名前だけ）→ `ms1_only`。
+7. それ以外（名前か InChIKey だけ）→ `ms1_only`。
 
 **脂質（研究室 MSP と LBM）の名前は、一致が弱くても MS/MS が無くても印を付けない**（r2 の MTBLS6965 で確認: 一致が偽の行が
 陽イオン 99・陰イオン 318 あり、どれも名前に印が無い）。印の無い名前を確かな名前と読まない。判定の欄を名前の印より先に読むのはこのため。

@@ -278,10 +278,10 @@ def _engine_preprocess(ds, record: dict) -> dict | str:
 
 
 def _contract_evidence(ds, fid, override) -> str:
-    """契約 v2 の `id_evidence`（キュレーションで置き換えた行は `curated`）。注釈なしの水準は空欄（書き出す行は
-    InChIKey があるので、名前の無い SME だけの行に限られる）。"""
-    level = identity_evidence.id_evidence(ds, fid, curated=override)
-    return level if level in identity_evidence.CONTRACT_LEVELS else ""
+    """契約 v2 の `id_evidence`（キュレーションで置き換えた行は `curated`）。**どの行も空にしない**: 書き出す行は
+    InChIKey を持ち、InChIKey は名前が無くても同定として水準を持つ（`identity_evidence.feature_evidence`）ので、
+    `unannotated` にはならない（massbank-context はこの列を空でない値として読む）。"""
+    return identity_evidence.id_evidence(ds, fid, curated=override)
 
 
 def _detection_line(result) -> str:
