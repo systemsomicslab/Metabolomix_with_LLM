@@ -182,6 +182,8 @@ def _refresh_open_handles(arf2_path) -> dict | None:
         try:
             if handles.registry.peek(handle.handle_id) is not handle:
                 continue                                     # 待つ間に閉じられた
+            if handle.loaded_dataset is None:
+                continue                  # 追い出したハンドルは読み直すときにキュレーションも読む
             reload_curation(handle.dataset, handle.arf2_path)
             refreshed.append(handle.handle_id)
         finally:

@@ -100,7 +100,7 @@ def build_annotated(build, notes, /, *args, **kwargs):
 
 
 def save_result_figure(ds, result: dict, path: Path, *, kind: str,
-                       title: str | None = None) -> Path:
+                       title: str | None = None, caption: str | None = None) -> Path:
     """指定された結果から図を描き、確定した PNG として保存する。
 
     `ds` は但し書きの判断にだけ使う（None なら但し書き無し）。
@@ -112,7 +112,7 @@ def save_result_figure(ds, result: dict, path: Path, *, kind: str,
 
     # 描画（生成〜保存〜破棄）は PLOT_LOCK の下。atomic は途中で落ちても既存の図を壊さない。
     render_files(build_annotated, {"png": path}, _render, notes, result,
-                 kind=kind, title=title, dpi=120, atomic=True)
+                 kind=kind, title=title, dpi=120, atomic=True, caption=caption)
     return path
 
 

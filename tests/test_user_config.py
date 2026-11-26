@@ -359,7 +359,8 @@ def test_place_settings_limit_the_handle_registry(tmp_path, monkeypatch):
     use_config(monkeypatch, tmp_path, {"server.max_dataset_handles": 1})
     registry = handles.HandleRegistry()
     registry.check_capacity()
-    registry._handles["dh_x"] = object()
+    registry._handles["dh_x"] = handles.DatasetHandle(object(), polarity=None, polarity_source=None,
+                                                      source={"kind": "session"})
     with pytest.raises(DomainError) as exc:
         registry.check_capacity()
     assert exc.value.code == "DATASET_HANDLE_LIMIT"

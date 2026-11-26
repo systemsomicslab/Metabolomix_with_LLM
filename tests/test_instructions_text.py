@@ -102,9 +102,9 @@ def test_removed_sections_are_gone():
         assert word not in text
 
 
-def test_parallel_reanalysis_names_the_surviving_handle_tools():
+def test_handles_section_names_the_surviving_handle_tools():
     text = mcp_core.MCP_INSTRUCTIONS
-    section = text[text.index("PARALLEL REANALYSIS"):]
+    section = text[text.index("HANDLES"):]
     for name in ("load_dataset", "dataset_list", "dataset_close", "dataset_handle"):
         assert name in section
 

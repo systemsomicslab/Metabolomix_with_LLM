@@ -443,8 +443,10 @@ def build_figure(ds, kind: str, **args) -> dict:
 SVG_KINDS = ("loadings", "group_intensity", "species", "species_pca")
 
 
-def write_figure_files(ds, record: dict, out_path, title: str | None = None, *, history_dir=None) -> list:
-    """全形式の描画後に置換する。失敗時は元の組を戻し、報告書の場合は変更前の版も残す。"""
+def write_figure_files(ds, record: dict, out_path, title: str | None = None, *, history_dir=None,
+                       caption: str | None = None) -> list:
+    """全形式の描画後に置換する。失敗時は元の組を戻し、報告書の場合は変更前の版も残す。
+    `caption` は図の上端に入れる 1 行（どのデータの図か。`save_figure` が渡す）。"""
     import filecmp
     import os
     import shutil
@@ -456,7 +458,7 @@ def write_figure_files(ds, record: dict, out_path, title: str | None = None, *, 
     out_path = Path(out_path)
     out_path.parent.mkdir(parents=True, exist_ok=True)
     with TemporaryDirectory(dir=out_path.parent) as tmp:
-        staged = _render_figure_files(ds, record, Path(tmp) / out_path.name, title=title)
+        staged = _render_figure_files(ds, record, Path(tmp) / out_path.name, title=title, caption=caption)
         files = {out_path.parent / p.name: p for p in staged}
         destinations = list(files)
         if history_dir is not None and out_path.with_suffix(".svg") not in files:
@@ -496,7 +498,8 @@ def write_figure_files(ds, record: dict, out_path, title: str | None = None, *, 
     return list(files)
 
 
-def _render_figure_files(ds, record: dict, out_path, title: str | None = None) -> list:
+def _render_figure_files(ds, record: dict, out_path, title: str | None = None,
+                         caption: str | None = None) -> list:
     """図の記録をファイルに書き、書いたパス（PNG が先）を返す。
 
     pca / volcano は `save_result_figure`（dpi 120。探索専用・未調整の交絡の但し書きを図に入れる。一時ファイルから
@@ -512,10 +515,10 @@ def _render_figure_files(ds, record: dict, out_path, title: str | None = None) -
     out_path.parent.mkdir(parents=True, exist_ok=True)
     title = title or record.get("title")
     if kind == "pca":
-        save_result_figure(ds, record["payload"], out_path, kind="pca", title=title)
+        save_result_figure(ds, record["payload"], out_path, kind="pca", title=title, caption=caption)
         return [out_path]
     if kind == "volcano":
-        save_result_figure(ds, record["result"], out_path, kind="volcano", title=title)
+        save_result_figure(ds, record["result"], out_path, kind="volcano", title=title, caption=caption)
         return [out_path]
     if kind in SVG_KINDS:
         build = {"loadings": loadings_plot.render_loadings_plot,
@@ -526,10 +529,10 @@ def _render_figure_files(ds, record: dict, out_path, title: str | None = None) -
             title = title or record["payload"]["title"]
         svg = out_path.with_suffix(".svg")
         plot_render.render_files(build, {"png": out_path, "svg": svg}, record["payload"],
-                                 dpi=300, title=title)
+                                 dpi=300, title=title, caption=caption)
         return [out_path, svg]
     plot_render.render_files(eic_plot.render_eic_plot, {"png": out_path}, record["payload"],
-                             dpi=120, title=title)
+                             dpi=120, title=title, caption=caption)
     return [out_path]
 
 

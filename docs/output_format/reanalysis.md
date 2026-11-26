@@ -70,9 +70,28 @@
     し直す前に `dataset_status(view="results")` などで効いたかを確かめる。
   - `dataset_close` も、仕事が走っているハンドルは閉じずに `HANDLE_BUSY`（仕事は止めない）。2 つのハンドルを取る
     `dataset_merge_polarities` も同じ封筒で、待つのは 2 本合わせて最長 25 秒（`details.dataset_handle` は空かなかったほう）。
-- **上限。** `lipidmix.local.toml` の `[server] max_dataset_handles`（既定 8。1 未満は 1）。`load_dataset` がハンドルを
-  1 本使う（前のものは閉じずに残る）。超えると `DATASET_HANDLE_LIMIT` で止め、古いハンドルを閉じない。寿命は
-  `dataset_close` か、サーバの終了まで。
+- **ハンドルは読み込みの指定（r2 の 8）。** `load_dataset` で開いたハンドルは、入力（入口・パス・極性・アダプタ・値の欄）・
+  試料の表（`dataset_set_sample_metadata`）・除外（`dataset_exclude`）・種別・同定の判定し直し・前処理の手順（今の行列の
+  設定・群の上書き・除外）・比較の spec と PCA の指定を、設定ファイルのフォルダの `data/handles/<ID>.json`
+  （`lipidmix.handle.v1`。研究室のライブラリのパスは書かない）に残す。データセット・行列・結果はそのキャッシュ。
+  - **上限はメモリの上限。** `lipidmix.local.toml` の `[server] max_dataset_handles`（既定 8。1 未満は 1）はメモリに置く
+    データセットの数。超えたら古く使ったハンドルを黙って追い出し（ハンドルは閉じない。ID はそのまま使える）、次にその
+    ハンドルを使うときに記録から読み直す（同じ手順で作り直すので、行列と結果は同じ ID・同じ数字に戻る。作り直せなかった
+    ものは `load_notes` に書いて飛ばす）。記録の無いハンドル（定量の派生など）と使用中のハンドルは追い出さず、それだけで
+    埋まっていれば `DATASET_HANDLE_LIMIT`。
+  - **再起動の後も同じ ID。** サーバを起動し直しても、ID を `dataset_handle` に渡せば記録から読み直す（`load_dataset` を
+    呼び直さない。呼び直すと別のハンドルになる）。入力が記録の後に変わっていれば（データの指紋が違う）読み直さずに
+    `DATASET_HANDLE_STALE`（今のデータで続けるなら `load_dataset` で開き直す）、入力が無くなっていれば読み込みの誤り
+    （`details.dataset_handle` つき）。`library_load` で明示に読んだライブラリは記録しない（データセットが覚えた
+    ライブラリだけを開き直す）。
+  - **閉じなくてよい。** `dataset_close` は記録ごと消す（その ID はもう使えない）。二度と使わないときだけ閉じる。
+- **暗黙の直近は 1 つのときだけ（r2 の 8）。** `dataset_handle` を省いた MCP の呼び出しが使うのは、このサーバで開いて
+  いるハンドル（追い出したものも数える）がちょうど 1 つで、それが直近（`load_dataset` が開いたもの）のときだけ。2 つ
+  以上か、ただ 1 つが直近でなければ、何もせずに `needs_input`（`field` / `argument` は `dataset_handle`。選択肢の label は
+  入力の名前・極性・種別、直近には「（直近に読み込んだもの）」）を返す。直近が別の解析の読み込みで切り替わったことに
+  気づかずに、別のデータへ書く（陽の報告が陰のフォルダに入る）のを防ぐため。報告（`write_report`）・目的
+  （`record_objective`）の frontmatter の `handle`（`dataset_handle`・`input`・`polarity`）と、図（`save_figure`）の上端の
+  1 行にも、どのデータのものかを書く。
 - **受付番号。** `load_dataset` は最長 `wait_seconds`（既定 20。0〜30 秒。範囲の外は丸めて `wait_seconds_note`）待ち、
   終わらなければ読み込みを続けたまま `{"status": "loading", "load_id": "ld_…"}` を返す。`dataset_load_status(load_id)` は
   読み込み中なら `status: "loading"`、終われば `load_dataset` の戻り値そのもの（1 時間覚える）。`load_id` を省くと、
@@ -97,7 +116,8 @@
 - **ハンドルを見失う条件。** 閉じた・無いハンドルを渡した呼び出しは `DATASET_HANDLE_NOT_FOUND`（`details.open_handles` に
   開いているハンドル）で、直近や別のハンドルへは落ちない。ハンドルが無くなるのは:
   (1) `dataset_close` で閉じた（戻り値の `source` が閉じたものの入口の種類・入力の名前・極性）、
-  (2) サーバのプロセスが終わった・再起動した（配布の写しを進めた後、クライアントの再接続で起動し直したときも）、
+  (2) 記録が無い（設定ファイルの場所が変わった。サーバの再起動だけでは無くならない。定量の派生など記録の無いハンドルは
+  再起動で無くなる）、
   (3) 読み込みが受付の後に失敗した（ハンドルは登録されない）、
   (4) 別のサーバのプロセスで開いた（既定の stdio では MCP クライアント（Claude Desktop・Claude Code の各セッション・
   WebUI など）ごとにプロセスが 1 本起き、登録簿はプロセスごとに別。ハンドルを受け渡せるのは同じプロセスにつないだ

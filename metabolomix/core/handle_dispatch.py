@@ -6,12 +6,11 @@ FastMCP は同期関数のツールをイベントループのスレッドでそ
 呼び出しをスレッドで回し、同じハンドルへの呼び出しはそのハンドルのロックで直列化する。
 
 - `dataset_handle` を渡した呼び出し: そのハンドルのロックの下でワーカースレッドに回す。
-- 渡さない呼び出し: 対話のセッションの直近のハンドル（`session.current_handle_id`）があれば、
-  **そのロックの下で**ワーカースレッドに回す（同じデータセットへの対話と再解析の呼び出しが
-  重ならない）。呼び出しの間は `session_state.pinned_handle` でそのハンドルに固定するので、
-  途中で `load_dataset` が直近を切り替えても、ロックを取っていない別のハンドルの状態を
-  触らない。ロックを待つ間にそのハンドルが閉じられたら、ツールを呼ばずに `missing_state`
-  を返す。直近のハンドルが無ければ今までどおりイベントループのスレッドで同期に呼ぶ。
+- 渡さない呼び出し: 開いているハンドルがちょうど 1 つで直近なら、**そのロックの下で**ワーカースレッドに回す
+  （同じデータセットへの対話と再解析の呼び出しが重ならない）。呼び出しの間は `session_state.pinned_handle`
+  でそのハンドルに固定するので、途中で `load_dataset` が直近を切り替えても、ロックを取っていない別の
+  ハンドルの状態を触らない。ロックを待つ間にそのハンドルが閉じられたら、ツールを呼ばずに `missing_state`
+  を返す。ハンドルが無ければ今までどおりイベントループのスレッドで同期に呼び、2 つ以上なら尋ねる（下）。
 - ロックは最長 `HANDLE_LOCK_WAIT`（25 秒）だけ待つ。空かなければツールを呼ばずに `HANDLE_BUSY`
   （`mcp_errors.handle_busy`。ロックを持つ長い仕事があればその `job_id` と道具）を返す。2 つのハンドルの
   ロックを自分で取るツール（`dataset_merge_polarities`）も `acquire_all` で同じ上限（全部で 25 秒）と
@@ -19,6 +18,13 @@ FastMCP は同期関数のツールをイベントループのスレッドでそ
   止まらない（`anyio.to_thread.run_sync` はスレッドを見捨てない）——際限なく待つと、打ち切られた
   呼び出しが仕事の後でロックを取って黙って効き、待つ呼び出しがワーカースレッドを塞ぐ。待ちに上限を
   置き、待ちきれなければ何もせずに返す。
+- **暗黙の直近は、開いているハンドルが 1 つのときだけ**（r2 の 8）。`dataset_handle` を省いた呼び出しは、
+  登録簿のハンドル（追い出したものも数える）がちょうど 1 つでそれが直近ならそれに固定して回し、2 つ以上
+  （か、ただ 1 つが直近でない）なら何もせずに `needs_input`（`dataset_handle` を尋ねる。選択肢は入力の名前・
+  極性・種別）を返す。直近が切り替わったことに
+  気づかずに別のデータへ書く（陽の報告が陰のフォルダに入る）のを、呼び出しの側で止めるため。
+- 呼び出しの後、ロックを放す前にハンドルの読み込みの指定を書き直す（`handles.persist`。変わっていなければ
+  書かない）。追い出し・再起動の後に同じ手順で作り直せるようにするため。
 - `SESSION_READERS`（`dataset_handle` を持たないが `session.dataset` / `session.library` を
   読むツール）も、渡さない呼び出しと同じ道を通す。イベントループでロックを取らずに読むと、
   ワーカーで動く同じデータセットへの呼び出しが行列を書き換えたり、`library_load` が
@@ -49,11 +55,11 @@ import anyio
 
 from metabolomix.core import handles, pending_loads, session_state
 from metabolomix.core.atomic_io import DomainError
-from metabolomix.core.mcp_errors import handle_busy, missing_state, mztab_error
+from metabolomix.core.mcp_errors import handle_busy, missing_state, mztab_error, needs_input
 from metabolomix.core.serialization import json_payload
 
-__all__ = ["ALWAYS_THREADED", "HANDLE_LOCK_WAIT", "LONG_RUNNING", "SESSION_READERS", "acquire_all",
-           "install", "queued_behind"]
+__all__ = ["ALWAYS_THREADED", "HANDLE_LOCK_WAIT", "LONG_RUNNING", "NO_RESTORE", "SESSION_READERS",
+           "acquire_all", "install", "queued_behind"]
 
 #: ハンドルのロックを待つ秒数（超えたらツールを呼ばずに `HANDLE_BUSY`）。デスクトップアプリの中継が
 #: 呼び出しを打ち切る 36〜60 秒ほどより短く（`pending_loads.MAX_WAIT_SECONDS` と同じ考え）。長い仕事の
@@ -153,7 +159,23 @@ def _busy(handle, waited: float) -> str:
     return handle_busy(handle.handle_id, waited, job)
 
 
-def _call_locked(fn, kwargs: dict, *, job: bool = False):
+#: 追い出したハンドルを読み直さずに呼ぶツール（データセットを読まない。読み直せない入力のハンドルも閉じられる）。
+NO_RESTORE = frozenset({"dataset_close"})
+
+
+def _restore_failed(handle, name: str | None) -> str | None:
+    """追い出したハンドルを、ツールを呼ぶ前に（ロックの下で）読み直す。読み直せなければその封筒
+    （`DATASET_HANDLE_STALE`・入力が無いなど。ツールの中で例外にしない）、読み直せたか要らなければ None。"""
+    if not handle.evicted or name in NO_RESTORE:
+        return None
+    try:
+        handle.dataset
+    except DomainError as exc:
+        return mztab_error(exc.code, exc.message, exc.details or None)
+    return None
+
+
+def _call_locked(fn, kwargs: dict, *, job: bool = False, name: str | None = None):
     handle = handles.registry.peek(kwargs.get("dataset_handle"))
     if handle is None:
         # 未知のハンドルはロックを取らずに呼ぶ（ツール側が封筒で答える）。
@@ -162,12 +184,16 @@ def _call_locked(fn, kwargs: dict, *, job: bool = False):
     if busy is not None:
         return busy
     try:
+        failed = _restore_failed(handle, name)
+        if failed is not None:
+            return failed
         return fn(**kwargs)
     finally:
+        handles.persist(handle)
         _release(handle, job=job)
 
 
-def _call_pinned(fn, kwargs: dict, handle, *, job: bool = False):
+def _call_pinned(fn, kwargs: dict, handle, *, job: bool = False, name: str | None = None):
     """`dataset_handle` を省いた呼び出しを、直近だったハンドルのロックと固定の下で呼ぶ。
 
     ロックを待つ間にそのハンドルが閉じられていれば、ツールを呼ばずに `missing_state` を返す
@@ -185,45 +211,71 @@ def _call_pinned(fn, kwargs: dict, handle, *, job: bool = False):
                 f"この呼び出しが動く前に、直近のデータセットのハンドル {handle.handle_id} が"
                 "閉じられました。何もしていません（別のハンドルへは落としていません）。"
                 "load_dataset で読み直すか、呼び直してください。")
+        failed = _restore_failed(handle, name)
+        if failed is not None:
+            return failed
         with session_state.pinned_handle(handle.handle_id):
             return fn(**kwargs)
     finally:
+        handles.persist(handle)
         _release(handle, job=job)
 
 
-def _current_handle():
-    """対話のセッションの直近のハンドル（無ければ None）。登録簿は module 修飾で読む。"""
-    handle_id = getattr(session_state.session, "current_handle_id", None)
-    return handles.registry.peek(handle_id) if handle_id is not None else None
+def _implicit_handle(name: str):
+    """`dataset_handle` を省いた呼び出しが使うハンドル。`(ハンドル or None, 封筒 or None)`。
+
+    開いているハンドルが無ければ (None, None)（ツールが自分で答える。たいてい `missing_state`）。ちょうど 1 つで、
+    それが直近（`load_dataset` が開いたもの）ならそれ。2 つ以上か、ただ 1 つのハンドルが直近でない（直近を
+    閉じた・再起動の後に ID で開き直しただけ）なら `needs_input`（どのデータかを尋ねる。直近でないデータを黙って
+    使わない）。"""
+    open_handles = handles.registry.list()
+    if not open_handles:
+        return None, None
+    current = getattr(session_state.session, "current_handle_id", None)
+    if len(open_handles) == 1 and open_handles[0].handle_id == current:
+        return open_handles[0], None
+    options = [{"value": h.handle_id,
+                "label": f"{h.label} [{h.summary_assay_kind}]"
+                         + ("（直近に読み込んだもの）" if h.handle_id == current else "")}
+               for h in open_handles]
+    why = (f"データセットのハンドルが {len(open_handles)} つ開いているので" if len(open_handles) > 1
+           else "開いているハンドルは直近に読み込んだものではない（直近は閉じた）ので")
+    return None, needs_input(
+        "dataset_handle",
+        f"{why}、dataset_handle を省いた呼び出しがどのデータに効くかを決めない（直近に読み込んだものを"
+        "黙って使うと、別の解析のデータに書きうる）。どれかを dataset_handle に入れて呼び直す。",
+        options, argument="dataset_handle", retry_tools=[name])
 
 
-def _wrap(fn, *, always: bool):
+def _wrap(fn, *, always: bool, name: str):
     @functools.wraps(fn)
     async def runner(**kwargs):
         if always or kwargs.get("dataset_handle") is not None:
-            return await anyio.to_thread.run_sync(functools.partial(_call_locked, fn, kwargs))
-        handle = _current_handle()
+            return await anyio.to_thread.run_sync(functools.partial(_call_locked, fn, kwargs, name=name))
+        handle, asked = _implicit_handle(name)
+        if asked is not None:
+            return asked
         if handle is None:
             return fn(**kwargs)
-        return await anyio.to_thread.run_sync(functools.partial(_call_pinned, fn, kwargs, handle))
+        return await anyio.to_thread.run_sync(functools.partial(_call_pinned, fn, kwargs, handle,
+                                                                name=name))
 
     return runner
 
 
-def _job_call(fn, kwargs: dict):
+def _job_call(fn, kwargs: dict, handle=None, name: str | None = None):
     """受付のスレッドで回す呼び出し（ハンドルのロックと固定は、ここで取って仕事が終わるまで持つ）。
 
-    `dataset_handle` を渡した呼び出しはそのハンドルのロックの下、省いた呼び出しは受け付けたときの
-    直近のハンドルのロックと固定の下（`_call_pinned`。待つ間に閉じられたら `missing_state`）、
-    直近が無ければそのまま呼ぶ。ロックは空くまで待ち（`HANDLE_LOCK_WAIT` を使わない）、持つ間は
+    `dataset_handle` を渡した呼び出しはそのハンドルのロックの下、省いた呼び出しは受け付けたときに決めた
+    `handle`（開いているただ 1 つのハンドル。`_implicit_handle`）のロックと固定の下（`_call_pinned`。待つ間に
+    閉じられたら `missing_state`）、ハンドルが無ければそのまま呼ぶ。ロックは空くまで待ち（`HANDLE_LOCK_WAIT` を使わない）、持つ間は
     `handle.running_job` に受付番号を置く。
     """
     if kwargs.get("dataset_handle") is not None:
-        return functools.partial(_call_locked, fn, kwargs, job=True)
-    handle = _current_handle()
+        return functools.partial(_call_locked, fn, kwargs, job=True, name=name)
     if handle is None:
         return functools.partial(fn, **kwargs)
-    return functools.partial(_call_pinned, fn, kwargs, handle, job=True)
+    return functools.partial(_call_pinned, fn, kwargs, handle, job=True, name=name)
 
 
 def _wrap_job(fn, name: str):
@@ -237,11 +289,15 @@ def _wrap_job(fn, name: str):
         except DomainError as exc:
             return mztab_error(exc.code, exc.message, exc.details or None)
         kwargs = {**kwargs, "wait_seconds": wait}
-        handle_id = kwargs.get("dataset_handle") or getattr(
-            session_state.session, "current_handle_id", None)
+        implicit = None
+        if kwargs.get("dataset_handle") is None:
+            implicit, asked = _implicit_handle(name)
+            if asked is not None:
+                return asked
+        handle_id = kwargs.get("dataset_handle") or (implicit.handle_id if implicit is not None else None)
         try:
             # 受付番号を返すまでは、省いた job_status の候補に並べない（ここで結果を直に待つので）。
-            entry = pending_loads.jobs.submit(_job_call(fn, kwargs), tool=name,
+            entry = pending_loads.jobs.submit(_job_call(fn, kwargs, implicit, name), tool=name,
                                               label=handle_id, announced=False)
         except DomainError as exc:  # 走っている受付が上限（JOB_LIMIT）
             return mztab_error(exc.code, exc.message, exc.details or None)
@@ -290,7 +346,7 @@ def install(mcp) -> list[str]:
         if (not always and name not in SESSION_READERS
                 and "dataset_handle" not in inspect.signature(tool.fn).parameters):
             continue
-        tool.fn = _wrap(tool.fn, always=always)
+        tool.fn = _wrap(tool.fn, always=always, name=name)
         tool.is_async = True
         wrapped.append(name)
     return sorted(wrapped)

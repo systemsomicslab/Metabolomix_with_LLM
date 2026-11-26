@@ -24,6 +24,7 @@ from types import SimpleNamespace
 import pytest
 
 import server
+from metabolomix.mztab.dataset_state import DatasetState
 from metabolomix.core import handle_dispatch, handles, pending_loads, session_state
 from metabolomix.core.atomic_io import DomainError
 from metabolomix.core.mcp_errors import mztab_error
@@ -294,7 +295,9 @@ def test_status_wait_accepts_the_limit(tmp_path, fresh_state, gate):
 
 def test_capacity_checked_before_accept(tmp_path, fresh_state, monkeypatch):
     use_config(monkeypatch, tmp_path, {"server.max_dataset_handles": 1})
-    first = _load(directory=str(_folder(tmp_path / "a")))
+    # 追い出せない（記録の無い）ハンドルで枠を埋める（読み込みで開いたハンドルなら追い出して開く。r2 の 8）
+    session_state.session.dataset = DatasetState()
+    first = {"dataset_handle": session_state.session.current_handle_id}
 
     def must_not_accept(fn):
         raise AssertionError("上限なのに受け付けた")
@@ -393,9 +396,11 @@ def test_in_flight_load_fills_the_last_slot(tmp_path, fresh_state, gate, monkeyp
     assert session_state.session.current_handle_id == done["dataset_handle"]
     # 終わった後は開いたハンドルが枠を使う（予約は登録で消えている。数え直さない）。
     assert handles.registry._reserved == 0
+    # 次の読み込みは、記録のある古いハンドルを追い出して開く（r2 の 8。断らない）
     again = json.loads(handle_tools.load_dataset(directory=str(_folder(tmp_path / "c")),
                                                  overview=False))
-    assert again["error"]["code"] == "DATASET_HANDLE_LIMIT" and "loading" not in again["error"]["details"]
+    assert again["status"] == "success"
+    assert handles.registry.peek(done["dataset_handle"]).loaded_dataset is None
 
 
 def test_failed_load_returns_its_slot(tmp_path, fresh_state, gate, monkeypatch):

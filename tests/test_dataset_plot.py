@@ -718,7 +718,7 @@ def test_save_figure_moves_the_overwritten_version_to_history(tmp_path, monkeypa
     # 書けなかったら旧版をその場に戻す
     before = (png.read_bytes(), svg.read_bytes())
 
-    def fail(_ds, _record, staged, title=None):
+    def fail(_ds, _record, staged, title=None, caption=None):
         staged.write_bytes(b"new png")
         staged.with_suffix(".svg").write_bytes(b"incomplete")
         raise OSError("disk full")
@@ -740,7 +740,7 @@ def test_figure_publication_rolls_back_if_second_replace_fails(tmp_path, monkeyp
         png.write_bytes(b"old png")
         svg.write_bytes(b"old svg")
 
-    def render(ds, record, staged, title=None):
+    def render(ds, record, staged, title=None, caption=None):
         staged.write_bytes(b"new png")
         staged.with_suffix(".svg").write_bytes(b"new svg")
         return [staged, staged.with_suffix(".svg")]

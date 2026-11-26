@@ -10,6 +10,10 @@
 極性の設定（`[library] msp_positive` / `msp_negative`）には落ちない。戻り値にはファイル名と
 sha256 だけを出し、パスは出さない。
 
+ハンドルは読み込みの指定としてディスクに残る（r2 の 8。`tools/_handle_store.py`）。上限はメモリに置く
+データセットの数で、超えたら古く使ったものを追い出し、次に使うときに読み直す。閉じなくてよく、サーバを
+起動し直しても同じ ID で続けられる。`dataset_close` は記録ごと消す。
+
 読み込みは受付（`core.pending_loads`）のスレッドで回す。`wait_seconds` の中で終われば戻り値を
 そのまま返し、終わらなければ受付番号（`ld_…`）を返して `dataset_load_status` で引かせる
 （デスクトップアプリの中継が 36〜60 秒ほどで呼び出しを打ち切るため）。本体は `_load_now`。
@@ -31,6 +35,7 @@ from metabolomix.core.mcp_core import mcp
 from metabolomix.core.mcp_errors import missing_state, mztab_error, needs_input
 from metabolomix.core.serialization import json_payload, json_safe
 from metabolomix.dataset import opening
+from metabolomix.tools import _handle_store  # noqa: F401 - handles.persistence を入れる（記録と読み直し）
 
 __all__ = ["load_dataset", "dataset_load_status", "job_status", "dataset_list", "dataset_close"]
 
@@ -438,7 +443,7 @@ def _load_now(*, directory: str | None = None, mztab_path: str | None = None,
             source={"kind": opened.kind, "path": opened.path,
                     **({"polarity": opened.polarity} if opened.polarity else {}),
                     "allow_incomplete": bool(allow_incomplete),
-                    "adapter": opened.adapter, "measure": measure},
+                    "adapter": opened.adapter, "measure": measure, "library": library},
             arf2_path=arf2, dcl_path=dcl)
         # 種別はハンドル（データセット）ごと。目的ファイルに記録があれば読み戻す（登録の前に）。
         recalled, kind_note = _recall_assay_kind(handle)
@@ -482,6 +487,8 @@ def _load_now(*, directory: str | None = None, mztab_path: str | None = None,
     # 種別はこのハンドルのもの（直近にしなかった読み込みでも、そのデータセットの規則を出す）。
     caveat = session_state.session.take_caveat(handle.assay_kind)
     first_overview = _first_overview(handle) if overview else None
+    with handle.lock:
+        handles.persist(handle)   # 読み込みの指定を残す（追い出し・再起動の後に同じ ID で読み直す）
     payload = {
         "status": "success",
         **({"caveat": caveat} if caveat else {}),
@@ -674,41 +681,71 @@ def job_status(job_id: str | None = None, wait_seconds: float = 0.0) -> str:
                  done_fields={"job_id": job_id, "dataset_handle": handle_id})
 
 
+#: 一覧に並べる、ディスクにだけある（このサーバの起動の前に開いた）ハンドルの数の上限（新しい順）。
+_ON_DISK_LISTED = 20
+
+
 @mcp.tool(annotations=ToolAnnotations(readOnlyHint=True), structured_output=False)
 def dataset_list() -> str:
-    """開いているハンドルの一覧（TSV: `dataset_handle current polarity assay_kind source_kind source
-    n_features n_samples library_sha256`。古く開いた順）。`current` は直近のハンドル（`dataset_handle` を省いた
-    呼び出しが使う。`load_dataset` が開いたものが直近）。`assay_kind` はハンドルごとの種別
-    （`record_objective(assay_kind=...)` で確定）。"""
+    """使えるハンドルの一覧（TSV: `dataset_handle current state polarity assay_kind source_kind source
+    n_features n_samples library_sha256`。このサーバで開いた順、その後にディスクにだけあるもの〔新しい順〕）。
+
+    ハンドルは読み込みの指定としてディスクに残る（r2 の 8）。`state` は `loaded`（データがメモリにある）/
+    `evicted`（上限〔`max_handles`。メモリに置くデータセットの数〕を超えて追い出した。次に使うときに読み直す）/
+    `on_disk`（このサーバの起動の前に開いたもの。`dataset_handle` に渡せば読み直す）。`current` は直近に
+    読み込んだハンドル。**`dataset_handle` を省いた呼び出しが使うのは、このサーバで開いたハンドル
+    （`loaded` / `evicted`）がちょうど 1 つのときだけ**で、2 つ以上なら `needs_input` でどれかを尋ねる。
+    `assay_kind` はハンドルごとの種別（`record_objective(assay_kind=...)` で確定）。読み直さないので、
+    追い出したハンドルの `library_sha256` は空。
+
+    戻り値: `n_open`（このサーバで開いたハンドルの数）・`n_loaded`・`max_handles`・`handles`・
+    `on_disk_not_listed`（並べきれなかったディスクの記録の数。あれば）。
+    """
 
     from metabolomix.arf2.reader import format_spots_as_table
 
     current = session_state.session.current_handle_id
     rows = []
-    for handle in handles.registry.list():
+    open_handles = handles.registry.list()
+    for handle in open_handles:
         store = handle.library.store
+        ds = handle.loaded_dataset
         rows.append({
             "dataset_handle": handle.handle_id,
             "current": handle.handle_id == current,
+            "state": "evicted" if ds is None else "loaded",
             "polarity": handle.polarity,
-            "assay_kind": handle.assay_kind,
+            "assay_kind": handle.summary_assay_kind,
             "source_kind": handle.source.get("kind"),
             "source": _input_name(handle.source.get("path")) or "",
-            "n_features": len(handle.dataset.feature_ids),
-            "n_samples": len(handle.dataset.sample_names),
+            "n_features": len(ds.feature_ids) if ds is not None else handle.counts.get("n_features"),
+            "n_samples": len(ds.sample_names) if ds is not None else handle.counts.get("n_samples"),
             "library_sha256": store.summary()["source_sha256"][:16] if store is not None else None,
         })
-    columns = ["dataset_handle", "current", "polarity", "assay_kind", "source_kind", "source",
-               "n_features",
-               "n_samples", "library_sha256"]
+    on_disk = _handle_store.saved_records(exclude={h.handle_id for h in open_handles}, limit=None)
+    for record in on_disk[:_ON_DISK_LISTED]:
+        source = record.get("source") or {}
+        counts = record.get("counts") or {}
+        rows.append({
+            "dataset_handle": record["handle_id"], "current": False, "state": "on_disk",
+            "polarity": record.get("polarity"), "assay_kind": counts.get("assay_kind") or "unknown",
+            "source_kind": source.get("kind"), "source": _input_name(source.get("path")) or "",
+            "n_features": counts.get("n_features"), "n_samples": counts.get("n_samples"),
+            "library_sha256": None,
+        })
+    columns = ["dataset_handle", "current", "state", "polarity", "assay_kind", "source_kind", "source",
+               "n_features", "n_samples", "library_sha256"]
     try:
         limit = handles.max_handles()
     except DomainError as exc:  # 設定ファイルが読めない（CONFIG_INVALID）
         return mztab_error(exc.code, exc.message, exc.details or None)
     return json_payload({
-        "n_open": len(rows),
+        "n_open": len(open_handles),
+        "n_loaded": sum(1 for h in open_handles if h.loaded_dataset is not None),
         "max_handles": limit,
         "handles": format_spots_as_table(rows, columns=columns) if rows else "",
+        **({"on_disk_not_listed": len(on_disk) - _ON_DISK_LISTED}
+           if len(on_disk) > _ON_DISK_LISTED else {}),
     })
 
 
@@ -716,10 +753,12 @@ def dataset_list() -> str:
                                       idempotentHint=True),
           structured_output=False)
 def dataset_close(dataset_handle: str) -> str:
-    """ハンドルを閉じる（データセットの複製とライブラリの接続を手放す）。
+    """ハンドルを閉じる（データセットの複製とライブラリの接続を手放し、ディスクの読み込みの指定も消す）。
 
-    直近のハンドル（`dataset_list` の `current`）を閉じると、`dataset_handle` を省いた呼び出しは
-    `missing_state` になる（開いている別のハンドルへは落ちない。`load_dataset` で開き直す）。
+    閉じなくてよい: 上限（`max_handles`）はメモリに置くデータセットの数で、超えたら古く使ったものを追い出し、
+    次に使うときに記録から読み直す（r2 の 8）。閉じるのは、そのハンドルを二度と使わないときだけ（閉じた ID は
+    サーバを起動し直しても開き直せない）。ディスクにだけある（起動の前に開いた）ハンドルも閉じられる。
+    直近のハンドル（`dataset_list` の `current`）を閉じても、開いている別のハンドルを直近にはしない。
     そのハンドルで長い道具（`pathway_project` / `dataset_homolog_check`）が走っていれば、最長 25 秒待って
     何も閉じずに `HANDLE_BUSY`（`details.job_id` / `tool`）を返す（仕事は止めず、後で黙って閉じることもない）。
     `job_status(job_id)` で終わりを待ってから閉じ直す。

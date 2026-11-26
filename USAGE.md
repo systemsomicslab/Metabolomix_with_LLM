@@ -202,13 +202,16 @@ MCP Apps で会話内にビューアを出す経路は、Claude Desktop のロ�
 ハンドルは 1 つのサーバのプロセスにデータセット(とそのライブラリ)を複数並べて持つための ID で、並行のエージェントが
 別々のデータセット・極性を互いに干渉せずに扱える。`dataset_handle` を渡した呼び出しは直近を読み書きせず(例外は定量の派生
 `dataset_quant_apply` / `dataset_merge_polarities` / `dataset_select_features` で、作った新しいハンドルを直近にする)、
-同じハンドルへの呼び出しは 1 本ずつ、別のハンドルどうしは並行に進む。上限は `lipidmix.local.toml` の
-`[server] max_dataset_handles`(既定 8)。規則の全体は [docs/output_format/reanalysis.md](docs/output_format/reanalysis.md) の「1. データセットのハンドル」。
+同じハンドルへの呼び出しは 1 本ずつ、別のハンドルどうしは並行に進む。ハンドルは読み込みの指定(入力・試料の表・除外・
+前処理の手順・比較)として残り、閉じなくてよい: 上限(`lipidmix.local.toml` の `[server] max_dataset_handles`、既定 8)は
+メモリに置くデータセットの数で、超えたら古く使ったものを追い出し、次に使うときに読み直す。サーバを起動し直しても同じ ID を
+渡せば続けられる(入力が変わっていれば `DATASET_HANDLE_STALE`)。`dataset_handle` を省けるのは開いているハンドルが 1 つの
+ときだけで、2 つ以上なら `needs_input`(どのデータかを尋ねる)。報告・目的・図の見出しにハンドル・入力・極性が入る。規則の全体は [docs/output_format/reanalysis.md](docs/output_format/reanalysis.md) の「1. データセットのハンドル」。
 
 | ツール | 機能 |
 |--------|------|
-| `dataset_list` | 開いているハンドルの一覧(TSV)。`current` は直近のハンドル、`assay_kind` はハンドルごとの種別。 |
-| `dataset_close` | ハンドルを閉じる。直近を閉じると、`dataset_handle` を省いた呼び出しは `missing_state` になる(別のハンドルへは落ちない)。長い道具が走っている間は何も閉じずに `HANDLE_BUSY`(`job_status` で待ってから閉じ直す)。戻り値の `source` は開き直すときの手がかり。 |
+| `dataset_list` | 使えるハンドルの一覧(TSV)。`state` は `loaded`(メモリにある)/ `evicted`(追い出した。使えば読み直す)/ `on_disk`(起動の前に開いたもの)。`current` は直近のハンドル、`assay_kind` はハンドルごとの種別。 |
+| `dataset_close` | ハンドルを閉じ、ディスクの記録も消す(二度と使わないときだけ。閉じなくてよい)。直近を閉じても別のハンドルへは落ちない。長い道具が走っている間は何も閉じずに `HANDLE_BUSY`(`job_status` で待ってから閉じ直す)。戻り値の `source` は開き直すときの手がかり。 |
 | `dataset_analysis_run` | 論文の方法を写した spec で行列を作って検定する(数字と `rule_hash` を返し、再現したかの判定は返さない)。`spec.schema` が `analysis-spec.v2` なら統計エンジン(compare / composition / pca / plsda)、`analysis-spec.v1` なら行列の recipe・検定(`student` / `welch` / `mannwhitney` / `ols`)・`aggregate`・`correlate` を spec に書く。spec だけで再現する実行で、`dataset_exclude` の除外とハンドルの `dataset_alignment_qc` の結果は使わない。入力はデータセットか外部の表(TSV・MetaboLights の MAF・mwTab・xlsx)。戻り値の行は TSV(解析ごとに 50 行まで)。呼ぶたびに `reports/stats/` へ記録を 1 件書き、隣に解析ごとの全行の表と全量の JSON(表 `result`)を書く(戻り値の `record`。`read_report` で読む)。spec の形は [docs/output_format/reanalysis.md](docs/output_format/reanalysis.md) の「2. 統計の spec」。 |
 | `library_msms_qualify` | MS/MS の照合(`library_match_feature` と同じ)に spec の合否の規則(msms-rules.v1)を当て、`verdict`(`qualified` / `not_qualified` / `not_evaluable`)・検査ごとの結果・`rule_hash` を返す。目標は `inchikey` か `lipid_species`。「明らかに別物か」は判断しない。`spot_id` で判定すると、その特徴の同定の証拠の水準を置き換える(`identity_update`。`qualified` → `msms_matched`、今の同定を目標にした `not_qualified` → `msms_low_score`)。 |
 | `dataset_homolog_check` | 同族列の RT の単調性(同じ二重結合数で炭素数が増えると RT が遅れ、同じ炭素数で二重結合が増えると早まる)を検査する(homolog-check.v1)。特徴を `members` で並べるか、`auto` で脂質クラスの SME 名から集める(プラスマローゲンの列は `lipid_class="PE O-"`)。`verdict`(`pass` / `fail` / `not_evaluable`)・`n_pairs`・違反・重複・`rule_hash`。`wait_seconds` を超えれば `job_id`(結果は `job_status`)。 |

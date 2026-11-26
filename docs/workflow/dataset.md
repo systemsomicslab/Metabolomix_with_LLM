@@ -65,7 +65,11 @@ flowchart TD
   mzTab-M と今の `arf_candidates()`・検出状態を取り込んだ `.arf`・ジョブの記録と実効メソッドと MSP と終了証跡・
   `pipeline-run.json`）の size と更新時刻が同じなら読み直さずに複製を返す。
 - DatasetState はハンドルに包み（極性・`.arf2` / `.dcl`・データセットが覚えたライブラリ）、`session.adopt_handle()` が登録簿に
-  足して**いつも直近にする**（上限なら `DATASET_HANDLE_LIMIT` で止め、直近は動かさない）。
+  足して**いつも直近にする**（上限なら記録のある古いハンドルを追い出して空け、空かなければ `DATASET_HANDLE_LIMIT` で止め、
+  直近は動かさない）。読み込みの最後に、ハンドルのロックの下で読み込みの指定を `data/handles/<ID>.json` に書く
+  （`handles.persist()` → `_handle_store.save()`。r2 の 8）。追い出したハンドルは次に `DatasetHandle.dataset` を読むとき、
+  記録から `_handle_store.restore()` が同じアダプタで開き直し、指紋を確かめてから試料の表・除外を当て、行列と結果を
+  作り直す（`_apply_state()`）。
 - `analysis_dir`（記録の置き場所の基準: 解析フォルダは選んだ `.arf` のフォルダ、mzTab-M は mzTab-M のフォルダ。指紋には
   入れない）はアダプタが決める。
 - `pipeline_path` は `polarity` で run の極性の単位を 1 つ選んでから読む（`session_handoff.resolve_unit()`。単位が 2 つで
@@ -155,6 +159,9 @@ flowchart TD
 56. └─ metabolomix/dataset/library_memory.py public_view()
 57. └─ metabolomix/core/session_state.py AnalysisSession.take_caveat()（意味論の要約。このハンドルの種別で、未読・種別ごとに 1 回だけ。戻り値の最上位 `caveat`）
 58. └─ [overview=True] metabolomix/tools/handle_tools.py _first_overview()（既定は計算しない。`dataset_overview` と同じ組み立て）
+59. └─ metabolomix/core/handles.py persist()（読み込みの指定を書く。ハンドルのロックの下）
+60.    └─ metabolomix/tools/_handle_store.py save()
+61.       └─ metabolomix/tools/_handle_store.py _snapshot()
 
 job / pipeline を解析フォルダで読むときも、ジョブの門（`job_gate()`: ジョブの記録・完了・正準 mzTab-M の一意な選択と実在・
 出所の裏取り）は mzTab-M で読むときと同じで、`exploratory_only`・`source_verification`・`job_path` を同じ規則で書く。
@@ -411,15 +418,18 @@ mzTab-M の `abundance_assay[N]` は実測と gap-fill を区別しないので�
 ## dataset_list
 
 前提: なし。状態変更: なし。`current` は `session.current_handle_id` と同じハンドルか。`assay_kind` は
-そのハンドルのデータセットの種別（`DatasetHandle.assay_kind`）。
+そのハンドルのデータセットの種別（追い出したハンドルは記録の値。`DatasetHandle.summary_assay_kind`。読み直さない）。
+`state` は `loaded` / `evicted`（`DatasetHandle.loaded_dataset` が None）/ `on_disk`（登録簿に無い記録。新しい順に 20 件まで）。
 
 1. metabolomix/tools/handle_tools.py  dataset_list()
 2. └─ metabolomix/core/handles.py  HandleRegistry.list()
+3. └─ metabolomix/tools/_handle_store.py  saved_records()
 
 ## dataset_close
 
-前提: そのハンドルが開いていること（無ければ `DATASET_HANDLE_NOT_FOUND`）。
-状態変更: 登録簿から外し、ライブラリの接続を閉じる（そのハンドルのライブラリはハンドルと一緒に無くなる。`session.library` が
+前提: そのハンドルが開いているか、記録があること（無ければ `DATASET_HANDLE_NOT_FOUND`）。追い出したハンドルは読み直さずに
+閉じる（`handle_dispatch.NO_RESTORE`）。
+状態変更: 登録簿から外し、ディスクの記録を消し（`_handle_store.delete()`）、ライブラリの接続を閉じる（そのハンドルのライブラリはハンドルと一緒に無くなる。`session.library` が
 直近のハンドルのライブラリならこれも無くなる）。直近のハンドルなら、セッションはデータセットが無い状態になる（次に
 `session.dataset` を読んだときに `current_handle_id` を None に戻す。別のハンドルへは落ちない）。
 
@@ -429,4 +439,5 @@ mzTab-M の `abundance_assay[N]` は実測と gap-fill を区別しないので�
 1. metabolomix/tools/handle_tools.py  dataset_close()
 2. └─ metabolomix/core/handles.py  HandleRegistry.peek()
 3. └─ metabolomix/core/handles.py  HandleRegistry.close()
-4.    └─ metabolomix/core/handles.py  DatasetHandle.close()
+4.    ├─ metabolomix/tools/_handle_store.py  delete()
+5.    └─ metabolomix/core/handles.py  DatasetHandle.close()

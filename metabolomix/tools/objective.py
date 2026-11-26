@@ -14,7 +14,7 @@ from metabolomix.core import session_state
 from mcp.types import ToolAnnotations
 from metabolomix.core.mcp_core import mcp
 from metabolomix.core.mcp_errors import config_invalid_as_envelope
-from metabolomix.tools._holder import resolve_holder
+from metabolomix.tools._holder import identity, resolve_holder
 
 __all__ = [
     "record_objective",
@@ -369,6 +369,9 @@ def record_objective(
             # 読み戻し（`recall_assay_kind`）が、共有の置き場所（`[paths] reports_dir`）でも
             # どの解析フォルダの目的かを見分ける。
             meta_fields["analysis_dir"] = _analysis_dir(holder)
+        ident = identity(holder)
+        if ident:
+            meta_fields["handle"] = ident     # どのハンドル・入力・極性の目的か（r2 の 8）
         if status is not None:
             meta_fields["status"] = status
         try:
@@ -410,6 +413,8 @@ def record_objective(
         meta, subqs, _body = notes.parse_objective(existing)
         if updates and not meta.get("analysis_dir") and _analysis_dir(holder):
             updates["analysis_dir"] = _analysis_dir(holder)
+        if updates and not meta.get("handle") and identity(holder):
+            updates["handle"] = identity(holder)
         if updates:
             notes.update_objective_meta(existing, updates)
         # 小問の無い目的（欄を省いて作ったもの）にだけ、sub_questions を Q1..Qn として足す。

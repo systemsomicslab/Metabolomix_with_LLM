@@ -54,8 +54,9 @@ def write_report(
         道具に無かった操作や、道具が断った・誤った場面とその補い方も書く（道具を直す材料になる）。
     上書きの前の版は reports/.history/<slug>.<旧版の mtime の UTC>.md へ移す（中身が同じなら書かない）。
     置き場所: lipidmix.local.toml の [paths] reports_dir を優先し、書けなければ解析フォルダ配下 reports/。
-    未設定なら解析フォルダ配下 reports/ だけ（リポジトリへは退避しない）。解析フォルダは直近のデータセット
-    （か dataset_handle）のもの。設定の置き場所もデータセットも無ければ missing_state（load_dataset）。
+    未設定なら解析フォルダ配下 reports/ だけ（リポジトリへは退避しない）。解析フォルダは dataset_handle の
+    データセットのもの（省けるのは開いているハンドルが 1 つのときだけ。2 つ以上なら needs_input）。frontmatter の
+    `handle` にハンドル・入力の名前・極性を書く。設定の置き場所もデータセットも無ければ missing_state（load_dataset）。
     analysis_id: ファイル名の slug の元なので ASCII で一意に（objective と同じ ID を推奨）。別の ID が同じ slug に
     潰れて既存のレポートを上書きしそうなら保存を中止して知らせる。
     """
@@ -77,10 +78,18 @@ def write_report(
                     "上書きを避けました。ASCIIで一意な analysis_id を指定してください。"
                 )
             break  # 同一ID → 上書きしてよい
+    from metabolomix.tools._holder import identity
+
     reports_dir = _resolve_report_dir(holder)
     meta = _build_report_meta(analysis_id, dataset, status)
+    ident = identity(holder)
+    if ident:
+        meta["handle"] = ident        # どのハンドル・入力・極性の報告か（見出しで取り違えに気づく）
     path = notes.write_note(reports_dir, slug, meta, body)
-    return f"レポートを保存: {path}（status={status}）。read_report('{analysis_id}') で読み戻せます。"
+    where = (f"（{ident.get('input')}・{ident.get('polarity') or '極性不明'}・{ident['dataset_handle']}）"
+             if ident else "")
+    return (f"レポートを保存: {path}{where}（status={status}）。"
+            f"read_report('{analysis_id}') で読み戻せます。")
 
 
 @mcp.tool(annotations=ToolAnnotations(readOnlyHint=True), structured_output=False)
@@ -229,7 +238,8 @@ def save_figure(kind: str, analysis_id: str, title: str | None = None,
 
     上書きの前の版（PNG と .svg）は reports/.history/<名前>.<旧版の mtime の UTC>.png へ移す（同じ図なら戻す）。
 
-    `dataset_plot` が最後に作った図（`ds.figures[kind]`）を描く。一度も描いていなければ missing_state
+    `dataset_plot` が最後に作った図（`ds.figures[kind]`）を描く。図の上端に、どのデータの図かの 1 行（入力の名前・
+    極性・ハンドル）を入れる。一度も描いていなければ missing_state
     （`dataset_plot`）。画面に出すだけなら `dataset_plot`（`output_path` で任意の場所にも書ける）。戻りの相対パスは
     write_report の本文に `![...](figures/<analysis_id>_<kind>.png)` で埋め込める。
 
@@ -246,7 +256,7 @@ def save_figure(kind: str, analysis_id: str, title: str | None = None,
       差次的結果）。`result_id#contrast_id` と食い違えば DATASET_BAD_REQUEST。2 群の対比が複数あって選ばなければ
       `needs_input`（選択肢は対比の一覧）。
     その kind が使わない `result_id` / `contrast_id` は断らず、置き場の図を保存して戻り値の `notes:` 行に書く。
-    dataset_handle: 省けば直近。
+    dataset_handle: 省けるのは開いているハンドルが 1 つのときだけ（2 つ以上なら needs_input）。
 
     保存しない（`STALE_FIGURE`。`required_tools=["dataset_plot"]`）とき: 結果から作った図（pca / volcano /
     loadings / species_pca）の結果が今のものでない。除外（`dataset_exclude`）か試料の表の更新
@@ -349,13 +359,14 @@ def _other_species_pca(ds, record: dict, requested: str, *, holder=None) -> str 
         # 結果として持っていればそのハンドルを名指す（読むだけ。食い違っても文面だけ）。ほかのハンドルの別の種類の
         # 結果（比較・PCA・概観）はそのハンドルで呼び直しても分子種の PCA の図にならないので、呼び直しを案内せず
         # 「分子種の PCA の結果ではない」と言い、持っているハンドルを文で名指す。
+        # 覗くのはメモリにあるデータだけ（追い出したハンドルは読み直さない。`loaded_dataset`）
         open_handles = handles.registry.list()
         here = getattr(holder, "handle_id", None) or next(
-            (h.handle_id for h in open_handles if h.dataset is ds), None)
-        found = [(h.handle_id, ((getattr(h.dataset, "results", None) or {}).get(requested) or {}))
+            (h.handle_id for h in open_handles if h.loaded_dataset is ds), None)
+        found = [(h.handle_id, ((getattr(h.loaded_dataset, "results", None) or {}).get(requested) or {}))
                  for h in open_handles
-                 if h.handle_id != here and h.dataset is not None and h.dataset is not ds
-                 and requested in (getattr(h.dataset, "results", None) or {})]
+                 if h.handle_id != here and h.loaded_dataset is not None and h.loaded_dataset is not ds
+                 and requested in (getattr(h.loaded_dataset, "results", None) or {})]
         owner = next((hid for hid, res in found if (res.get("provenance") or {}).get("kind") == "species_pca"),
                      None)
         other = None if owner else next(iter(found), None)
@@ -467,15 +478,19 @@ def _save_record(ds, record: dict, analysis_id: str, title: str | None, holder,
     引数の注記。最後の `notes:` 行になる）。"""
     from metabolomix.tools.plot_tools import write_figure_files
 
+    from metabolomix.tools._holder import identity_caption
+
     kind = record["kind"]
     figures_dir = _figures_dir(holder)
     out_path = figures_dir / f"{notes.make_slug(analysis_id)}_{kind}.png"
+    caption = identity_caption(holder)    # 図の見出しの上にハンドル・入力・極性の 1 行
     written = write_figure_files(ds, record, out_path, title=title,
-                                 history_dir=figures_dir.parent / notes.HISTORY_DIR)
+                                 history_dir=figures_dir.parent / notes.HISTORY_DIR, caption=caption)
     both = "（同名の .svg も保存）" if len(written) > 1 else ""
     label = _LABELS[kind]
     origin = f" result_id={record['result_id']}" if record.get("result_id") else ""
-    text = (f"{label}図を保存: {out_path}{both}{origin}\n"
+    where = f"（{caption}）" if caption else ""
+    text = (f"{label}図を保存: {out_path}{where}{both}{origin}\n"
             f"本文に ![{label}](figures/{out_path.name}) で埋め込めます。")
     if notes_out:
         text += "\nnotes: " + " ".join(notes_out)

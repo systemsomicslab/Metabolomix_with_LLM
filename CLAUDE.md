@@ -196,8 +196,15 @@ metabolomix/tools/     形式に紐づかない MCP 公開層（入口・試料�
   住み、対話のセッションは直近のハンドルを指すだけ**（spec 2026-10-22・2026-11-06 §5）。
   `session.dataset` / `session.library` は `current_handle_id` のハンドルを読む property で、
   `session.dataset = ds` は `ds` を新しいハンドル（`source.kind="session"`）として足して直近に
-  する（同じ実体の代入し直しは何もしない）。上限なら `DATASET_HANDLE_LIMIT` で止め、古い
-  ハンドルを黙って閉じない。直近のハンドルが閉じられたら `session.dataset` は `None`
+  する（同じ実体の代入し直しは何もしない）。**入力から開いたハンドルは読み込みの指定（入力・試料の表・
+  除外・前処理の手順・比較と PCA の指定）として設定ファイルのフォルダの `data/handles/` に残り**
+  （`tools/_handle_store.py`。r2 の 8）、データセット・行列・結果はそのキャッシュ。上限
+  （`max_dataset_handles`）はメモリに置くデータセットの数で、超えたら古く使ったものを追い出し
+  （`DatasetHandle.evict`）、次に `handle.dataset` を読むときに記録から読み直す（入力が変わっていれば
+  `DATASET_HANDLE_STALE`）。再起動の後も ID を渡せば記録から開き直す（`registry.get` / `peek`）。
+  記録の無いハンドル（`session.dataset = ds`・定量の派生）は追い出さず、それで埋まれば
+  `DATASET_HANDLE_LIMIT`。ほかのハンドルを覗くだけの処理は `handle.loaded_dataset`（読み直さない）を読む。
+  直近のハンドルが閉じられたら `session.dataset` は `None`
   （`missing_state`）で、開いている別のハンドルへ黙って落とさない。`handles.registry` は
   module 修飾で読む（conftest がテストごとに差し替える）。
   `dataset_handle` を受けるツールは `metabolomix/tools/_holder.py` の `resolve_holder` が返した
@@ -205,7 +212,9 @@ metabolomix/tools/     形式に紐づかない MCP 公開層（入口・試料�
   黙って落とさない）。引数に `dataset_handle` を持つツールは `core/handle_dispatch.py` の
   `install` が包み、ハンドルを渡した呼び出しはそのハンドルの、**渡さない呼び出しも直近の
   ハンドルがあればそのロックの下で**ワーカースレッドに回す（同じデータセットへの対話と
-  再解析の呼び出しが重ならない）。渡さない呼び出しは `session_state.pinned_handle` で
+  再解析の呼び出しが重ならない）。**MCP 経由でハンドルを省けるのは、開いているハンドルが 1 つで
+  それが直近のときだけ**で、2 つ以上なら `needs_input`（`dataset_handle` を尋ねる。r2 の 8）。
+  呼び出しの後はロックの下でハンドルの記録を書き直す（`handles.persist`）。渡さない呼び出しは `session_state.pinned_handle` で
   ロックを取ったハンドルに固定され、途中で直近が切り替わっても別のハンドルを触らない。
   直近のハンドルが無ければイベントループ上で同期に動く。ロックを待つ間に直近のハンドルが
   閉じられたら、ツールを呼ばずに `missing_state` を返す。新しく `dataset_handle` を足す

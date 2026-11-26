@@ -95,16 +95,20 @@ def render_png(build, /, *args, dpi: int = DEFAULT_IMAGE_DPI, **kwargs) -> bytes
 
 
 def render_files(build, paths: dict[str, Path], /, *args, dpi: int = DEFAULT_IMAGE_DPI,
-                 atomic: bool = False, **kwargs) -> None:
+                 atomic: bool = False, caption: str | None = None, **kwargs) -> None:
     """`build(*args, **kwargs)` が返す Figure を、形式（"png" / "svg" ...）ごとに `paths` へ保存する。
 
     `save_figure` と報告書用の図が使う。`atomic=True` は同じ親ディレクトリの一時ファイルへ
     書いてから置換する（描画の途中で落ちても、既にある図を壊れたファイルで置き換えない）。
+    `caption` は図の上端の外に入れる 1 行（どのデータの図か。`bbox_inches="tight"` が枠に含める）。
     """
     import matplotlib.pyplot as plt
 
     with PLOT_LOCK:
         fig = build(*args, **kwargs)
+        if caption:
+            fig.text(0.0, 1.0, caption, ha="left", va="bottom", fontsize=7, color="#555555",
+                     transform=fig.transFigure)
         try:
             for fmt, path in paths.items():
                 path = Path(path)

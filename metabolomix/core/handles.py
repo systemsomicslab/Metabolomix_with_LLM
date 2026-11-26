@@ -18,6 +18,13 @@
 同じハンドルへの呼び出しは `lock` で直列化する（`core.handle_dispatch` が取る。ハンドルを
 省いた対話の呼び出しも、直近のハンドルのロックを取る）。
 
+**ハンドルは読み込みの指定としてディスクに残る**（r2 の 8）。入力から開いたハンドル（`load_dataset`）は、
+入力・試料の表・除外・前処理の手順・比較の spec を記録（`persistence`。`tools/_handle_store.py` が入れる）として
+設定ファイルのフォルダの `data/handles/` に書き、データセット・行列・結果はそのキャッシュにする。上限
+（`max_handles`）はメモリに置くデータセットの数で、超えたら古く使ったものを黙って追い出し（`evict`）、次に
+使うときに記録から読み直す（`DatasetHandle.dataset`）。サーバを起動し直しても、同じ ID を渡せば記録から開き直す
+（`get` / `peek`）。記録の無いハンドル（試験の `session.dataset = ds`・定量の派生）は追い出さない。
+
 依存: session_state（LibraryState）と atomic_io だけ。tools は import しない。
 """
 from __future__ import annotations
@@ -41,6 +48,7 @@ __all__ = [
     "Reservation",
     "HandleRegistry",
     "holder_for",
+    "persist",
     "registry",
 ]
 
@@ -151,13 +159,27 @@ def max_handles() -> int:
     return max(1, int(setting.value))
 
 
+#: 読み込みの指定を残し、追い出したデータセットを読み直す仕組み（`tools/_handle_store.py` が入れる。無ければ
+#: 記録を書かず、追い出さない）。`save(handle)`・`restore(handle)`（`handle` に読み直して入れる。読み直せなければ
+#: DomainError）・`stub(handle_id)`（記録から追い出した状態のハンドルを作る。無ければ None）・`delete(handle_id)`。
+persistence = None
+
+
 class DatasetHandle:
-    """1 つのハンドルの状態。`dataset` / `library` は AnalysisSession と同じ名前。"""
+    """1 つのハンドルの状態。`dataset` / `library` は AnalysisSession と同じ名前。
+
+    `dataset` は追い出されていれば（`evicted`）、読むときに記録から読み直す。読み直さずに今メモリにある
+    データセットだけを見るときは `loaded_dataset`（一覧・ほかのハンドルを覗く処理）。"""
 
     def __init__(self, dataset, *, polarity, polarity_source, source: dict,
-                 arf2_path=None, dcl_path=None, library=None):
-        self.handle_id = f"dh_{uuid.uuid4().hex[:12]}"
-        self.dataset = dataset
+                 arf2_path=None, dcl_path=None, library=None, handle_id: str | None = None):
+        self.handle_id = handle_id or f"dh_{uuid.uuid4().hex[:12]}"
+        self._dataset = dataset
+        self.evicted = dataset is None
+        # 読み込みの指定をディスクに書いたか（書いたハンドルだけを追い出せる）
+        self.saved = False
+        # 記録の要約（追い出したハンドルの一覧に出す数。`persistence` が置く）
+        self.counts: dict = {}
         self.library = library if library is not None else session_state.LibraryState()
         self.lock = threading.RLock()
         self.polarity = polarity
@@ -171,6 +193,61 @@ class DatasetHandle:
         # 仕事の受付のスレッドがロックを取ってから放す前まで置く。ロックを待ちきれなかったほかの呼び出しの
         # `HANDLE_BUSY` がこれを名指す（ロックの外から読む。読むだけなので食い違っても封筒の文面だけ）。
         self.running_job: dict | None = None
+
+    @property
+    def dataset(self):
+        """データセット。追い出されていれば記録から読み直す（読み直せなければ DomainError）。"""
+        if self._dataset is None and self.evicted:
+            with self.lock:
+                if self._dataset is None and self.evicted:
+                    if persistence is None:
+                        raise DomainError("DATASET_HANDLE_NOT_FOUND",
+                                          f"ハンドル {self.handle_id} のデータセットを読み直せない（記録の仕組みが無い）。",
+                                          {"dataset_handle": self.handle_id})
+                    persistence.restore(self)
+                    self.evicted = False
+                    registry.make_room(keep=self)
+        return self._dataset
+
+    @dataset.setter
+    def dataset(self, value) -> None:
+        self._dataset = value
+        self.evicted = False
+
+    @property
+    def input_name(self) -> str:
+        """入力の名前（パスは出さない。`pipeline-run.json` は run のフォルダ名。入力の無いハンドルは入口の種類）。"""
+        from pathlib import PurePath
+
+        path = (self.source or {}).get("path")
+        if path:
+            pure = PurePath(str(path))
+            return (pure.parent.name if pure.name.lower() == "pipeline-run.json" else pure.name) or str(path)
+        return (self.source or {}).get("kind") or "session"
+
+    @property
+    def label(self) -> str:
+        """見出し・選択肢に出す短い説明: 入力の名前と極性。データセットを読み直さない。"""
+        return f"{self.input_name} ({self.polarity})" if self.polarity else self.input_name
+
+    @property
+    def summary_assay_kind(self) -> str:
+        """種別（追い出したハンドルは記録の値。読み直さない）。"""
+        if self._dataset is not None:
+            return session_state.dataset_assay_kind(self._dataset)
+        return (self.counts or {}).get("assay_kind") or "unknown"
+
+    @property
+    def loaded_dataset(self):
+        """今メモリにあるデータセット（追い出されていれば None。読み直さない）。"""
+        return self._dataset
+
+    def evict(self) -> None:
+        """データセットとライブラリの接続を手放す（記録は残す。次に `dataset` を読むと読み直す）。
+        ロックを持って呼ぶ。"""
+        self.close()
+        self._dataset = None
+        self.evicted = True
 
     @property
     def assay_kind(self) -> str:
@@ -218,16 +295,51 @@ class HandleRegistry:
     def _open_ids(self) -> list[str]:
         return sorted(self._handles)
 
+    def _in_memory(self) -> list[DatasetHandle]:
+        return [h for h in self._handles.values() if not h.evicted]
+
+    def _evict_until(self, room: int, *, keep: DatasetHandle | None = None) -> None:
+        """メモリにあるハンドルが `room` 本以下になるまで、記録のある（`saved`）ハンドルを古く使った順に追い出す。
+
+        ロックを取れない（ほかのスレッドが使っている）ハンドル・このスレッドが既にロックを持つ（使っている途中の）
+        ハンドル・`keep` は追い出さない。`self._lock` を持って呼ぶ。"""
+        candidates = sorted((h for h in self._in_memory() if h.saved and h is not keep),
+                            key=lambda h: h.last_used_seq)
+        for handle in candidates:
+            if len(self._in_memory()) <= room:
+                return
+            if handle.lock._is_owned() or not handle.lock.acquire(blocking=False):
+                continue
+            try:
+                handle.evict()
+            finally:
+                handle.lock.release()
+
+    def make_room(self, *, keep: DatasetHandle | None = None) -> None:
+        """メモリにあるハンドルが上限を超えていれば、古く使ったものを追い出す（読み直した直後に呼ぶ）。"""
+        try:
+            limit = max_handles()
+        except DomainError:
+            return
+        with self._lock:
+            self._evict_until(limit, keep=keep)
+
     def _refuse_if_full(self, *, loading: int = 0) -> None:
-        """開いているハンドルと `loading`（読み込み中の枠）の和が上限なら `DATASET_HANDLE_LIMIT`。
+        """メモリにあるハンドルと `loading`（読み込み中の枠）の和が上限なら、記録のあるハンドルを古く使った順に
+        追い出して空ける。空かなければ（記録の無いハンドルだけ・どれも使用中）`DATASET_HANDLE_LIMIT`。
         `self._lock` を持って呼ぶ。"""
         limit = max_handles()
-        if len(self._handles) + loading >= limit:
+        if len(self._in_memory()) + loading >= limit:
+            self._evict_until(limit - loading - 1)
+        if len(self._in_memory()) + loading >= limit:
+            # 追い出せない（記録の無い・使用中の）ハンドルだけで埋まっている
             if loading:
-                counted = (f"開いているハンドル（{len(self._handles)}）と読み込み中の受付（{loading}）の和")
+                counted = (f"メモリにあるハンドル（{len(self._in_memory())}。記録が無いか使用中で追い出せない）と"
+                           f"読み込み中の受付（{loading}）の和")
                 remedy = "dataset_close で閉じるか、読み込みが終わるのを待ってください"
             else:
-                counted, remedy = "開いているハンドル", "dataset_close で閉じてください"
+                counted = "メモリにあるハンドル（記録が無いか使用中で追い出せない）"
+                remedy = "dataset_close で閉じてください"
             raise DomainError(
                 "DATASET_HANDLE_LIMIT",
                 f"{counted}が上限（{limit}）に達しています。使い終えたハンドルを {remedy}（上限は "
@@ -281,9 +393,21 @@ class HandleRegistry:
             handle.created_seq = handle.last_used_seq = seq
             self._handles[handle.handle_id] = handle
 
+    def _from_disk(self, handle_id) -> DatasetHandle | None:
+        """記録だけがあるハンドル（再起動の前に開いたもの）を、追い出した状態で登録して返す。
+        `self._lock` を持って呼ぶ。"""
+        if persistence is None or not isinstance(handle_id, str):
+            return None
+        handle = persistence.stub(handle_id)
+        if handle is None:
+            return None
+        handle.created_seq = handle.last_used_seq = next(self._seq)
+        self._handles[handle.handle_id] = handle
+        return handle
+
     def get(self, handle_id: str) -> DatasetHandle:
         with self._lock:
-            handle = self._handles.get(handle_id)
+            handle = self._handles.get(handle_id) or self._from_disk(handle_id)
             if handle is None:
                 raise DomainError(
                     "DATASET_HANDLE_NOT_FOUND",
@@ -295,13 +419,17 @@ class HandleRegistry:
             return handle
 
     def peek(self, handle_id) -> DatasetHandle | None:
-        """使用の記録を動かさずに引く（無ければ None）。"""
+        """使用の記録を動かさずに引く（無ければ None。記録だけがあるハンドルは追い出した状態で登録する）。"""
         with self._lock:
-            return self._handles.get(handle_id)
+            return self._handles.get(handle_id) or self._from_disk(handle_id)
 
     def close(self, handle_id: str) -> None:
         with self._lock:
+            if handle_id not in self._handles:
+                self._from_disk(handle_id)      # 再起動の前に開いた（記録だけの）ハンドルも閉じられる
             handle = self._handles.pop(handle_id, None)
+        if handle is not None and persistence is not None:
+            persistence.delete(handle_id)   # 閉じたハンドルは再起動の後も開き直さない
         if handle is None:
             raise DomainError(
                 "DATASET_HANDLE_NOT_FOUND",
@@ -358,8 +486,8 @@ def _arf2_sha256(handle: DatasetHandle) -> str | None:
     from metabolomix.core import file_digest
     from metabolomix.dataset.artifacts import artifact_path
 
-    ds = handle.dataset
-    path = handle.arf2_path or artifact_path(ds, "arf2")
+    ds = handle.loaded_dataset          # 追い出したハンドルは読み直さない（明示の .arf2 だけで照らす）
+    path = handle.arf2_path or (artifact_path(ds, "arf2") if ds is not None else None)
     if not path:
         return None
     recorded = (getattr(ds, "source_files", None) or {}).get(str(path))
@@ -372,6 +500,17 @@ def _arf2_sha256(handle: DatasetHandle) -> str | None:
 
 
 registry = HandleRegistry()
+
+
+def persist(handle) -> None:
+    """ハンドルの読み込みの指定を書き直す（変わっていなければ書かない。記録の無いハンドル・仕組みが無いなら何もしない）。
+    書けなくても呼び出しは止めない（次の呼び出しで書き直す）。ハンドルのロックを持って呼ぶ。"""
+    if persistence is None or handle is None or handle.evicted:
+        return
+    try:
+        persistence.save(handle)
+    except (OSError, DomainError, ValueError, TypeError):
+        pass
 
 
 def holder_for(dataset_handle: str | None):
