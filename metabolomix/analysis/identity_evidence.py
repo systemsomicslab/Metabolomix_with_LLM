@@ -16,7 +16,8 @@ MS-DIAL の判定の欄（SML の `opt_global_ms2_presence` / `opt_global_spectr
 - `unannotated`: 名前が無い（内部だけ。書き出しの行には出ない）。
 
 `library_msms_qualify` で判定し直したもの（`record_requalification`）があれば、それを先に使う（`qualified` →
-`msms_matched`、`not_qualified` → `msms_low_score`）。
+`msms_matched`、`not_qualified` → `msms_low_score`）。判定し直しは今の同定と同じ物質を目標にしたときだけ残り、水準だけを
+変える（名前と InChIKey は MS-DIAL のまま。別の物質を確かな同定に格上げしない）。
 
 表で名前を出すときは `display_name`: `msms_matched` と `curated` は名前そのもの、それに届かない名前は
 `m/z@RT（候補 X、MS1 のみ）` の形にして、確かな名前と取り違えさせない。
@@ -25,7 +26,7 @@ from __future__ import annotations
 
 import re
 
-__all__ = ["LEVELS", "CONTRACT_LEVELS", "LEVEL_TEXT", "split_marker", "feature_evidence",
+__all__ = ["LEVELS", "CONTRACT_LEVELS", "LEVEL_TEXT", "split_marker", "feature_evidence", "feature_inchikey",
            "id_evidence", "display_name", "record_requalification", "level_counts"]
 
 LEVELS = ("msms_matched", "msms_low_score", "ms1_only", "curated", "unannotated")
@@ -65,19 +66,19 @@ def _level_from_flags(annotation: dict) -> str | None:
     return None
 
 
-def record_requalification(ds, feature_id, *, verdict: str, rule_hash: str | None,
-                           name: str | None = None, inchikey: str | None = None) -> None:
+def record_requalification(ds, feature_id, *, verdict: str, rule_hash: str | None) -> None:
     """`library_msms_qualify` の判定をデータセットに残す（同じ特徴は後の判定で置き換える）。
 
-    `qualified` / `not_qualified` だけを残す（`not_evaluable` は MS-DIAL の判定のまま）。"""
+    `qualified` / `not_qualified` だけを残す（`not_evaluable` は MS-DIAL の判定のまま）。水準だけを残し、名前と InChIKey は
+    持たない（今の同定と同じ物質を目標にした判定だけを残すので、名前は MS-DIAL のものと同じ。表の名前と InChIKey が
+    食い違わない）。"""
     if verdict not in ("qualified", "not_qualified"):
         return
     store = getattr(ds, _REQUALIFIED_ATTR, None)
     if store is None:
         store = {}
         setattr(ds, _REQUALIFIED_ATTR, store)
-    store[str(feature_id)] = {"verdict": verdict, "rule_hash": rule_hash, "name": name,
-                              "inchikey": inchikey}
+    store[str(feature_id)] = {"verdict": verdict, "rule_hash": rule_hash}
 
 
 def feature_evidence(ds, fid, *, curated: dict | None = None) -> dict:
@@ -105,7 +106,7 @@ def feature_evidence(ds, fid, *, curated: dict | None = None) -> dict:
     requalified = (getattr(ds, _REQUALIFIED_ATTR, None) or {}).get(key)
     if requalified is not None:
         level = "msms_matched" if requalified["verdict"] == "qualified" else "msms_low_score"
-        return {"level": level, "name": requalified.get("name") or name, "source": "requalified"}
+        return {"level": level, "name": name, "source": "requalified"}
     if not name and not inchikey and not annotation.get("ambiguous"):
         return {"level": "unannotated", "name": None, "source": "none"}
     flagged = _level_from_flags(annotation)
@@ -118,6 +119,15 @@ def feature_evidence(ds, fid, *, curated: dict | None = None) -> dict:
     if not name and not inchikey:
         return {"level": "unannotated", "name": None, "source": "none"}
     return {"level": "ms1_only", "name": name, "source": "name_only" if name else "inchikey_only"}
+
+
+def feature_inchikey(ds, fid) -> str:
+    """特徴の同定の InChIKey（`_inchikey` と同じ順。無ければ空）。"""
+    meta = (getattr(ds, "feature_metadata", None) or {}).get(fid) or {}
+    annotation = (getattr(ds, "feature_annotations", None) or {}).get(fid) or {}
+    candidates = (getattr(ds, "feature_candidates", None) or {}).get(fid) or []
+    top = min(candidates, key=lambda c: (c.get("rank") is None, c.get("rank") or 0)) if candidates else {}
+    return _inchikey(meta, annotation, top)
 
 
 def _inchikey(meta: dict, annotation: dict, top: dict) -> str:

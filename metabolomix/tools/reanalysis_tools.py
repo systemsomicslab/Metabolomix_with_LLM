@@ -622,9 +622,11 @@ def library_msms_qualify(rules: dict, spot_id: int | None = None,
     組成が前駆体の組成に含まれるか）は見ない。`rule_hash` は正規化した規則から作る。
     `target_rank` と `top1_is_target`（1 位が目標か）を返し、`spot_id` のスポットに MS-DIAL の注釈があれば `msdial_name`・
     `msdial_rank`・`top_differs_from_msdial` も返す。
-    `spot_id` で判定したとき、判定はデータセットの同定の証拠の水準を MS-DIAL の判定より先に決める（`identity_update`）:
-    `qualified` ならその特徴は目標の名前で `msms_matched`、今の同定を目標にした `not_qualified` なら `msms_low_score`
-    （別の物質を目標にした `not_qualified` と `not_evaluable` は変えない）。概観・比較の top・検索・書き出しがこの水準を読む。
+    `spot_id` で判定したとき、目標が今の同定（InChIKey の先頭ブロックか脂質の種）と同じなら、判定はデータセットの同定の
+    証拠の水準を MS-DIAL の判定より先に決める（`identity_update`、`changed: true`）: `qualified` → `msms_matched`、`not_qualified`
+    → `msms_low_score`。名前と InChIKey は MS-DIAL の同定のまま。別の物質を目標にした判定は同定も水準も変えない（`qualified` なら
+    `identity_update` は `changed: false` と `other_candidate_matched`。置き換えるのは `curation_submit` の assign だけ）。
+    概観・比較の top・検索・書き出しがこの水準を読む。
     データセットを読み直すと消える（同じ規則で呼び直せば同じ水準になる）。
 
     mz_tol_ppm: 前駆体の窓（MS-DIAL と同じく m/z 500 を超えたら ppm で広がる）に重ねる ppm の絞り込み（任意、0 より大きい数）。
@@ -719,11 +721,16 @@ def library_msms_qualify(rules: dict, spot_id: int | None = None,
 
 
 def _requalify_identity(holder, spot_id, outcome: dict, rules: dict, scored: list, rule_hash: str) -> dict | None:
-    """`spot_id` の特徴の同定の証拠の水準を、この判定で置き換える（r2 の 12）。置き換えたら `{feature_id, id_evidence,
-    name, rule_hash}`、置き換えなければ None。
+    """`spot_id` の特徴の同定の証拠の水準を、この判定で置き換える（r2 の 12）。
 
-    `qualified` は目標の名前で `msms_matched`。`not_qualified` は、目標が今の同定（InChIKey の先頭ブロックか脂質の種）と
-    同じときだけ `msms_low_score`（別の物質を目標にして合わなかったことは、今の同定の確からしさを変えない）。
+    水準を変えるのは、目標が今の同定（InChIKey の先頭ブロックか脂質の種）と同じときだけ: `qualified` → `msms_matched`、
+    `not_qualified` → `msms_low_score`。名前と InChIKey は MS-DIAL の同定のまま（水準だけを変える）。変えたら
+    `{feature_id, id_evidence, name, rule_hash, changed: true}`。
+
+    別の物質を目標にした判定は今の同定を変えない（`not_qualified` は今の同定の確からしさを変えない。`qualified` でも、
+    低スコアの取り違えを別の物質の確かな同定に格上げしない）。`qualified` なら `{feature_id, id_evidence, name,
+    changed: false, other_candidate_matched: {name, inchikey, rank}}` で返す。同定を置き換えるのは `curation_submit` の
+    assign（`curated`）だけ。ほかは None。
     """
     from metabolomix.analysis import identity_evidence, msms_rules
 
@@ -735,28 +742,26 @@ def _requalify_identity(holder, spot_id, outcome: dict, rules: dict, scored: lis
     if verdict == "not_evaluable":
         return None
     target = rules["target"]
-    if verdict == "qualified":
+    current = identity_evidence.feature_evidence(ds, fid)
+    if "lipid_species" in target:
+        same = (current["name"] is not None
+                and msms_rules.record_lipid_species({"name": current["name"]})[0] == target["lipid_species"])
+    else:
+        key = identity_evidence.feature_inchikey(ds, fid)
+        same = bool(key) and key[:14].upper() == target["inchikey_block"]
+    if not same:
+        if verdict != "qualified":
+            return None
         rank = outcome.get("target_rank")
         record = scored[rank - 1][0] if rank else {}
-        name = record.get("name") or target.get("lipid_species")
-        inchikey = record.get("inchikey") or None
-    else:
-        current = identity_evidence.feature_evidence(ds, fid)
-        meta = ds.feature_metadata.get(fid) or {}
-        annotation = ds.feature_annotations.get(fid) or {}
-        if "lipid_species" in target:
-            same = (current["name"] is not None
-                    and msms_rules.record_lipid_species({"name": current["name"]})[0] == target["lipid_species"])
-        else:
-            key = meta.get("inchikey") or annotation.get("inchikey") or ""
-            same = bool(key) and key.strip()[:14].upper() == target["inchikey_block"]
-        if not same:
-            return None
-        name = inchikey = None
-    identity_evidence.record_requalification(ds, fid, verdict=verdict, rule_hash=rule_hash, name=name,
-                                             inchikey=inchikey)
+        return {"feature_id": fid, "id_evidence": current["level"], "name": current["name"], "changed": False,
+                "other_candidate_matched": {"name": record.get("name") or target.get("lipid_species"),
+                                            "inchikey": record.get("inchikey") or None, "rank": rank},
+                "note": "目標は今の同定と別の物質なので、同定と水準は変えていない（置き換えるなら curation_submit の assign）。"}
+    identity_evidence.record_requalification(ds, fid, verdict=verdict, rule_hash=rule_hash)
     evidence = identity_evidence.feature_evidence(ds, fid)
-    return {"feature_id": fid, "id_evidence": evidence["level"], "name": evidence["name"], "rule_hash": rule_hash}
+    return {"feature_id": fid, "id_evidence": evidence["level"], "name": evidence["name"], "rule_hash": rule_hash,
+            "changed": True}
 
 
 # ---------- 同族列 ----------

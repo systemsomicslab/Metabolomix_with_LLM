@@ -641,8 +641,9 @@ preprocess: {steps, warnings, subject_source}, primary, analyses: [{analysis_id,
 戻り値は `verdict`・`checks` のほかに、`target_rank`（目標の候補の順位。無ければ null）と `top1_is_target`（1 位が目標か。
 `target_in_top_rank` は `top_rank` 位までなら pass するので、1 位かはこの欄で読む）。`spot_id` のスポットに MS-DIAL の注釈が
 あれば、`library_match_feature` と同じ `msdial_name`・`msdial_rank`・`top_differs_from_msdial`（library.md §14.6）。`spot_id` で
-判定し、それがデータセットの同定の証拠の水準を変えたときは `identity_update`（`{feature_id, id_evidence, name, rule_hash}`。
-`qualified` は目標の名前で `msms_matched`、今の同定を目標にした `not_qualified` は `msms_low_score`。identity.md §12.7）。候補の表
+判定し、目標が今の同定と同じ物質なら `identity_update`（`{feature_id, id_evidence, name, rule_hash, changed: true}`。`qualified` は
+`msms_matched`、`not_qualified` は `msms_low_score`。名前と InChIKey は MS-DIAL のまま）。別の物質を目標にした `qualified` は同定を
+変えず `{feature_id, id_evidence, name, changed: false, other_candidate_matched: {name, inchikey, rank}, note}`（identity.md §12.7）。候補の表
 （`candidates`、TSV）の列は `rank name formula inchikey adduct delta_ppm total_score matched_peaks_count
 fragment_matches_excl_precursor`（`delta_ppm` は `(測定 − 参照) / 参照 × 1e6`、`fragment_matches_excl_precursor` は合否と
 同じ規則＝強度の下限つきで数える。`library_match_feature(detail=true)` の同じ名前の列も既定は同じ下限 0.01 で、使った下限を

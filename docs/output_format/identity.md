@@ -77,9 +77,11 @@ MS/MS を同定確度の根拠にするときの読み方（ツールの戻り�
 決め方（上から先に当てはまったもの）:
 
 1. キュレーションで置き換えた → `curated`（差の書き出しと根拠バンドルだけ）。
-2. `library_msms_qualify(spot_id=…)` で判定し直した → `qualified` は目標の名前で `msms_matched`、今の同定を目標にした
-   `not_qualified` は `msms_low_score`（戻り値の `identity_update`。別の物質を目標にした `not_qualified` と `not_evaluable` は変えない。
-   データセットを読み直すと消える）。
+2. `library_msms_qualify(spot_id=…)` で、今の同定（InChIKey の先頭ブロックか脂質の種）と同じ物質を目標に判定し直した →
+   `qualified` は `msms_matched`、`not_qualified` は `msms_low_score`（戻り値の `identity_update`、`changed: true`）。名前と InChIKey は
+   MS-DIAL の同定のまま（水準だけを変える）。別の物質を目標にした判定は、`qualified` でも同定も水準も変えない（`changed: false` と
+   `other_candidate_matched`。低スコアの取り違えを別の物質の確かな同定に格上げしない。置き換えるのは `curation_submit` の assign だけ）。
+   `not_evaluable` も変えない。
 3. 名前も InChIKey（最良証拠・曖昧でない SML・SME の 1 位）も無い → `unannotated`。名前が無く InChIKey だけの同定は 4〜7 で決める。
 4. **MS-DIAL の判定の欄**（mzTab-M の SML の `opt_global_spectrum_matched` / `opt_global_ms2_presence`。`.arf2` は代表の
    `is_spectrum_match` と MS/MS の有無から同じ欄を作る）: 一致が真 → `msms_matched`、一致が偽で MS/MS がある → `msms_low_score`、

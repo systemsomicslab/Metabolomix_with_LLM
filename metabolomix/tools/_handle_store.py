@@ -283,6 +283,22 @@ def restore(handle) -> None:
                                         sort_keys=True, ensure_ascii=False, default=str)
 
 
+def _requalified_of(ds, stored: dict) -> dict:
+    """記録の判定し直しを `{verdict, rule_hash}` で戻す。前の形（名前と InChIKey を持った）の記録のうち、InChIKey が
+    今の同定と別の物質のもの（別の物質を確かな同定に格上げしていた）は捨てる。"""
+    from metabolomix.analysis import identity_evidence
+
+    out = {}
+    for fid, entry in (stored or {}).items():
+        if not isinstance(entry, dict) or entry.get("verdict") not in ("qualified", "not_qualified"):
+            continue
+        key = str(entry.get("inchikey") or "").strip()[:14].upper()
+        if key and key != identity_evidence.feature_inchikey(ds, str(fid))[:14].upper():
+            continue
+        out[str(fid)] = {"verdict": entry["verdict"], "rule_hash": entry.get("rule_hash")}
+    return out
+
+
 def _apply_state(ds, state: dict) -> list[str]:
     """試料の表・除外・種別・判定し直しを当て、行列と結果を作り直す。作り直せなかったものの注記を返す。"""
     from metabolomix.analysis import stats_results
@@ -302,7 +318,7 @@ def _apply_state(ds, state: dict) -> list[str]:
     ds.metadata_revision = int(state.get("metadata_revision") or 0)
     ds.assay_kind = session_state.normalize_assay_kind(state.get("assay_kind") or "unknown")
     if state.get("identity_requalified"):
-        ds.identity_requalified = dict(state["identity_requalified"])
+        ds.identity_requalified = _requalified_of(ds, state["identity_requalified"])
     ds.stat_matrices = {}
     ds.results = {}
     prepared_of: dict[str, object] = {}

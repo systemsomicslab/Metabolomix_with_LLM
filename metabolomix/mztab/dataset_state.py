@@ -284,7 +284,8 @@ class DatasetState:
         self.excluded_samples: dict[str, str] = {}
         self.excluded_features: dict[str, str] = {}
         # identity_requalified: 特徴 ID -> `library_msms_qualify` で判定し直した同定（`analysis.identity_evidence.
-        # record_requalification`。`{verdict, rule_hash, name, inchikey}`）。同定の証拠の水準を MS-DIAL の判定より先に決める。
+        # record_requalification`。`{verdict, rule_hash}`）。同定の証拠の水準を MS-DIAL の判定より先に決める
+        # （今の同定と同じ物質を目標にした判定だけ。名前と InChIKey は MS-DIAL のまま）。
         self.identity_requalified: dict[str, dict] = {}
         # quant_state: 定量の工程（metabolomix/quant）が置く受け渡し。統計側は normalized / method / unit と、統合した
         # データセットの polarity_runs / source_sample_names を読む（読み手の一覧は docs/output_format/quant.md §3）。

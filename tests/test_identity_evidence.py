@@ -49,12 +49,32 @@ SCORED = [({"name": "Choline", "inchikey": CHOLINE_KEY}, {}),
           ({"name": "Betaine", "inchikey": "KWIUHFFTVRNATP-UHFFFAOYSA-N"}, {})]
 
 
-def test_qualified_requalification_makes_the_target_an_msms_match(tmp_path):
+def test_qualified_on_the_current_identity_raises_only_the_level(tmp_path):
+    holder = _holder(tmp_path, matched=False)
+    rules = {"target": {"inchikey_block": CHOLINE_KEY[:14]}}
+    update = _requalify_identity(holder, 1, _outcome("qualified", target_rank=1), rules, SCORED, "h1")
+    assert update == {"feature_id": "1", "id_evidence": "msms_matched", "name": "Choline", "rule_hash": "h1",
+                      "changed": True}
+    ident = compare_table.identity_of(holder.dataset, "1")
+    assert ident["display_name"] == "Choline" and ident["id_evidence"] == "msms_matched"
+    # 名前と InChIKey は MS-DIAL の同定のまま（食い違わない）
+    assert identity_evidence.feature_inchikey(holder.dataset, "1") == CHOLINE_KEY
+    assert holder.dataset.identity_requalified["1"] == {"verdict": "qualified", "rule_hash": "h1"}
+
+
+def test_qualified_on_another_substance_does_not_replace_the_identity(tmp_path):
+    """低スコアの Choline の特徴で Betaine（2 位）が qualified でも、同定を Betaine の確かな同定にしない（PM レビューの 1）。"""
     holder = _holder(tmp_path, matched=False)
     rules = {"target": {"inchikey_block": "KWIUHFFTVRNATP"}}
     update = _requalify_identity(holder, 1, _outcome("qualified", target_rank=2), rules, SCORED, "h1")
-    assert update == {"feature_id": "1", "id_evidence": "msms_matched", "name": "Betaine", "rule_hash": "h1"}
-    assert compare_table.identity_of(holder.dataset, "1")["display_name"] == "Betaine"
+    assert update["changed"] is False and update["id_evidence"] == "msms_low_score" and update["name"] == "Choline"
+    assert update["other_candidate_matched"] == {"name": "Betaine", "inchikey": "KWIUHFFTVRNATP-UHFFFAOYSA-N",
+                                                 "rank": 2}
+    assert "curation_submit" in update["note"]
+    assert holder.dataset.identity_requalified == {}
+    ident = compare_table.identity_of(holder.dataset, "1")
+    assert ident["id_evidence"] == "msms_low_score" and ident["name"] == "Choline"
+    assert identity_evidence.feature_inchikey(holder.dataset, "1") == CHOLINE_KEY
 
 
 def test_not_qualified_lowers_only_the_current_identity(tmp_path):
@@ -65,7 +85,7 @@ def test_not_qualified_lowers_only_the_current_identity(tmp_path):
     assert _requalify_identity(holder, 1, _outcome("not_qualified", None), other, SCORED, "h2") is None
     assert identity_evidence.id_evidence(holder.dataset, "1") == "msms_matched"
     update = _requalify_identity(holder, 1, _outcome("not_qualified"), same, SCORED, "h3")
-    assert update["id_evidence"] == "msms_low_score" and update["name"] == "Choline"
+    assert update["id_evidence"] == "msms_low_score" and update["name"] == "Choline" and update["changed"] is True
     # 同じ特徴の後の判定は前の判定を置き換える
     _requalify_identity(holder, 1, _outcome("qualified"), same, SCORED, "h4")
     assert identity_evidence.id_evidence(holder.dataset, "1") == "msms_matched"
@@ -87,3 +107,17 @@ def test_lipid_species_target_compares_the_species(tmp_path):
     rules = {"target": {"lipid_species": "PC 34:1"}}
     update = _requalify_identity(holder, 1, _outcome("not_qualified", None), rules, SCORED, "h")
     assert update is not None and update["id_evidence"] == "msms_low_score"
+
+
+def test_restored_records_drop_old_upgrades_to_another_substance(tmp_path):
+    """前の形の記録（別の物質の名前と InChIKey で qualified）は、ハンドルを開き直すときに捨てる。"""
+    from metabolomix.tools._handle_store import _requalified_of
+
+    ds = _load(tmp_path, matched=False)
+    stored = {"1": {"verdict": "qualified", "rule_hash": "h", "name": "Betaine",
+                    "inchikey": "KWIUHFFTVRNATP-UHFFFAOYSA-N"},
+              "2": {"verdict": "not_qualified", "rule_hash": "g", "name": None, "inchikey": None}}
+    assert _requalified_of(ds, stored) == {"2": {"verdict": "not_qualified", "rule_hash": "g"}}
+    same = {"1": {"verdict": "qualified", "rule_hash": "h", "name": "Choline", "inchikey": CHOLINE_KEY}}
+    assert _requalified_of(ds, same) == {"1": {"verdict": "qualified", "rule_hash": "h"}}
+
