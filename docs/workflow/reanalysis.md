@@ -44,7 +44,7 @@
 12. │  ├─ metabolomix/analysis/analysis_spec.py  _merge_plan()
 13. │  │  ├─ metabolomix/analysis/alignment_qc.py  find_split_pairs()
 14. │  │  ├─ metabolomix/analysis/alignment_qc.py  read_qc_file()
-15. │  │  ├─ metabolomix/analysis/alignment_qc.py  usable_merge_groups()
+15. │  │  ├─ metabolomix/analysis/alignment_qc.py  usable_merge_groups()（同じ信号の単位は `analysis/signal_groups.py` `units_for()`）
 16. │  │  └─ metabolomix/analysis/alignment_qc.py  merge_matrix_columns()
 17. │  ├─ [統合したデータセット・drift_correct] metabolomix/analysis/analysis_spec.py  _polarity_orders()（極性ごとの注入順。TSV の注入順が陰イオンの測定と違えば `notes`）
 18. │  ├─ metabolomix/analysis/analysis_spec.py  _run_analysis()
@@ -82,8 +82,9 @@
 - 効かない設定は `normalize_spec(spec, notes=...)` が捨てて `notes` に書く（`rule_hash` に入らない）。`correction=none` の
   `bh_population`・`thresholds.q`、`_uses_injection_order()` が偽の `injection_order`、`_uses_covariates()` が偽の
   `covariates` は `notes` に書いて spec に残し、`_load()` はこの 2 つの表を読まない（output_format の冒頭）。
-- 割れたスポットのまとめ（`features.merge_split`）は `_merge_plan()` が recipe の前に `merge_groups` だけに行う
-  （`features.alignment_qc` の JSON か、その場の `find_split_pairs`。外部の表では何もしない。§2）。
+- 同じ信号のまとめ（`features.merge_split`）は `_merge_plan()` が recipe の前に、`merge_groups` に較正の幅と RT で重なる
+  スポットを足した単位（`signal_groups.units_for()`）に行う（割れの組は `features.alignment_qc` の JSON か、その場の
+  `find_split_pairs`。外部の表では何もしない。§2）。
 - 陽陰を統合したデータセットの `drift_correct` は `_polarity_orders()` が決めた極性ごとの注入順で当てる（`metadata` は
   陽イオンが試料の表、陰イオンが `quant_state.polarity_runs.negative`。TSV は 1 つの注入順を全極性に当て、陰イオンの
   測定と違えば `run_spec(..., notes=...)` が `notes` に足す。§3）。

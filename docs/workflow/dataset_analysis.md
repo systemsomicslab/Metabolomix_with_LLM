@@ -78,7 +78,11 @@ QC/blank/unknown/standard・`include=false` を比較群に混ぜない。
   の行が群で動いたかを手順 23 が、同じ前処理で正規化だけ替えた（選択・ドリフト補正・足切りは 1 回。手順 25）同じ対比を手順 24 が
   調べる。戻り値の `internal_standards`（交絡の次）・`normalization_sensitivity`・注意 `normalization_sensitive` と記録の表
   `sensitivity` になる。
-- 手順 26〜28: 全行の表 `rows`（と F 検定の表 `ftests`。前提の行に正規化・補正の母集団）を手順 27 が作り、手順 28 が記録と
+- 手順 26〜33: 同じ信号の組（r2 の 4。意味は `docs/output_format/mztab.md` の 13.8）。割れの組（手順 27。`dataset_feature_search` と同じ
+  出所）を辺に入れて組を作り（手順 28）、組ごとに列を足した StudyData（手順 29・30。同じ物質の部分は大きい方、部分どうしは
+  `how="sum"`）に同じ spec を当て直して（手順 31）、組の和と支配的なスポットの値を並べる（手順 32）。戻り値の `signal_groups` は
+  `top` の行に触れる組だけ（手順 33）、全組は記録の表 `signal_groups` / `signal_group_sums`。
+- 手順 34〜36: 全行の表 `rows`（と F 検定の表 `ftests`。前提の行に正規化・補正の母集団）を手順 35 が作り、手順 36 が記録と
   一緒に、親を行列の前処理の記録にして `reports/stats/` へ追記する（表を先に書く。書けなくても比較は成功）。戻り値の `top` /
   `presence_top` / `f_top` の名前（`display_name`）と `id_evidence` は表と同じ `identity_of`（中身は `analysis/identity_evidence.py`）で
   引く。表は `read_report(analysis_id=<record_id>, table=...)` が `stats_records.read_table()` で読み戻す。
@@ -108,9 +112,17 @@ QC/blank/unknown/standard・`include=false` を比較群に混ぜない。
 23.    └─ metabolomix/analysis/stats/normalization_check.py  internal_standard_check()
 24.    └─ metabolomix/analysis/stats/normalization_check.py  sensitivity()
 25.       └─ metabolomix/analysis/stats/preprocess.py  normalization_variants()
-26. └─ metabolomix/tools/stats_tools.py  _write_compare_record()
-27.    └─ metabolomix/analysis/compare_table.py  record_tables()
-28.    └─ metabolomix/analysis/stats_records.py  write_stats_record()
+26. └─ metabolomix/tools/stats_tools.py  _signal_groups()
+27.    └─ metabolomix/analysis/feature_search.py  merge_plan()
+28.    └─ metabolomix/analysis/signal_groups.py  groups_of()
+29.    └─ metabolomix/analysis/signal_groups.py  sum_study()
+30.       └─ metabolomix/analysis/stats/data.py  merge_feature_columns()
+31.    └─ metabolomix/analysis/stats/spec_v2.py  run_spec_v2()
+32.    └─ metabolomix/analysis/signal_groups.py  sum_rows()
+33.    └─ metabolomix/analysis/signal_groups.py  block()
+34. └─ metabolomix/tools/stats_tools.py  _write_compare_record()
+35.    └─ metabolomix/analysis/compare_table.py  record_tables()
+36.    └─ metabolomix/analysis/stats_records.py  write_stats_record()
 
 ## dataset_pca
 
@@ -249,30 +261,41 @@ TSV の契約は `docs/output_format/dataset.md` の 11.4。
 18. │  ├─ [パスなし] metabolomix/analysis/alignment_qc.py  remembered()
 19. │  ├─ [最後の結果なし] metabolomix/analysis/alignment_qc.py  find_split_pairs()
 20. │  ├─ [パスあり] metabolomix/analysis/alignment_qc.py  read_qc_file()
-21. │  └─ metabolomix/analysis/alignment_qc.py  usable_merge_groups()
-22. ├─ [merge_split=true] metabolomix/analysis/feature_search.py  merged_feature_stats()
-23. │  ├─ metabolomix/analysis/feature_search.py  feature_stats()
-24. │  └─ metabolomix/analysis/feature_search.py  merged_results()
-25. │     ├─ metabolomix/analysis/feature_search.py  merged_dataset()
-26. │     │  └─ metabolomix/analysis/alignment_qc.py  merge_matrix_columns()
-27. │     └─ metabolomix/analysis/feature_search.py  retest_merged()
-28. │        ├─ metabolomix/analysis/stats/data.py  from_dataset()
-29. │        ├─ metabolomix/analysis/stats/data.py  merge_feature_columns()
-30. │        ├─ metabolomix/analysis/stats/spec_v2.py  run_spec_v2()
-31. │        └─ metabolomix/analysis/stats_results.py  as_two_group()
-32. ├─ [DomainError（select_results、統計を付けるときの merge_plan・merged_feature_stats が送出）] metabolomix/tools/_contrast_choice.py  contrast_envelope()
-33. ├─ metabolomix/analysis/feature_search.py  result_summaries()
-34. ├─ metabolomix/analysis/result_state.py  dataset_fingerprint()
-35. └─ metabolomix/tools/dataset_analysis_tools.py  _curation_note()
-36.    ├─ metabolomix/curation/apply.py  arf2_for_mztab()
-37.    └─ metabolomix/curation/apply.py  flags_for_arf2()
+21. │  ├─ metabolomix/analysis/alignment_qc.py  usable_merge_groups()
+22. │  └─ metabolomix/analysis/signal_groups.py  units_for()
+23. │     ├─ metabolomix/analysis/signal_groups.py  groups_of()
+24. │     └─ metabolomix/analysis/signal_groups.py  merge_units()
+25. ├─ metabolomix/analysis/signal_groups.py  groups_of()
+26. ├─ [merge_split=true] metabolomix/analysis/feature_search.py  merged_feature_stats()
+27. │  ├─ metabolomix/analysis/feature_search.py  feature_stats()
+28. │  └─ metabolomix/analysis/feature_search.py  merged_results()
+29. │     ├─ metabolomix/analysis/feature_search.py  merged_dataset()
+30. │     │  └─ metabolomix/analysis/alignment_qc.py  merge_matrix_columns()
+31. │     └─ metabolomix/analysis/feature_search.py  retest_merged()
+32. │        ├─ metabolomix/analysis/stats/data.py  from_dataset()
+33. │        ├─ metabolomix/analysis/stats/data.py  merge_feature_columns()
+34. │        ├─ metabolomix/analysis/stats/spec_v2.py  run_spec_v2()
+35. │        └─ metabolomix/analysis/stats_results.py  as_two_group()
+36. ├─ [DomainError（select_results・merged_feature_stats が送出）] metabolomix/tools/_contrast_choice.py  contrast_envelope()
+37. ├─ metabolomix/analysis/feature_search.py  result_summaries()
+38. ├─ [統計あり] metabolomix/tools/dataset_analysis_tools.py  _group_sums()
+39. │  ├─ metabolomix/analysis/feature_search.py  retest_merged()
+40. │  │  └─ metabolomix/analysis/signal_groups.py  sum_study()
+41. │  └─ metabolomix/analysis/signal_groups.py  sum_rows()
+42. ├─ metabolomix/analysis/signal_groups.py  block()
+43. ├─ metabolomix/analysis/result_state.py  dataset_fingerprint()
+44. └─ metabolomix/tools/dataset_analysis_tools.py  _curation_note()
+45.    ├─ metabolomix/curation/apply.py  arf2_for_mztab()
+46.    └─ metabolomix/curation/apply.py  flags_for_arf2()
 
 - `include_statistics=false` では `select_results` と統計の枝（`feature_stats` 〜 `result_summaries`）を通らない。
 - `select_results` は `dataset_compare` の結果（`compare` の記録）を対比ごとに 2 群の形に広げる（対比が複数なら ID は
   `result_id#contrast_id`、交互作用は除く）。`feature_stats` の行の `detected_units_a` / `detected_units_b` / `presence_p` /
   `detection_driven` は `as_two_group` が結果の行から写したもの。
-- `merge_split=true`: 目標照合は候補を数える前（`match_target` の前）に `merge_plan` を呼び、`match_target(merged_from=merge_map(...))`
-  が組を 1 つの候補（残す ID）として数え、その組だけを戻り値の `merge_split` に写す。窓検索は統計を付けるときだけ呼ぶ。検定の
+- `merge_split=true`: どちらの検索も最初に `merge_plan` を呼ぶ（割れの組に、較正の幅と RT で重なるスポットを足した同じ信号の単位。
+  `signal_groups.units_for`）。目標照合は `match_target(merged_from=merge_map(...))` が単位を 1 つの候補（残す ID）として数え、
+  その単位だけを戻り値の `merge_split` に写す。同じ信号の組（`signal_groups.groups_of`。異性体も入る）は行の `signal_group` 列と
+  戻り値の `signal_groups` に、統計があれば `_group_sums` が組の和で比較をやり直した値（`retest_merged(study_transform=...)`）を添える。検定の
   やり直し（`retest_merged`）は、結果の spec で `stats/data.py` `from_dataset()` → `merge_feature_columns()` →
   `spec_v2.run_spec_v2()` → `as_two_group()` を通す。
 - `estimate_rt_offset` は RT のずれを測るだけで判定には当てない（当てるのは `rt_offset_min` を渡したときの `match_target`）。
@@ -282,10 +305,11 @@ TSV の契約は `docs/output_format/dataset.md` の 11.4。
   `normalize_targets` が受けて使わない（ツールが `notes` に書く）。廃止した引数 `ppm_offset` は、MCP の呼び出しなら
   `core/retired_arguments.py` `install()` が外して `notes` に書く。
 - 効かない引数は誤りにせず `notes` に書くだけ: 窓検索の `rt_offset_min`（照合には通さず、形は検める）、目標照合の
-  `sort="intensity"`、`merge_split=false` と一緒の `alignment_qc_path`（読まない）。
-- `select_results` と、統計を付けるときの `merge_plan`（窓検索）・`merged_feature_stats` が送出した `DomainError` は、ツールが
+  `sort="intensity"`、`merge_split=false` と一緒の `alignment_qc_path`（読まない）。`alignment_qc_path` と `merge_split` は統計が
+  無くても同じ信号の組に効くので、統計の無い窓検索でも効かない引数ではない。
+- `select_results` と `merged_feature_stats` が送出した `DomainError` は、ツールが
   それぞれの呼び出しの直後に `contrast_envelope` で封筒にする（対比を省いた曖昧さなら `needs_input`〔`argument="contrast_id"`〕、
-  未知の対比や `FEATURE_MERGE_UNAVAILABLE` などは `mztab_error`）。目標照合が照合の前に呼ぶ `merge_plan` の誤りは、目標の誤りと
+  未知の対比や `FEATURE_MERGE_UNAVAILABLE` などは `mztab_error`）。最初に呼ぶ `merge_plan` の誤りは、目標の誤りと
   同じく直に `mztab_error`。
 - `rule.targets` の表示用の丸め（理論 m/z を 4 桁）は `_rule_targets()` で、`rule_hash` はその前の値から作る。
 

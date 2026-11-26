@@ -125,10 +125,17 @@
   },
   "result_id": "cmp_X",
   "rule_hash": "5648d7cf64f271b2b24f7e251a2dbeaa3e41eab7fd5ae4871342dda7a20ae3c0",
+  "signal_groups": {
+   "members": "",
+   "n_groups": 0,
+   "n_touched": 0,
+   "rt_overlap_min": 0.1,
+   "schema": "signal-groups.v1"
+  },
   "status": "success",
   "subject_source": "injection",
   "test": "moderated_t",
-  "top": "contrast_id\tfeature_id\tname\tid_evidence\tdetected_ref\tdetected_test\tlog2fc\tci_low\tci_high\tq\tverdict\nRA_vs_HC\t1\tCholine\tmsms_matched\t\t\t0.8361\t0.6745\t0.9976\t2.89e-07\tchanged",
+  "top": "contrast_id\tfeature_id\tname\tid_evidence\tsignal_group\tdetected_ref\tdetected_test\tlog2fc\tci_low\tci_high\tq\tverdict\nRA_vs_HC\t1\tCholine\tmsms_matched\t\t\t\t0.8361\t0.6745\t0.9976\t2.89e-07\tchanged",
   "verdict_rule": {
    "equivalence_fc": 1.2,
    "equivalence_log2": 0.263034,
@@ -231,13 +238,14 @@
   "warnings": []
  },
  "search_targets": {
-  "candidates": "target_id\tfeature_id\tadduct\tadduct_tier\ttheoretical_mz\tmz\tppm\tppm_calibrated\trt\tdelta_rt\tevidence\tid_evidence\tsme_rank\tannotated_name\tannotated_inchikey\tqualified\treasons\tmerged_from\nt1\t1\t[M]+\t1\t104.107\t104.107\t0.0\t0.0\t1.2\t0.0\tsme_match\tmsms_matched\t1\tCholine\tOEYIOHPDSNJKLS-UHFFFAOYSA-N\ttrue\t\t",
+  "candidates": "target_id\tfeature_id\tadduct\tadduct_tier\ttheoretical_mz\tmz\tppm\tppm_calibrated\trt\tdelta_rt\tevidence\tid_evidence\tsme_rank\tannotated_name\tannotated_inchikey\tqualified\treasons\tmerged_from\tsignal_group\nt1\t1\t[M]+\t1\t104.107\t104.107\t0.0\t0.0\t1.2\t0.0\tsme_match\tmsms_matched\t1\tCholine\tOEYIOHPDSNJKLS-UHFFFAOYSA-N\ttrue\t\t\t",
   "merge_split": {
    "alignment_qc_sha256": null,
    "bh_population": {},
    "enabled": true,
    "groups": [],
    "n_groups": 0,
+   "n_split_groups": 0,
    "recomputed": [],
    "renamed": {},
    "source": "find_split_pairs"
@@ -314,6 +322,13 @@
     }
    ]
   },
+  "signal_groups": {
+   "members": "",
+   "n_groups": 0,
+   "n_touched": 0,
+   "rt_overlap_min": 0.1,
+   "schema": "signal-groups.v1"
+  },
   "stats": "feature_id\tresult_id\tstatus\tlog2fc\tp\tq\tmean_a\tmean_b\tdetected_a\tdetected_b\tdetected_units_a\tdetected_units_b\tpresence_p\tdetection_driven\tmerged_from\n1\tcmp_X\ttested\t0.8361\t9.643e-08\t2.893e-07\t11.1\t19.78\t\t\t\t\t\t\t",
   "stats_source": {
    "dataset_hash": "X",
@@ -350,21 +365,29 @@
   ]
  },
  "search_window": {
-  "features": "feature_id\tmz\trt\tevidence\tid_evidence\tname\tinchikey\tadduct\tn_sme\tontology\tn_detected\tnormalized\tmsi_level\tinchikey_ambiguity\n1\t104.107\t1.2\tsme\tmsms_matched\tCholine\tOEYIOHPDSNJKLS-UHFFFAOYSA-N\t[M]1+\t1\t\t\t\t\t\n2\t184.0733\t1.25\tnone\tunannotated\t\t\t\t0\t\t\t\t\t\n3\t500.2\t5.0\tnone\tunannotated\t\t\t\t0\t\t\t\t\t",
+  "features": "feature_id\tmz\trt\tevidence\tid_evidence\tname\tinchikey\tadduct\tn_sme\tontology\tn_detected\tnormalized\tmsi_level\tinchikey_ambiguity\tsignal_group\n1\t104.107\t1.2\tsme\tmsms_matched\tCholine\tOEYIOHPDSNJKLS-UHFFFAOYSA-N\t[M]1+\t1\t\t\t\t\t\t\n2\t184.0733\t1.25\tnone\tunannotated\t\t\t\t0\t\t\t\t\t\t\n3\t500.2\t5.0\tnone\tunannotated\t\t\t\t0\t\t\t\t\t\t",
   "merge_split": {
    "alignment_qc_sha256": null,
    "bh_population": {},
    "enabled": true,
    "groups": [],
    "n_groups": 0,
+   "n_split_groups": 0,
    "recomputed": [],
    "renamed": {},
-   "source": null
+   "source": "find_split_pairs"
   },
   "notes": [
    "差次的結果（2 群比較）が 1 件も無いので統計を付けていない（dataset_compare を実行すると付く）。"
   ],
   "results": [],
+  "signal_groups": {
+   "members": "",
+   "n_groups": 0,
+   "n_touched": 0,
+   "rt_overlap_min": 0.1,
+   "schema": "signal-groups.v1"
+  },
   "stats": "",
   "stats_source": {
    "dataset_hash": "X",

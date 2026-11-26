@@ -1284,19 +1284,21 @@ def result_summaries(ds, results: list[dict]) -> list[dict]:
 
 def merge_plan(ds, *, alignment_qc_path: str | None = None, dataset_hash: str | None = None,
                field: str = "alignment_qc_path") -> dict:
-    """まとめる割れの群を決める。``{"source", "groups", "skipped", "alignment_qc_sha256"}``。
+    """1 つにまとめる同じ信号の単位を決める。``{"source", "groups", "split_groups", "skipped", "alignment_qc_sha256"}``。
 
-    群は `alignment_qc` の `merge_groups`（互いに最も近い mergeable な 2 スポット）だけで、
-    ここでは足さない・広げない（`analysis_spec` の `features.merge_split` と同じ規則・同じ実装）。
+    ``split_groups`` は `alignment_qc` の `merge_groups`（互いに最も近い mergeable な 2 スポット）。``groups`` は
+    同じ信号の単位（r2 の 4。`signal_groups.units_for`）: 割れの組に、較正の幅と RT `RT_OVERLAP_MIN` で重なるスポットを
+    足した部分（2 スポット以上。割れの組を含む部分は組の残す ID が先頭、ほかは信号の大きいスポット）。割れの組
+    だけの部分は組そのもの（`analysis_spec` の `features.merge_split` と同じ規則・同じ実装）。
     ``alignment_qc_path`` は `dataset_alignment_qc` が書いた JSON（今のデータセットの指紋で
     作ったものだけを受ける）。無ければ `dataset_alignment_qc` がこのデータセットに持たせた最後の結果
     （`alignment_qc.remembered`。データ・試料の表・除外が変わっていないものだけ）、それも無ければ
     その場で `find_split_pairs(ds)` を既定の閾値で回す。``source`` は `alignment_qc`（ファイル）・
     `last_alignment_qc`（最後の結果）・`find_split_pairs`（その場）。
-    ``groups`` は残す ID が先頭の並び、``skipped`` はデータセットに 2 つ揃わない群。
+    ``groups`` は残す ID が先頭の並び、``skipped`` はデータセットに 2 つ揃わない割れの組。
     ``dataset_hash`` は計算済みの `dataset_fingerprint(ds)`（任意）、``field`` はエラーに書く欄の名前。
     """
-    from metabolomix.analysis import alignment_qc
+    from metabolomix.analysis import alignment_qc, signal_groups
 
     if alignment_qc_path is None:
         last = alignment_qc.remembered(ds, dataset_hash=dataset_hash)
@@ -1310,8 +1312,8 @@ def merge_plan(ds, *, alignment_qc_path: str | None = None, dataset_hash: str | 
                                                dataset_hash=dataset_hash)
         source = "alignment_qc"
     usable, skipped = alignment_qc.usable_merge_groups(qc, ds.feature_ids)
-    return {"source": source, "groups": usable, "skipped": skipped,
-            "alignment_qc_sha256": sha256}
+    return {"source": source, "groups": signal_groups.units_for(ds, usable), "split_groups": usable,
+            "skipped": skipped, "alignment_qc_sha256": sha256}
 
 
 def merged_dataset(ds, groups) -> tuple[object, dict[str, list[str]]]:
@@ -1340,13 +1342,15 @@ def merged_dataset(ds, groups) -> tuple[object, dict[str, list[str]]]:
     return view, merged.merged_from
 
 
-def retest_merged(ds, result: dict, *, groups=()) -> dict:
+def retest_merged(ds, result: dict, *, groups=(), study_transform=None) -> dict:
     """比較の結果（`select_results` が `compare` の記録から展開したもの）を、割れをまとめた列で検定し直す。
 
     記録の spec（入力の除外・群の上書き・前処理・設計・対比・検定の設定）をそのまま使い、
     `from_dataset` で作った StudyData の割れた特徴の列を `merge_feature_columns` でまとめてから
     `run_spec_v2` に渡す（StudyData の source には spec の `input` が再適用されないので、ここで当てる）。
     BH の母集団はまとめた後の全特徴。個体・注入の対応は記録の `units` のまま（まとめても変わらない）。
+    ``study_transform``（StudyData → StudyData）を渡すと、まとめの代わりにそれを当てる（同じ信号の組の和。
+    `signal_groups.sum_study`）。
     戻り値は ``result`` の写しで、``results`` ``volcano`` ``statistics`` だけがやり直した値。元の記録が無い・
     まとめた行列で比較をやり直せないときは ``FEATURE_MERGE_UNAVAILABLE``（まとめる前の数字をまとめた後の
     顔で返さない）。
@@ -1367,7 +1371,9 @@ def retest_merged(ds, result: dict, *, groups=()) -> dict:
         study = from_dataset(ds, exclude_samples=inputs["exclude_samples"],
                              exclude_features=inputs["exclude_features"],
                              group_overrides=inputs["group_overrides"])
-        run = run_spec_v2(spec, merge_feature_columns(study, [list(g) for g in groups]))
+        study = (study_transform(study) if study_transform is not None
+                 else merge_feature_columns(study, [list(g) for g in groups]))
+        run = run_spec_v2(spec, study)
         analysis = next((a for a in run.get("analyses") or []
                          if a["analysis_id"] == record["analysis_id"]), None)
     except DomainError as exc:

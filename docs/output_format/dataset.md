@@ -459,8 +459,9 @@ output?, record, next, notes?}`。
   向きと log2fc を持たないので対比の行とは別の欄。
 - `top`: 対比ごとに `changed` の上位（q の小さい順。`top_n` 既定 10、50 を超える値は断らず 50 に下げて `notes` に書く。そのとき
   50 行で切った対比があれば `top_truncated: true` と `top_n_more`〔対比 → 載せなかった changed の行数〕、`f_top` で切った効果が
-  あれば `f_top_n_more`〔効果 → 行数〕）の TSV（`contrast_id feature_id name id_evidence detected_ref detected_test log2fc ci_low ci_high q
-  verdict`。`detected_*` は群ごとの検出〔検出した単位 / 群の単位。例 `6/6`〕で、検出状態が無ければ空）。`presence_top` は量を判定できない
+  あれば `f_top_n_more`〔効果 → 行数〕）の TSV（`contrast_id feature_id name id_evidence signal_group detected_ref detected_test log2fc ci_low
+  ci_high q verdict`。`signal_group` は行が入る同じ信号の組〔下の `signal_groups`。組に入らなければ空〕、`detected_*` は群ごとの検出
+  〔検出した単位 / 群の単位。例 `6/6`〕で、検出状態が無ければ空）。`presence_top` は量を判定できない
   行のうち `presence_verdict = changed` の上位（`presence_q` の小さい順。`contrast_id feature_id name id_evidence detected_ref detected_test
   presence_p presence_q`。倍率と q は持たない。該当が無ければ欄ごと無い。`top_n` で切れば `presence_top_n_more`）。`name` は
   表に出す名前: MS/MS がライブラリと一致した同定（`msms_matched`）は名前そのもの、それに届かない名前は
@@ -470,6 +471,14 @@ output?, record, next, notes?}`。
   `omnibus` か効果の名前）で、F が無い・該当が無ければ欄ごと無い。**全行は記録の表**（`record.tables` の `rows` と、F があれば
   `ftests`。`read_report(analysis_id=record.record_id, table="rows")` で読み戻す。列は「統計の記録と全行の表」の節）か、
   `result_id` からの書き出しで取る。
+- `signal_groups`（signal-groups.v1。r2 の 4）: 行はスポットのままだが、`top` の行が入る**同じ信号の組**を添える（ST003841 は同じ m/z
+  の小さいスポットを、MTBLS9365 は同じ組成式の 7 スポットの 1 つずつを読んで和を見なかった）。組の作り方・`members` の列・
+  `sums` の列は `mztab` トピック 13.8 の「同じ信号の組」と同じ（`sums` の 2 列目は `contrast_id`）。組の和は、組ごとに列を足した
+  行列（同じ物質の部分は試料ごとの大きい方、部分どうしは和。前処理の前の生の値）に同じ spec（前処理・設計・対比・検定）を当て直した
+  値で、`q_sum` の母集団は全組を足した後の全特徴。支配的なスポットの値（`*_dominant`）はこの比較の行そのもの。`{schema,
+  rt_overlap_min, n_groups, n_touched, members, sums, n_not_shown?}`（`members` は触れる組のうち 20 組まで）。全組は記録の表
+  `signal_groups` / `signal_group_sums`（組が無ければ書かない）。組を作れない・和で比べ直せないときは `notes` に書き、比較は返す。
+  割れたスポットはこの比較ではまとめない（まとめた行列で比べるなら `dataset_analysis_run` の `features.merge_split`）。
 - `bh_population.q_interpretation`: `discovery_fdr`（`p_adjust=bh` で `matrix` / `annotated`）・`fwer`（`bonferroni` / `holm`）・
   `unadjusted`（`none`）・`reproduction_only`（`reported`）。`p_adjust_method` は補正の方法（記録にも残る）。
 - `effect_size`（`log2_mean_difference` 既定 / `arithmetic_mean_ratio`）の定義は `effect_size_definition`（`name` と、全量の記録の
@@ -932,6 +941,7 @@ ci_high verdict_total clr_log2fc verdict_clr` の TSV（`changed` と `unchanged
 | `preprocess` | `features` | 読み込んだ全特徴 | `feature_id name id_evidence kept dropped_by n_units n_values n_detected n_gap_filled n_missing`。`dropped_by` は落とした段（`excluded`＝除外の指定、ほかは足切りの名前 `blank_ratio` / `detection` / `qc_rsd` / `d_ratio`、`other`）。数は残した特徴の個体（反復をまとめた単位）ごとで、`n_values` が値のある個体、`n_detected` が検出された個体、`n_gap_filled` が値はあるが検出されていない個体（gap-fill の埋め値）、`n_missing` が欠測。前提に `matrix_id`・`n_units`・`n_qc`・`detection_available`・`normalization` |
 | `compare`・`overview`・`analysis_run`（v2 の compare） | `rows`（`analysis_run` は解析 ID） | 全特徴 × 全対比 | `contrast_id feature_id name ontology inchikey id_evidence annotation_source msms_assigned msi_level reference test status reason effect_kind n_reference n_test n_units_reference n_units_test detected_reference detected_test gap_filled_reference gap_filled_test quantity_judgeable constant_in_group confounded mean_reference mean_test log2fc se ci_low ci_high ci_unavailable_reason statistic df p in_bh_population q presence_p presence_q presence_verdict verdict verdict_reason`。`n_*` は値のある個体、`n_units_*` は群の個体、`detected_*` は検出された個体、`gap_filled_*` は値はあるが検出されていない個体の数（検出状態が無ければ空欄）。`in_bh_population` はその行の p が補正の母集団に入ったか（入った行だけが q を持つ）。前提に `test`・`effect_size`・`ci_level`・`p_adjust_method`・`bh_population`（名前）・`bh_population_n_by_contrast`（対比ごとの母集団の数）・`n_not_judgeable_by_contrast`・`detection_available`・`min_detected_fraction`・`verdict_rule`・`subject_source`・`normalization`（正規化の段: `status`・`method`・`requested`・`reference`・係数の特徴）・`drift` |
 | `compare`・`overview` | `sensitivity` | 全特徴 × 全対比 | `contrast_id feature_id name id_evidence kind call_<方法>… log2fc_<方法>… q_<方法>…`（方法は前提の `methods`。先頭が使った正規化）。`kind` は判定の入れ替わり（`reversed` / `lost` / `gained`、無ければ空欄）。前提に `used`・`methods`・`not_computed` |
+| `compare` | `signal_groups` / `signal_group_sums`（同じ信号の組があるときだけ） | 全組の中のスポット / 全組 × 全対比 | `signal_group rank feature_id same_signal mz rt name id_evidence signal_share n_detected kinds` / `signal_group contrast_id n_members dominant_feature_id log2fc_sum q_sum verdict_sum log2fc_dominant q_dominant verdict_dominant`（`mztab` トピック 13.8）。前提に `schema`・`rt_overlap_min` |
 | 同上（F があるとき） | `ftests`（`analysis_run` は `<解析 ID>.ftests`） | omnibus と要因の効果 × 特徴 | `kind effect feature_id name id_evidence f df1 df2 f_p f_q`。`kind` は `omnibus` / `factorial`。`df2` が `inf` なのは事前分布の自由度が ∞ のとき（χ²(df1)/df1 の極限）、空欄は F を計算していない行 |
 | `pca` | `scores` / `loadings` | 個体（`set` = `fit`）と投影した QC（`qc_projected`）/ 軸に使った特徴 | `unit_id set group PC1 …` / `feature_id name id_evidence PC1 …`。前提に `scaling`・`imputation`・`explained_variance_ratio` |
 | `analysis_run` | `result`（JSON）と解析 ID ごとの表 | 結果の全量 / 解析の全行 | v2 の compare は上の `rows` と同じ列、composition は `<解析 ID>.clr` / `<解析 ID>.absolute`（`contrast_id feature_id` ＋比較の行の欄。`feature_id` はクラス）。v1 は `feature_id name id_evidence` ＋ v1 の行の欄（`reanalysis.md` §2。外部の行列は同定の列が空欄）。pca・plsda・correlate・集約の全量は `result` |

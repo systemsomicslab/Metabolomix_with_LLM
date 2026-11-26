@@ -705,8 +705,8 @@ def _read_alignment_qc(path_text: str, ds) -> tuple[dict, str]:
 def _merge_plan(normalized: dict, ds, data: dict) -> dict:
     """割れた 2 スポットを 1 列にまとめる（**recipe の前**。`data` の値・検出状態・特徴 ID を置き換える）。
 
-    まとめる群は `alignment_qc` の `merge_groups` の mergeable な組だけ（まとめの判断は
-    `alignment_qc` が持ち、ここでは足さない・広げない）。recipe の前にまとめるのは、割れの少数側が
+    まとめる群は同じ信号の単位（`signal_groups.units_for`: `alignment_qc` の `merge_groups` の mergeable な組に、
+    較正の幅と RT で重なるスポットを足した部分）。recipe の前にまとめるのは、割れの少数側が
     検出された試料の少ない列で、検出率の篩が落としてまとめを打ち消すのと、正規化（TIC・PQN・KNN）が
     1 つの物質を 1 列として見るため。まとめた列の検出状態は 2 スポットの「どちらかで検出」。
 
@@ -726,9 +726,13 @@ def _merge_plan(normalized: dict, ds, data: dict) -> dict:
     else:
         qc, data["files"]["alignment_qc"] = _read_alignment_qc(path, ds)
         source = "alignment_qc"
+    from metabolomix.analysis import signal_groups
+
     usable, skipped = alignment_qc.usable_merge_groups(qc, data["feature_ids"])
+    # 割れの組に、同じ信号のスポット（較正の幅と RT で重なる）を足した単位（r2 の 4。dataset_feature_search と同じ）
+    units = signal_groups.units_for(ds, usable)
     try:
-        merged = alignment_qc.merge_matrix_columns(data["values"], data["feature_ids"], usable,
+        merged = alignment_qc.merge_matrix_columns(data["values"], data["feature_ids"], units,
                                                    detected=data["detected"])
     except ValueError as exc:
         raise DomainError("ANALYSIS_INPUT_INVALID", str(exc),

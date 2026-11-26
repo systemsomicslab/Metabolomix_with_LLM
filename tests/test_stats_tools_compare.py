@@ -78,7 +78,7 @@ def test_two_groups_default_moderated_t_summary_shape(ds):
     assert c["large_changes"] >= 3
     assert c["presence"]["available"] is True
     lines = out["top"].splitlines()
-    assert lines[0].split("\t") == ["contrast_id", "feature_id", "name", "id_evidence", "detected_ref",
+    assert lines[0].split("\t") == ["contrast_id", "feature_id", "name", "id_evidence", "signal_group", "detected_ref",
                                     "detected_test", "log2fc", "ci_low", "ci_high", "q", "verdict"]
     assert c["verdict_reasons"].get("q_below_threshold", 0) == c["verdicts"]["changed"]
     assert sum(c["verdict_reasons"].values()) == 10

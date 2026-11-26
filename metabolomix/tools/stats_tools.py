@@ -207,7 +207,7 @@ def dataset_preprocess(
 
 #: 戻り値・記録の警告で、長い一覧を切るキー（エンジンの注意が持つ一覧）。
 _WARNING_LIST_KEYS = ("samples", "sample_ids", "unit_ids", "examples", "subjects")
-_TOP_COLUMNS = ["contrast_id", "feature_id", "name", "id_evidence", "detected_ref", "detected_test",
+_TOP_COLUMNS = ["contrast_id", "feature_id", "name", "id_evidence", "signal_group", "detected_ref", "detected_test",
                 "log2fc", "ci_low", "ci_high", "q", "verdict"]
 #: 量を判定できず、検出の比較が効果の行（presence_q の小さい順）の列。
 _PRESENCE_TOP_COLUMNS = ["contrast_id", "feature_id", "name", "id_evidence", "detected_ref", "detected_test",
@@ -537,25 +537,36 @@ def _detected(row: dict, side: str) -> str:
     return "" if detected is None or total is None else f"{detected}/{total}"
 
 
-def _top_table(ds, rows, cids, limit: int) -> tuple[str, dict[str, int]]:
-    """対比ごとに changed の上位（q の小さい順）を TSV（列名は 1 回）にする。無ければ空文字。
-    名前は `compare_table.identity_of` の `display_name`（MS/MS の一致に届かない名前は `m/z@RT（候補 X、MS1 のみ）`）、
-    `id_evidence` は同定の証拠の水準（msms_matched / msms_low_score / ms1_only / unannotated）。
-    `detected_ref` / `detected_test` は群ごとの検出（検出した単位 / 群の単位）。
-    2 つ目の戻り値は `limit` で載せきれなかった対比 → 行数（載せきれたら空）。"""
-    lines, more = [], {}
+def _top_rows(rows, cids, limit: int) -> tuple[list[dict], dict[str, int]]:
+    """対比ごとの changed の上位（q の小さい順に `limit` 件）と、載せきれなかった対比 → 行数。"""
+    out, more = [], {}
     for cid in cids:
         changed = [r for r in rows if r["contrast_id"] == cid and r["verdict"] == "changed"
                    and r["q"] is not None]
         changed.sort(key=lambda r: (r["q"], r["feature_id"]))
         if len(changed) > limit:
             more[cid] = len(changed) - limit
-        for r in changed[:limit]:
-            ident = compare_table.identity_of(ds, r["feature_id"])
-            lines.append("\t".join([cid, str(r["feature_id"]), _clean(ident["display_name"]), ident["id_evidence"],
-                                    _detected(r, "reference"), _detected(r, "test"),
-                                    _fmt(r["log2fc"]), _fmt(r["ci_low"]), _fmt(r["ci_high"]),
-                                    _fmt(r["q"], ".3g"), r["verdict"]]))
+        out.extend(changed[:limit])
+    return out, more
+
+
+def _top_table(ds, rows, cids, limit: int, group_of: dict | None = None) -> tuple[str, dict[str, int]]:
+    """対比ごとに changed の上位（q の小さい順）を TSV（列名は 1 回）にする。無ければ空文字。
+    名前は `compare_table.identity_of` の `display_name`（MS/MS の一致に届かない名前は `m/z@RT（候補 X、MS1 のみ）`）、
+    `id_evidence` は同定の証拠の水準（msms_matched / msms_low_score / ms1_only / unannotated）、`signal_group` は
+    同じ信号の組（`group_of`。組に入らなければ空。組の中身は戻り値の `signal_groups`）。
+    `detected_ref` / `detected_test` は群ごとの検出（検出した単位 / 群の単位）。
+    2 つ目の戻り値は `limit` で載せきれなかった対比 → 行数（載せきれたら空）。"""
+    lines = []
+    group_of = group_of or {}
+    shown, more = _top_rows(rows, cids, limit)
+    for r in shown:
+        ident = compare_table.identity_of(ds, r["feature_id"])
+        lines.append("\t".join([r["contrast_id"], str(r["feature_id"]), _clean(ident["display_name"]),
+                                ident["id_evidence"], group_of.get(str(r["feature_id"]), ""),
+                                _detected(r, "reference"), _detected(r, "test"),
+                                _fmt(r["log2fc"]), _fmt(r["ci_low"]), _fmt(r["ci_high"]),
+                                _fmt(r["q"], ".3g"), r["verdict"]]))
     return ("\n".join(["\t".join(_TOP_COLUMNS), *lines]) if lines else ""), more
 
 
@@ -660,6 +671,41 @@ def _matrix_not_found(matrix_id) -> str:
         "dataset_preprocess を実行し直して、その matrix_id を渡してください。")
 
 
+def _signal_groups(ds, study, spec, engine, entry, shown_ids, cids, notes) -> tuple[dict | None, list]:
+    """同じ信号の組（r2 の 4）: 戻り値の欄（`signal_groups.block`）と記録の表（全組の中身と、組の和の比較）。
+
+    組の和は、組ごとに列を足した行列（同じ物質の部分は大きい方）で同じ spec の比較をやり直した値（BH の母集団は
+    足した後の全特徴）。組を作れない・やり直せないときは `notes` に書いて比較は返す。"""
+    from metabolomix.analysis import feature_search, signal_groups
+
+    try:
+        plan = feature_search.merge_plan(ds, dataset_hash=entry.get("dataset_hash"))
+        info = signal_groups.groups_of(ds, split_groups=plan["split_groups"])
+    except DomainError as exc:
+        notes.append(f"同じ信号の組を作れなかった（{exc.code}）: {exc.message}")
+        return None, []
+    sums = None
+    if info["groups"]:
+        try:
+            run = spec_v2.run_spec_v2(spec, signal_groups.sum_study(study, info["groups"]))
+            summed = next(a["result"] for a in run["analyses"] if a.get("kind") == "compare")
+            sums = signal_groups.sum_rows(
+                info["groups"],
+                [(cid, [r for r in summed["rows"] if r["contrast_id"] == cid],
+                  [r for r in engine["rows"] if r["contrast_id"] == cid]) for cid in cids],
+                key="contrast_id")
+        except DomainError as exc:
+            notes.append(f"同じ信号の組の和で比べ直せなかった（{exc.code}）: {exc.message}")
+    meta = {"schema": signal_groups.SCHEMA, "rt_overlap_min": signal_groups.RT_OVERLAP_MIN}
+    tables = [stats_records.tsv_table("signal_groups", signal_groups.MEMBER_COLUMNS,
+                                      signal_groups.member_rows(ds, info["groups"]), meta=meta)] if info["groups"] else []
+    if sums is not None:
+        tables.append(stats_records.tsv_table("signal_group_sums", signal_groups.sum_columns("contrast_id"),
+                                              sums, meta=meta))
+    return {"block": signal_groups.block(ds, info, shown_ids, sums=sums, key="contrast_id"),
+            "of": info["of"]}, tables
+
+
 def _write_compare_record(holder, ds, entry, record, spec, summary, matrix_source: str,
                           extra_tables=()) -> dict:
     """比較の記録と全行の表（`rows` / `ftests` と、正規化の感度の `sensitivity`）を書く（親は行列の前処理の記録）。
@@ -745,8 +791,11 @@ def dataset_compare(
     method: "moderated_t"（既定）など（エンジンの検定）。welch / student / mannwhitney は 1 因子・共変量なし・ブロックなしだけで、
         2 因子の主効果・交互作用の F は moderated_t のときだけ出る。effect_size: "log2_mean_difference"（既定）/
         "arithmetic_mean_ratio"。log2fc は test − reference（正なら test が高い）。
-        割れたアライメントスポット（`dataset_alignment_qc`）はまとめずに比べるので、q はまとめる前の全スポットの母集団の値。
-        まとめた行列で比べるなら `dataset_analysis_run`（`features.merge_split` 既定 true）。
+        行はスポットのまま（割れたスポットもまとめない。q はまとめる前の全スポットの母集団の値。まとめた行列で比べるなら
+        `dataset_analysis_run` の `features.merge_split`）。top の行が入る**同じ信号の組**（較正の幅と RT 0.1 分で重なる
+        スポット・同じ組成式の異性体・割れの組）を `signal_groups` に添える: 組の中のスポット（信号の大きい順。先頭が支配的な
+        スポット）と、組の和で比べ直した log2fc・q・判定（足した後の全特徴の BH）を支配的なスポットの値と並べる。全組は記録の表
+        `signal_groups` / `signal_group_sums`。
     bh_population: 補正の母集団 "matrix"（既定）/ "annotated" / "reported"（reported_feature_ids の特徴だけ。ID が無ければ
         DATASET_BAD_REQUEST。reported 以外で渡した ID は使わず notes に書く）。
     p_adjust: 多重比較の補正 "bh"（既定。FDR）/ "bonferroni" / "holm"（FWER）/ "none"。q 列はこの方法の値で、戻り値と記録に
@@ -870,12 +919,15 @@ def dataset_compare(
     }
     summary = truncate_lists(json_safe(round_floats(summary)), _STEP_LIST_LIMIT,
                              keys=_WARNING_LIST_KEYS)
+    cids = [c["id"] for c in spec["comparisons"]]
+    # 上位の行が入る同じ信号の組（組の中のスポットと組の和）。全組は記録の表
+    shown_ids = [r["feature_id"] for r in _top_rows(engine["rows"], cids, top_n)[0]]
+    groups, group_tables = _signal_groups(ds, study, spec, engine, entry, shown_ids, cids, notes)
     written = _write_compare_record(holder, ds, entry, record, spec, summary, matrix_source,
-                                    extra_tables=[checked["table"]])
+                                    extra_tables=[checked["table"], *group_tables])
     if preprocess_record is not None:
         written = {**written, "preprocess_record": preprocess_record}
-    cids = [c["id"] for c in spec["comparisons"]]
-    top, top_more = _top_table(ds, engine["rows"], cids, top_n)
+    top, top_more = _top_table(ds, engine["rows"], cids, top_n, group_of=(groups or {}).get("of"))
     presence_top, presence_more = _presence_top_table(ds, engine["rows"], cids, top_n)
     f_top, f_top_more = _f_top_table(ds, engine, top_n)
     # 上限に下げた呼び出しで切った対比・効果があれば、切った印と行数（下げていなければ頼んだ件数どおり）
@@ -892,6 +944,7 @@ def dataset_compare(
         **({"presence_top": presence_top} if presence_top else {}),
         **({"f_top": f_top} if f_top else {}),
         **cut,
+        **({"signal_groups": groups["block"]} if groups is not None else {}),
         **({"notes": notes} if notes else {}),
         "record": written,
         "next": ("全行は記録の表（read_report(analysis_id=record.record_id, table=\"rows\")）にあり、result_id でも保持した"

@@ -422,8 +422,14 @@ def build(ds, normalized: dict, *, store, spot_query, arf2_path, dcl_path,
     partners = alignment_qc.split_partners(qc)
     # 判定（既定の特徴・走査）でも割れの組は 1 つの候補（dataset_feature_search の merge_split と同じ）
     merge = bool(normalized.get("merge_split"))
-    merged_map = (feature_search.merge_map(alignment_qc.usable_merge_groups(qc, ds.feature_ids)[0])
-                  if merge else None)
+    if merge:
+        from metabolomix.analysis import signal_groups
+
+        # 割れの組に、同じ信号のスポット（較正の幅と RT で重なる）を足した単位（r2 の 4）
+        merged_map = feature_search.merge_map(signal_groups.units_for(
+            ds, alignment_qc.usable_merge_groups(qc, ds.feature_ids)[0]))
+    else:
+        merged_map = None
     groups_hash = merge_groups_hash(list(merged_map.values())) if merge else None
     mz_array = feature_search._feature_mz_array(ds)
     unlimited = len(ds.feature_ids) * 16 + 1

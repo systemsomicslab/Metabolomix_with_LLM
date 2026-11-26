@@ -1,0 +1,223 @@
+"""同じ信号の組（`metabolomix.analysis.signal_groups`。r2 の 4 の後半）。fixture はテスト自身が作る。
+
+ST003841 は同じ m/z の小さいスポットを使い（支配的なスポットなら論文と合う）、MTBLS9365 は同じ組成式の 7 スポットの和を
+見なかった。ここでは組の作り方（同じ信号・異性体・割れ）、支配的なスポットの並び、組の和、照合と比較の戻り値を固定する。
+"""
+from __future__ import annotations
+
+import json
+
+import numpy as np
+import pytest
+
+from metabolomix.analysis import signal_groups
+from metabolomix.analysis.stats.data import StudyData, merge_feature_columns
+from metabolomix.core import session_state
+from metabolomix.mztab.dataset_state import DatasetState
+from tests.engine_chain import engine_compare
+
+KEY = "BTCSSZJGUNDROE-UHFFFAOYSA-N"
+
+
+@pytest.fixture(autouse=True)
+def reset_session():
+    session_state.session = session_state.AnalysisSession()
+    yield
+    session_state.session = session_state.AnalysisSession()
+
+
+def _ds(features: dict[str, dict], values: dict[str, list[float]], *, n_samples: int = 8) -> DatasetState:
+    """特徴（`mz`・`rt`・任意で `formula` `name` `adduct`）と試料ごとの値から DatasetState を作る（陽イオン）。"""
+    ds = DatasetState()
+    ids = list(features)
+    ds.feature_ids = ids
+    ds.feature_matrix = np.array([values[f] for f in ids], dtype=float)
+    ds.sample_names = ([f"ctrl_{i}" for i in range(n_samples // 2)]
+                       + [f"treat_{i}" for i in range(n_samples - n_samples // 2)])
+    ds.feature_metadata = {f: {"name": meta.get("name"), "mz": meta["mz"], "rt": meta["rt"],
+                               "formula": meta.get("formula"), "adduct": meta.get("adduct", "[M+H]+"),
+                               "inchikey": None, "inchikey_source": None}
+                           for f, meta in features.items()}
+    ds.feature_candidates = {}
+    ds.validation_result = {"ok": True, "errors": [], "warnings": []}
+    return ds
+
+
+def _flat(level: float, n: int = 8) -> list[float]:
+    return [level] * n
+
+
+def _info(ds, split=()):
+    return signal_groups.groups_of(ds, split_groups=split,
+                                   calibration={"schema": "mass-calibration.v1", "polarities": {}})
+
+
+# ---- 組の作り方 ----
+
+def test_co_eluting_spots_are_one_signal_and_the_dominant_comes_first():
+    ds = _ds({"a": {"mz": 300.0, "rt": 5.00}, "b": {"mz": 300.0005, "rt": 5.05}, "c": {"mz": 300.0, "rt": 5.50}},
+             {"a": _flat(10.0), "b": _flat(500.0), "c": _flat(50.0)})
+    info = _info(ds)
+    [group] = info["groups"]
+    # c は RT が 0.5 分離れ、組成式も無いので同じ信号でも異性体でもない
+    assert group["members"] == ["b", "a"] and group["kinds"] == ["co_eluting"]
+    assert group["same_signal"] == [["b", "a"]]
+    assert info["of"] == {"a": "sg1", "b": "sg1"}
+
+
+def test_isomers_share_a_group_but_not_a_signal():
+    ds = _ds({"i1": {"mz": 489.25, "rt": 3.0, "formula": "C24H40O7S"},
+              "i2": {"mz": 489.2502, "rt": 4.0, "formula": "C24H40O7S"},
+              "i3": {"mz": 489.2501, "rt": 6.0, "formula": "C24H40O7S"},
+              "other": {"mz": 489.2501, "rt": 8.0, "formula": "C25H44O6S"}},
+             {"i1": _flat(100.0), "i2": _flat(300.0), "i3": _flat(200.0), "other": _flat(1000.0)})
+    [group] = _info(ds)["groups"]
+    assert group["members"] == ["i2", "i3", "i1"] and group["kinds"] == ["isomer"]
+    assert group["same_signal"] == [["i2"], ["i3"], ["i1"]]
+
+
+def test_mass_window_and_polarity_and_exclusions_limit_the_groups():
+    ds = _ds({"a": {"mz": 300.0, "rt": 5.0}, "far": {"mz": 300.01, "rt": 5.0},        # 33 ppm 離れる
+              "x": {"mz": 400.0, "rt": 2.0}, "y": {"mz": 400.0, "rt": 2.0}},
+             {"a": _flat(1.0), "far": _flat(1.0), "x": _flat(1.0), "y": _flat(2.0)})
+    assert [g["members"] for g in _info(ds)["groups"]] == [["y", "x"]]
+    ds.excluded_features = {"y": "テスト"}
+    assert _info(ds)["groups"] == []
+
+
+def test_detected_signal_orders_members_and_ties_go_to_detections():
+    ds = _ds({"a": {"mz": 300.0, "rt": 5.0}, "b": {"mz": 300.0, "rt": 5.0}},
+             {"a": [100.0, 100.0, 100.0, 100.0, 0, 0, 0, 0], "b": [50.0] * 8})
+    # 信号の和は同じ（400）。検出の多い b が先
+    assert _info(ds)["groups"][0]["members"] == ["b", "a"]
+    # gap-fill の値は信号に数えない（検出の印があるとき）
+    ds.detected_mask = np.array([[True] * 4 + [False] * 4, [True] + [False] * 7])
+    ds.feature_matrix = np.array([[100.0] * 4 + [0.0] * 4, [50.0] * 8])
+    assert _info(ds)["groups"][0]["members"] == ["a", "b"]
+
+
+def test_split_pairs_join_the_signal_and_keep_their_head():
+    ds = _ds({"s1": {"mz": 650.6, "rt": 20.0}, "s2": {"mz": 650.604, "rt": 20.6},
+              "d": {"mz": 650.6, "rt": 20.05}},
+             {"s1": _flat(10.0), "s2": _flat(20.0), "d": _flat(30.0)})
+    alone = _info(ds, split=[["s2", "s1"]])
+    [group] = alone["groups"]
+    assert set(group["members"]) == {"s1", "s2", "d"} and "split" in group["kinds"]
+    # 割れの組を含む部分は、組の残す ID（s2）が先頭
+    assert signal_groups.merge_units(alone, [["s2", "s1"]]) == [["s2", "d", "s1"]]
+    # 割れの組がちょうど 1 つの部分なら、単位は組そのもの（並びも hash も変わらない）
+    ds2 = _ds({"s1": {"mz": 650.6, "rt": 20.0}, "s2": {"mz": 650.604, "rt": 20.6}},
+              {"s1": _flat(10.0), "s2": _flat(20.0)})
+    assert signal_groups.merge_units(_info(ds2, split=[["s1", "s2"]]), [["s1", "s2"]]) == [["s1", "s2"]]
+    # 同じ信号の部分（割れを含まない）は支配的なスポットが先頭
+    ds3 = _ds({"a": {"mz": 300.0, "rt": 5.0}, "b": {"mz": 300.0, "rt": 5.02}},
+              {"a": _flat(1.0), "b": _flat(9.0)})
+    assert signal_groups.merge_units(_info(ds3)) == [["b", "a"]]
+
+
+# ---- 組の和 ----
+
+def _study(ids, values, detected=None):
+    values = np.array(values, dtype=float)
+    return StudyData(values=values, detected=None if detected is None else np.array(detected, dtype=bool),
+                     sample_ids=[f"s{i}" for i in range(values.shape[0])], feature_ids=list(ids), samples=[])
+
+
+def test_merge_feature_columns_sum_adds_present_values():
+    study = _study(["a", "b", "c"], [[1.0, 2.0, 5.0], [np.nan, 3.0, 5.0], [np.nan, 0.0, 5.0]],
+                   detected=[[True, False, True], [False, True, True], [False, False, True]])
+    out = merge_feature_columns(study, [["a", "b"]], how="sum")
+    assert list(out.feature_ids) == ["a", "c"]
+    np.testing.assert_allclose(out.values[:, 0], [3.0, 3.0, np.nan])      # 行は試料。0 以下は無い値
+    assert out.detected[:, 0].tolist() == [True, True, False]
+    with pytest.raises(ValueError):
+        merge_feature_columns(study, [["a", "b"]], how="mean")
+
+
+def test_sum_study_takes_the_max_within_a_signal_then_adds_signals():
+    groups = [{"members": ["a", "a2", "b"], "same_signal": [["a", "a2"], ["b"]]}]
+    study = _study(["a", "a2", "b", "z"], [[10.0, 8.0, 1.0, 7.0], [4.0, 6.0, 2.0, 7.0]])
+    out = signal_groups.sum_study(study, groups)
+    assert list(out.feature_ids) == ["a", "z"]
+    np.testing.assert_allclose(out.values[:, 0], [11.0, 8.0])      # max(10, 8) + 1、max(4, 6) + 2
+
+
+# ---- 比較と照合の戻り値 ----
+
+def _isomer_dataset():
+    """同じ組成式の 3 スポット: 個々は逆向きに動くが、和は test で 2 倍になる（MTBLS9365 の形）。"""
+    rng = np.random.default_rng(1)
+    noise = lambda level: list(level * (1 + 0.02 * rng.standard_normal(8)))      # noqa: E731
+    features = {"i1": {"mz": 489.25, "rt": 3.0, "formula": "C24H40O7S", "name": "isomer 1"},
+                "i2": {"mz": 489.2502, "rt": 4.0, "formula": "C24H40O7S", "name": "isomer 2"},
+                "i3": {"mz": 489.2501, "rt": 6.0, "formula": "C24H40O7S", "name": "isomer 3"}}
+    values = {"i1": noise(1000.0)[:4] + noise(3000.0)[:4],
+              "i2": noise(800.0)[:4] + noise(400.0)[:4],
+              "i3": noise(200.0)[:4] + noise(600.0)[:4]}
+    for i in range(10):
+        features[f"bg{i}"] = {"mz": 200.0 + 13 * i, "rt": 1.0 + i}
+        values[f"bg{i}"] = noise(500.0)
+    ds = _ds(features, values)
+    ds.analysis_dir = None
+    return ds
+
+
+def test_compare_attaches_the_group_with_its_dominant_and_sum(tmp_path):
+    ds = _isomer_dataset()
+    ds.analysis_dir = str(tmp_path / "analysis")
+    session_state.session.dataset = ds
+    out = engine_compare("ctrl", "treat", preprocess={"group_levels": ["ctrl", "treat"]})
+    header, *rows = [line.split("\t") for line in out["top"].splitlines()]
+    top = [dict(zip(header, row)) for row in rows]
+    assert {r["feature_id"]: r["signal_group"] for r in top if r["feature_id"].startswith("i")} \
+        == {r["feature_id"]: "sg1" for r in top if r["feature_id"].startswith("i")}
+    block = out["signal_groups"]
+    assert block["schema"] == "signal-groups.v1" and block["n_groups"] == 1 and block["n_touched"] == 1
+    members = [line.split("\t") for line in block["members"].splitlines()]
+    assert members[0][:3] == ["signal_group", "rank", "feature_id"]
+    assert [m[2] for m in members[1:]] == ["i1", "i2", "i3"]                # 信号の大きい順（支配的が先）
+    [sum_row] = [dict(zip(block["sums"].splitlines()[0].split("\t"), line.split("\t")))
+                 for line in block["sums"].splitlines()[1:]]
+    assert sum_row["dominant_feature_id"] == "i1" and sum_row["n_members"] == "3"
+    # 和は 2000 → 4000（2 倍）。支配的なスポットそのもの（1000 → 3000）とは別の値
+    assert float(sum_row["log2fc_sum"]) == pytest.approx(1.0, abs=0.1)
+    assert float(sum_row["log2fc_dominant"]) == pytest.approx(np.log2(3.0), abs=0.1)
+    assert sum_row["verdict_sum"] == "changed"
+    assert out["record"]["tables"]["signal_groups"] == 3
+    assert out["record"]["tables"]["signal_group_sums"] == 1
+
+
+def test_target_on_two_co_eluting_spots_resolves_to_the_dominant():
+    from metabolomix.tools.dataset_analysis_tools import dataset_feature_search
+
+    ds = _ds({"small": {"mz": 104.0706, "rt": 1.20}, "big": {"mz": 104.0707, "rt": 1.25},
+              "bg": {"mz": 300.0, "rt": 3.0}},
+             {"small": _flat(50.0), "big": _flat(5000.0), "bg": _flat(10.0)})
+    session_state.session.dataset = ds
+    target = {"target_id": "gaba", "inchikey": KEY, "expected_mz": 104.0706, "adduct": "[M+H]+",
+              "rt_min": 1.2}
+    out = json.loads(dataset_feature_search(targets=[target], include_statistics=False))
+    [summary] = out["targets"]
+    # 2 スポットは同じ信号（ΔRT 0.05 分・同じ m/z）。1 つの候補と数え、支配的なスポットを選ぶ（ST003841）
+    assert summary["status"] == "resolved" and summary["selected_feature_id"] == "big"
+    assert summary["merged_from"] == ["big", "small"]
+    assert summary["signal_group"] == "sg1" and summary["group_dominant"] == "big"
+    assert out["signal_groups"]["n_touched"] == 1 and "sums" not in out["signal_groups"]
+    # 同じ信号をまとめないと、従来どおり 2 つの候補
+    plain = json.loads(dataset_feature_search(targets=[target], include_statistics=False, merge_split=False))
+    assert plain["targets"][0]["status"] == "needs_input"
+
+
+def test_feature_search_adds_group_sums_when_a_comparison_exists(tmp_path):
+    from metabolomix.tools.dataset_analysis_tools import dataset_feature_search
+
+    ds = _isomer_dataset()
+    ds.analysis_dir = str(tmp_path / "analysis")
+    session_state.session.dataset = ds
+    engine_compare("ctrl", "treat", preprocess={"group_levels": ["ctrl", "treat"]})
+    out = json.loads(dataset_feature_search(feature_ids=["i3"]))
+    rows = out["features"].splitlines()
+    assert rows[0].split("\t")[-1] == "signal_group" and rows[1].split("\t")[-1] == "sg1"
+    sums = out["signal_groups"]["sums"].splitlines()
+    assert sums[0].split("\t")[:2] == ["signal_group", "result_id"]
+    assert len(sums) == 2 and sums[1].split("\t")[3] == "i1"

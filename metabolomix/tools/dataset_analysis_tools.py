@@ -307,16 +307,46 @@ def _curation_note(ds) -> str | None:
             "食い違いうる。")
 
 
-def _target_summary(match: dict) -> dict:
-    """目標 1 件の判定（候補の行は TSV の側に 1 回だけ載せるので外す）。"""
+def _target_summary(match: dict, groups: dict) -> dict:
+    """目標 1 件の判定（候補の行は TSV の側に 1 回だけ載せるので外す）。`groups` は `signal_groups.groups_of`。
+
+    選んだ特徴が同じ信号の組に入れば、組（`signal_group`）と組の支配的なスポット（`group_dominant`）を添える。"""
     keys = ("target_id", "status", "reason", "selected_feature_id", "selected_adduct",
             "selected_evidence", "adduct_tier_used", "counts", "truncated")
     out = {key: match[key] for key in keys}
     if "merged_from" in match:
         out["merged_from"] = match["merged_from"]           # merge_split=true のときだけ
+    group_id = groups["of"].get(str(match["selected_feature_id"]))
+    if group_id is not None:
+        group = next(g for g in groups["groups"] if g["signal_group"] == group_id)
+        out["signal_group"] = group_id
+        out["group_dominant"] = group["members"][0]
     out["theoretical_mz"] = {adduct: _round(mz, 4)
                              for adduct, mz in match["theoretical_mz"].items()}
     return out
+
+
+def _group_sums(ds, results: list[dict], groups: dict, feature_ids: list[str], notes: list[str]) -> list[dict] | None:
+    """行に触れる同じ信号の組の和を、比較の結果ごとに検定し直した行（`signal_groups.sum_rows`）。
+
+    和の行列は全組を足したもの（BH の母集団は足した後の全特徴）。組に触れない・結果が無いなら None。
+    やり直せない結果は飛ばして `notes` に書く。"""
+    from metabolomix.analysis import feature_search, signal_groups
+
+    touched = signal_groups.touching(groups, feature_ids)
+    if not results or not touched:
+        return None
+    comparisons = []
+    for result in results:
+        rid = feature_search._result_id(result)
+        try:
+            redone = feature_search.retest_merged(
+                ds, result, study_transform=lambda study: signal_groups.sum_study(study, groups["groups"]))
+        except DomainError as exc:
+            notes.append(f"{rid} の同じ信号の組の和を検定し直せなかった: {exc.message}")
+            continue
+        comparisons.append((rid, redone["results"], result["results"]))
+    return signal_groups.sum_rows(touched, comparisons, key="result_id") if comparisons else None
 
 
 def _rule_targets(normalized: list[dict]) -> list[dict]:
@@ -380,12 +410,17 @@ def dataset_feature_search(
     中心を引いた値（窓の幅と比べる値。候補はこの絶対値の順）。目標の `ppm` は使わない（`notes`）。窓検索の `min_mz` / `max_mz` は
     実測の m/z で、較正を当てない。
 
+    同じ信号の組（r2 の 4）: `features` / `candidates` の末尾の `signal_group` は行が入る組（較正の幅と RT で重なるスポット・同じ
+    組成式の異性体・割れの組の連結成分）。`signal_groups` は行に触れる組の中のスポット（信号の大きい順。先頭が支配的なスポット）と、
+    統計があれば組の和で比べ直した log2fc・q・判定（`sums`。支配的なスポットそのものの値と並ぶ）。`targets[*]` は選んだ特徴の
+    `signal_group` と `group_dominant`。
+
     include_statistics: False なら比較の統計（`stats`・`stats_unmerged`・`results`・`stats_source`）を付けない（前処理などを
         決める前に群の差を見ないとき。既定 True）。
     result_ids: 統計を付ける 2 群比較。省略時は今も有効な 2 群比較の全部（古いものは使わず `notes` に挙げる）。ID は対比が 1 つなら
         `result_id`、複数なら `result_id#contrast_id`（交互作用の対比は使わない）。名指しした ID が無い・古いときは `missing_state`。
         差次的結果が 1 件も無ければ統計なしで返す。統計の付かない呼び出しでは、統計にだけ効く引数（`with_group_labels`・
-        `contrast_id`・`result_ids`、窓検索の `alignment_qc_path`・`merge_split=false`）を誤りにせず `notes` に書く。
+        `contrast_id`・`result_ids`）を誤りにせず `notes` に書く。
     contrast_id: `dataset_compare` の結果から使う対比を 1 つに絞る（その対比が無い結果は飛ばす）。どの結果にも無い対比・名指しと
         食い違う対比は `CONTRAST_REQUIRED` / `DATASET_BAD_REQUEST`。対比を選ばないと読めない曖昧さは `needs_input`
         （`argument="contrast_id"`、選択肢は対比の一覧）。
@@ -394,13 +429,14 @@ def dataset_feature_search(
         ほかの値は `DATASET_BAD_REQUEST`。
     with_group_labels: True（opt-in）なら `stats` の末尾に `comparison`（`<group_b>_vs_<group_a>`）・`group_a`・`group_b`・
         `log2fc_test_over_ref` を足す。既定 False では列は変わらない。
-    merge_split: True（既定）なら、割れたアライメントスポットの組（`dataset_alignment_qc` の `merge_groups`）を試料ごとの大きい方の
-        値で 1 列にまとめた行列で、差次的結果と同じ前処理・同じ検定・まとめた後の全特徴での BH をやり直した値を `stats` に出す
-        （組が 1 つでもあれば全行。組が無ければやり直さない）。目標照合でも組の 2 スポットを 1 つの候補と数える。まとめる前の値は
-        `stats_unmerged`、組は `merged_from`。やり直せないときは `FEATURE_MERGE_UNAVAILABLE`。False なら従来どおり。
-    alignment_qc_path: `dataset_alignment_qc` が今のデータセットで書いた JSON。省略時はこのハンドルで `dataset_alignment_qc` が
-        最後に出した結果（データ・試料の表・除外が変わっていないもの）、無ければその場で既定の閾値で探す（使った方は
-        `merge_split.source`）。`merge_split=False` では読まずに `notes` に書く。
+    merge_split: True（既定）なら、同じ信号のスポット（割れたアライメントスポットの組〔`dataset_alignment_qc` の `merge_groups`〕と、
+        較正の幅と RT 0.1 分で重なるスポット。異性体は入れない）を試料ごとの大きい方の値で 1 列にまとめた行列で、差次的結果と
+        同じ前処理・同じ検定・まとめた後の全特徴での BH をやり直した値を `stats` に出す（単位が 1 つでもあれば全行。無ければ
+        やり直さない）。目標照合でも単位のスポットを 1 つの候補と数える（同じ信号の 2 スポットなら信号の大きい方）。まとめる前の値は
+        `stats_unmerged`、単位は `merged_from`。やり直せないときは `FEATURE_MERGE_UNAVAILABLE`。False ならまとめない。
+    alignment_qc_path: `dataset_alignment_qc` が今のデータセットで書いた JSON（割れの組の出所。統計が無くても同じ信号の組に効く）。
+        省略時はこのハンドルで `dataset_alignment_qc` が最後に出した結果（データ・試料の表・除外が変わっていないもの）、無ければ
+        その場で既定の閾値で探す（使った方は `merge_split.source`）。`merge_split=False` では読まずに `notes` に書く。
     rt_offset_min: 目標照合の RT の窓の中心のずれ（分、任意）。中心を `rt_min + rt_offset_min` にする（幅 `rt_tol_min` と
         `candidates.delta_rt` 列は変えない）。`rt_min` のある目標にだけ効き、渡したときだけ `rule_hash` に入る。どの目標にも
         `rt_min` が無いとき・窓検索では使わずに `notes` に書く。有限の数でなければ `DATASET_BAD_REQUEST`。
@@ -455,7 +491,7 @@ def dataset_feature_search(
                            f"max_results は 1 以上の整数で指定してください: {max_results!r}",
                            {"field": "max_results"})
 
-    from metabolomix.analysis import feature_search, mass_calibration
+    from metabolomix.analysis import feature_search, mass_calibration, signal_groups
     from metabolomix.analysis.result_state import dataset_fingerprint
 
     payload: dict = {}
@@ -469,9 +505,16 @@ def dataset_feature_search(
     dataset_hash = dataset_fingerprint(ds)
     plan = None
     try:
+        if merge_split:
+            # 同じ信号の単位（割れの組＋較正の幅と RT で重なるスポット）。判定でも統計でも 1 つに数える
+            plan = feature_search.merge_plan(ds, alignment_qc_path=alignment_qc_path,
+                                             dataset_hash=dataset_hash)
+        groups = signal_groups.groups_of(ds, split_groups=plan["split_groups"] if plan else ())
         if targets is None:
             rows, truncated = feature_search.search_window(
                 ds, **window, max_results=max_results, sort=sort)
+            for row in rows:
+                row["signal_group"] = groups["of"].get(str(row["feature_id"]))
             if feature_ids is not None and not feature_ids:
                 notes.append("feature_ids=[] は「どの ID でもない」条件として扱った（0 件）。")
             for fid in (feature_ids or []):
@@ -484,7 +527,7 @@ def dataset_feature_search(
             if truncated:
                 notes.append(f"max_results={max_results} で打ち切った（ほか {truncated} 件）。"
                              "窓を狭めるか max_results を増やしてください。")
-            payload["features"] = _table(rows, feature_search.WINDOW_COLUMNS,
+            payload["features"] = _table(rows, feature_search.WINDOW_COLUMNS + ("signal_group",),
                                          digits=_WINDOW_DIGITS)
             stat_features = [row["feature_id"] for row in rows]
         else:
@@ -512,12 +555,8 @@ def dataset_feature_search(
                                  + ", ".join(without_rt) + "。")
             # 特徴の m/z 配列は 1 回だけ作り、全目標で使い回す
             mz_array = feature_search._feature_mz_array(ds)
-            merged_map = None
-            if merge_split:
-                # 割れたスポットの組は判定でも 1 つの候補（残す ID）として数える
-                plan = feature_search.merge_plan(ds, alignment_qc_path=alignment_qc_path,
-                                                 dataset_hash=dataset_hash)
-                merged_map = feature_search.merge_map(plan["groups"])
+            # 同じ信号の単位は判定でも 1 つの候補（残す ID）として数える
+            merged_map = feature_search.merge_map(plan["groups"]) if merge_split else None
             matches = [feature_search.match_target(ds, target, max_results=max_results,
                                                    mz_array=mz_array, merged_from=merged_map)
                        for target in normalized]
@@ -526,7 +565,9 @@ def dataset_feature_search(
                 notes.append(f"候補を目標ごとに max_results={max_results} 件で打ち切った"
                              f"（{', '.join(cut)}）。")
             candidates = [row for m in matches for row in m["candidates"]]
-            payload["targets"] = [_target_summary(m) for m in matches]
+            for row in candidates:
+                row["signal_group"] = groups["of"].get(str(row["feature_id"]))
+            payload["targets"] = [_target_summary(m, groups) for m in matches]
             # 系統的な RT のずれの推定（当てない。当てるなら rt_offset_min で呼び直す）
             payload["rt_offset"] = round_floats(
                 feature_search.estimate_rt_offset(ds, normalized, mz_array=mz_array,
@@ -535,10 +576,11 @@ def dataset_feature_search(
                 shown = [{**row, "merged_from": ";".join(row["merged_from"] or []) or None}
                          for row in candidates]
                 payload["candidates"] = _table(
-                    shown, feature_search.CANDIDATE_COLUMNS + ("merged_from",),
+                    shown, feature_search.CANDIDATE_COLUMNS + ("merged_from", "signal_group"),
                     digits=_CANDIDATE_DIGITS)
             else:
-                payload["candidates"] = _table(candidates, feature_search.CANDIDATE_COLUMNS,
+                payload["candidates"] = _table(candidates,
+                                               feature_search.CANDIDATE_COLUMNS + ("signal_group",),
                                                digits=_CANDIDATE_DIGITS)
             stat_features = list(dict.fromkeys(row["feature_id"] for row in candidates))
     except DomainError as exc:
@@ -585,26 +627,20 @@ def dataset_feature_search(
                              "（dataset_compare を実行すると付く）。")
             if contrast_id is not None:
                 ineffective.append(f"contrast_id={contrast_id!r}")
-    if not results:
-        if with_group_labels:
-            ineffective.append("with_group_labels=true")
-        if targets is None:
-            # 窓検索では割れのまとめは統計にだけ効く（目標照合では候補の数え方にも効く）
-            if alignment_qc_path is not None:
-                ineffective.append("alignment_qc_path")
-            if not merge_split:
-                ineffective.append("merge_split=false")
+    if not results and with_group_labels:
+        ineffective.append("with_group_labels=true")
     if ineffective:
         notes.append("比較の統計を付けていないので効かなかった引数: " + ", ".join(ineffective) + "。")
 
     merge_block: dict = {"enabled": merge_split}
+    group_sums = None
     if not include_statistics:
         if plan is not None:
-            # 目標照合の候補の数え方に使った割れの組（統計はやり直していない）
+            # 候補の数え方と組に使った同じ信号の単位（統計はやり直していない）
             wanted = set(stat_features)
             merge_block.update({
                 "source": plan["source"], "alignment_qc_sha256": plan["alignment_qc_sha256"],
-                "n_groups": len(plan["groups"]),
+                "n_groups": len(plan["groups"]), "n_split_groups": len(plan["split_groups"]),
                 "groups": [list(group) for group in plan["groups"] if wanted.intersection(group)]})
         payload["merge_split"] = merge_block
     else:
@@ -614,11 +650,6 @@ def dataset_feature_search(
                                                  with_labels=with_group_labels)
         else:
             try:
-                if plan is None and results and stat_features:
-                    # 窓検索で統計を付けないなら割れを探さない（行列全体を掃くので）
-                    plan = feature_search.merge_plan(ds, alignment_qc_path=alignment_qc_path,
-                                                     dataset_hash=dataset_hash)
-                plan = plan or {"source": None, "groups": [], "alignment_qc_sha256": None}
                 merged = feature_search.merged_feature_stats(ds, stat_features, results,
                                                              groups=plan["groups"],
                                                              with_labels=with_group_labels)
@@ -630,7 +661,7 @@ def dataset_feature_search(
             merge_block.update({
                 "source": plan["source"],
                 "alignment_qc_sha256": plan["alignment_qc_sha256"],
-                "n_groups": len(plan["groups"]),
+                "n_groups": len(plan["groups"]), "n_split_groups": len(plan["split_groups"]),
                 "groups": list(merged["touched"].values()),
                 "renamed": merged["renamed"],
                 "recomputed": list(merged["results"]),
@@ -666,6 +697,9 @@ def dataset_feature_search(
             payload["stats"] = _table(stats, columns, digits=digits, significant=_STATS_SIGNIFICANT)
         payload["merge_split"] = merge_block
         payload["results"] = feature_search.result_summaries(ds, results)
+        group_sums = _group_sums(ds, results, groups, stat_features, notes)
+    # 同じ信号の組（r2 の 4）: 行に触れる組の中のスポット（支配的なスポットが先頭）と、統計があれば組の和
+    payload["signal_groups"] = signal_groups.block(ds, groups, stat_features, sums=group_sums, key="result_id")
     if targets is not None:
         from metabolomix.analysis.analysis_spec import merge_groups_hash
 

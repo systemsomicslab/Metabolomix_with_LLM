@@ -1039,8 +1039,8 @@ def dataset_claim_evidence(spec: dict, dataset_handle: str | None = None,
         代わりに `lipid_species`。同位体の標識のある内部標準の名前は `FEATURE_TARGET_INVALID`）・`scan`（`ppm` と `rt_tol_min` の
         水準のリスト、任意で `adduct_tiers`。全組で走査する）・`msms`（`{top_n, rules, mz_tol_ppm}`。`rules` は msms-rules.v1 で
         target は書かない。`mz_tol_ppm` は任意で、前駆体の窓に重ねる ppm の絞り込み）・`relations`（`rt_window` / `mz_tol` /
-        `min_r`）・`max_candidates`（既定 50）・`merge_split`（既定 true。割れたスポットの組を 1 つの候補と数え、MS/MS の合否は
-        どちらかのスポットが `qualified` なら合格と数える）・`rt_offset_min`（任意。RT の窓の中心のずれ。`dataset_feature_search`
+        `min_r`）・`max_candidates`（既定 50）・`merge_split`（既定 true。同じ信号のスポット〔割れの組と、較正の幅と RT 0.1 分で重なる
+        スポット〕を 1 つの候補と数え、MS/MS の合否はどれかのスポットが `qualified` なら合格と数える）・`rt_offset_min`（任意。RT の窓の中心のずれ。`dataset_feature_search`
         と同じ意味で、既定の特徴と走査の全変種に効き、幅は変えない）。質量の窓は読み込んだデータの較正の中心と幅
         （`dataset_feature_search` と同じ。`ppm_offset`・`target.ppm` は使わず `notes`）。`scan.ppm` を挙げれば、その幅で較正の
         中心のまわりを走査する（省けば較正の幅だけ。`scans[].ppm` は `"calibrated"`）。各欄の規則と `rule_hash` への入り方は
@@ -1258,7 +1258,7 @@ def dataset_novel_candidates(spec: dict, dataset_handle: str | None = None) -> s
       変わっていなければ〕、無ければその場で探す）。
     - `{"analysis_spec", "analysis_id"}`（analysis-spec.v1 だけ。v2 の結果は `dataset_compare` の `result_id` で渡す）。割れの
       まとめは spec の `features.merge_split` が決め、ハンドルの最後の結果は使わない。
-    割れたアライメントスポットの組は 1 候補に数え、統計はまとめた行列で検定し直した値。効かない設定は誤りにせず `notes` に書く
+    同じ信号のスポット（割れの組と、較正の幅と RT で重なるスポット）は 1 候補に数え、統計はまとめた行列で検定し直した値。効かない設定は誤りにせず `notes` に書く
     （analysis_spec で選んだ解析が `correction=none` なら、q が無いので候補が出ないことも）。任意の `labels`（外部の印の TSV。
     列と件数を足すだけで、並び・件数・除外・`rule_hash` は変えない）の形、行の欄（`ppm_calibrated` は較正の中心を引いた誤差）、
     `theoretical_mz_source` の意味は `docs_read(topic="reanalysis", section="質量精度")`。spec の `ppm`・`ppm_offset` は使わない

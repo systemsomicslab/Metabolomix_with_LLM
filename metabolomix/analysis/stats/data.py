@@ -526,15 +526,18 @@ def from_dataset(ds, *, exclude_samples=(), exclude_features=(),
                      polarity_runs=polarity_runs, internal_standards=standards)
 
 
-def merge_feature_columns(study: StudyData, groups: list[list[str]]) -> StudyData:
+def merge_feature_columns(study: StudyData, groups: list[list[str]], *, how: str = "max") -> StudyData:
     """割れた特徴の組ごとに列を 1 本へまとめた StudyData の写し（`study` は変えない）。
 
     試料ごとに組の中の**大きい方**の値（NaN・0 以下は「無い」とみなし、有る値の最大。全部無ければ NaN）、
+    `how="sum"` なら有る値の**和**（同じ信号の組の和。別の物質〔異性体〕の列を足すときに使う。`signal_groups`）、
     `detected` は組の OR、残す ID は組の先頭（まとめた列は先頭の位置に置く）。行列に無い ID は飛ばし、
     残りが 1 つ以下ならまとめない。組どうしが特徴を共有すれば STUDY_DATA_INVALID。
     割れのまとめの規則は `alignment_qc.merge_matrix_columns`（`feature_search.merged_dataset` が使う）と
     同じ形で、「0 以下は無い」だけを足している。
     """
+    if how not in ("max", "sum"):
+        raise ValueError(f"how は max か sum: {how!r}")
     ids = [str(f) for f in study.feature_ids]
     position = {fid: i for i, fid in enumerate(ids)}
     seen: set[str] = set()
@@ -561,7 +564,10 @@ def merge_feature_columns(study: StudyData, groups: list[list[str]]) -> StudyDat
         block = values[:, cols]
         block = np.where(np.isfinite(block) & (block > 0), block, np.nan)
         with np.errstate(all="ignore"):
-            values[:, cols[0]] = np.fmax.reduce(block, axis=1)
+            if how == "sum":
+                values[:, cols[0]] = np.where(np.isfinite(block).any(axis=1), np.nansum(block, axis=1), np.nan)
+            else:
+                values[:, cols[0]] = np.fmax.reduce(block, axis=1)
         if det is not None:
             det[:, cols[0]] = det[:, cols].any(axis=1)
         drop.update(cols[1:])

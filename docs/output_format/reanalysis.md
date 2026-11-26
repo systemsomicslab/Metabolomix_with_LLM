@@ -191,9 +191,11 @@
 | `bh_population` | `matrix` | `matrix`（その解析の行列で検定できた全特徴）・`reported`（報告する特徴だけ）・`annotated`（SME のある特徴 = `ds.feature_candidates` に候補のある特徴だけ）。検定できない特徴は母集団に入れない。`annotated` の母集団の外の特徴は報告しても `q` は null。まとめた特徴は元のどちらかに SME があれば母集団に入る。外部の行列では `correction=bh` の解析に `annotated` は使えない（`ANALYSIS_SPEC_INVALID`。`correction=none` なら `notes` に書いて進む） |
 | `thresholds` | すべて `null` | `p`・`q` は「未満」、`fc` は `|log2fc| ≥ log2(fc)`。null の閾値は見ない |
 
-**割れたスポットのまとめ（`features.merge_split`、既定 true）。** 真なら recipe の前（定量行列と検出状態を読んだ直後）に、
-§9 の `merge_groups`（互いに最も近い mergeable な組。常に 2 スポット）を試料ごとの大きい方の値（NaN は無視）の 1 列に
-まとめる。列の ID は受け持ちの多い側（同数なら小さい ID。§9）、検出状態は「どちらかで検出」。recipe はまとめた行列に
+**同じ信号のまとめ（`features.merge_split`、既定 true）。** 真なら recipe の前（定量行列と検出状態を読んだ直後）に、
+同じ信号の単位を試料ごとの大きい方の値（NaN は無視）の 1 列にまとめる。単位は §9 の `merge_groups`（互いに最も近い
+mergeable な組）に、較正の幅と RT 0.1 分で重なるスポットを足した部分（`mztab` トピック 13.8 の「同じ信号の組」の
+`co_eluting` と `split`。異性体はまとめない。r2 の 4）。列の ID は、割れの組を含む単位はその組の受け持ちの多い側（同数なら
+小さい ID。§9）、ほかは信号の大きいスポット。検出状態は「どれかで検出」。recipe はまとめた行列に
 当たる（`bh_population=matrix` の母集団もまとめた後の数）。
 
 - 組は `features.alignment_qc` に渡した `dataset_alignment_qc` の JSON から、無ければその場で `find_split_pairs`（既定の値）を
@@ -759,13 +761,13 @@ spec:
 
 | 欄 | 意味 |
 |---|---|
-| `default_selection` | `target` をそのまま当てた目標照合（`dataset_feature_search` と同じ規則。ただし割れの組はいつも `find_split_pairs` を既定の閾値で回したもの。§9 の「最後の結果はハンドルに持つ」）。`status` が `resolved` なら `selected_feature_id` が規則で選んだ既定の特徴、決まらなければ `needs_input`（`reason`）。割れたスポットの組（§9 の `merge_groups`）は 1 つの候補として数え、`selected_feature_id` は残す ID、`merged_from` にその組（それ以外は null。走査も同じ）。`counts` は下の表（組は 1 つと数え、MS/MS の合否はどちらかのスポットが `qualified` なら 1） |
+| `default_selection` | `target` をそのまま当てた目標照合（`dataset_feature_search` と同じ規則。ただし割れの組はいつも `find_split_pairs` を既定の閾値で回したもの。§9 の「最後の結果はハンドルに持つ」）。`status` が `resolved` なら `selected_feature_id` が規則で選んだ既定の特徴、決まらなければ `needs_input`（`reason`）。同じ信号の単位（§9 の `merge_groups` に、較正の幅と RT 0.1 分で重なるスポットを足したもの。`dataset_feature_search` の `merge_split` と同じ）は 1 つの候補として数え、`selected_feature_id` は残す ID、`merged_from` にその単位（それ以外は null。走査も同じ）。`counts` は下の表（組は 1 つと数え、MS/MS の合否はどちらかのスポットが `qualified` なら 1） |
 | `scans` | 走査ごとの判定（`counts` は `default_selection` と同じ意味）と、候補の特徴 ID |
 | `candidates` | 全走査の候補の和（特徴の並び順）。`evidence`（`sme_match` など、走査で見えたもの）・`adducts`・`scans`（どの走査で見えたか。組の片方だけが質量の窓に入ったときに足した相手は `merge_partner`）・`split`（下）・`msms`・`relations`。`msms` は spot_id = SMF_ID の照合の上位 `top`（`library_msms_qualify` の候補の表と同じ欄。`passes_dbs_cutoffs`・種の欄も同じ条件で）と `qualify`（`target_rank`・`top1_is_target` を含む）、使った前駆体の窓 `window`（`mz_tol`・`mz_window`・`mz_tol_ppm`・`mz_center_ppm`）、スポットに MS-DIAL の注釈があれば `msdial_name`・`msdial_rank`・`top_differs_from_msdial`。ライブラリが無ければ `{"status": "no_library", "spectrum_available": ...}`。データセットの同定が LBM だけ（記憶が `lbm_only`）なら照合に使える MSP が無く、候補ごとに `{"status": "not_evaluable", "reason": "lbm_only", "spectrum_available": ...}`（理由の文は束の `msms_not_evaluable_reason` に 1 回だけ）。MS/MS が無い・索引の崩れはその `status`。`spectrum_available` は代表スペクトルの有無で、ライブラリの有無によらず spot を照会して決める: `true`=ある、`false`=照会して無かった（`not_found` で `reason` が `no_spectrum`）、`null`=分からない（`not_found` の `reason` `no_arf2` / `no_dcl`・`spot_not_found`・`dcl_precursor_mismatch`・`spot_id_not_integer`、ハンドルに `.arf2` / `.dcl` が無いとき） |
 | `truncated` | `max_candidates` で打ち切った候補の数（`output_path` を省いて候補を切った戻り値では意味が違う。下の「戻り値」） |
 | `notes` | 効かずに捨てた spec の設定とその理由（`rt_min` の無い `target` の `rt_offset_min`・`ppm_offset`・`target.ppm`）。無ければ欄ごと無い |
 | `rule` / `rule_hash` | 正規化した spec とその hash。spec の `merge_split`（既定 true）は真のときだけ `rule` に載り、`rule_hash` には判定でまとめた組の hash も入る。目標は付加体の層を解決した正規化後のもの（層と理論 m/z が hash に入る。陽イオンで分子式を渡し `adduct_tiers` を省いた目標の既定の層は `dataset_feature_search` と同じで、`[M+CH3OH+H]+`・`[M+H-2H2O]+` を含む）、`msms` があれば既定を埋めた MS/MS の規則（§4）が hash に入る |
-| `merge_split` / `merge_groups_hash` | 割れの組を判定で 1 つの候補にしたか（spec の `merge_split`）と、その組（§9 の `merge_groups`）の hash（false なら null） |
+| `merge_split` / `merge_groups_hash` | 同じ信号の単位を判定で 1 つの候補にしたか（spec の `merge_split`）と、その単位の hash（単位が §9 の `merge_groups` の組そのものなら従来の組の hash と同じ。false なら null） |
 | `input_fingerprint` | `dataset_hash`（データの指紋）・`library_sha256` |
 
 `counts`（`default_selection` と `scans[]`。どれも特徴の一意な件数）:
