@@ -60,6 +60,44 @@ MS/MS を同定確度の根拠にするときの読み方（ツールの戻り�
 
 同定の実体は**候補集合**。同一化合物が複数アダクト・複数極性・in-source fragment として別 feature に現れうるので、名前1件を確定同定として扱わない。mzTab-M 経路では SME が1特徴に複数行を持ち、`rank` 1 は代表にすぎない（`lipidmix://docs/output-format/mztab` §13）。異性体は分離条件で決まり、名前では決まらない。
 
+### 12.7 同定の証拠の水準（`id_evidence`。`metabolomix/analysis/identity_evidence.py`）
+
+同定は「名前」と「証拠の水準」の組で持つ。MS-DIAL は、MS/MS がライブラリと閾値を超えて一致した名前と、一致が弱い名前
+（`low score:`）、MS/MS を使わず m/z と RT だけで合わせた名前（`no MS2:` / `w/o MS2:`）を、同じ名前の欄に並べる。名前だけを
+読むと、弱い候補を確かな同定として扱ってしまう（r2 の再解析の 7 本のうち複数で起きた）。
+
+| 水準 | 意味 |
+|---|---|
+| `msms_matched` | MS/MS がライブラリと閾値を超えて一致した（MS-DIAL の判定） |
+| `msms_low_score` | MS/MS はあるが、一致が弱い（閾値に届かない） |
+| `ms1_only` | MS/MS を使わず、m/z と RT だけで合わせた |
+| `curated` | キュレーションで置き換えた（`curation_submit` の `assign`） |
+| `unannotated` | 名前も InChIKey も無い（内部だけ。差の書き出しの行は InChIKey を持つので出ない） |
+
+決め方（上から先に当てはまったもの）:
+
+1. キュレーションで置き換えた → `curated`（差の書き出しと根拠バンドルだけ）。
+2. `library_msms_qualify(spot_id=…)` で、今の同定（InChIKey の先頭ブロックか脂質の種）と同じ物質を目標に判定し直した →
+   `qualified` は `msms_matched`、`not_qualified` は `msms_low_score`（戻り値の `identity_update`、`changed: true`）。名前と InChIKey は
+   MS-DIAL の同定のまま（水準だけを変える）。別の物質を目標にした判定は、`qualified` でも同定も水準も変えない（`changed: false` と
+   `other_candidate_matched`。低スコアの取り違えを別の物質の確かな同定に格上げしない。置き換えるのは `curation_submit` の assign だけ）。
+   `not_evaluable` も変えない。
+3. 名前も InChIKey（最良証拠・曖昧でない SML・SME の 1 位）も無い → `unannotated`。名前が無く InChIKey だけの同定は 4〜7 で決める。
+4. **MS-DIAL の判定の欄**（mzTab-M の SML の `opt_global_spectrum_matched` / `opt_global_ms2_presence`。`.arf2` は代表の
+   `is_spectrum_match` と MS/MS の有無から同じ欄を作る）: 一致が真 → `msms_matched`、一致が偽で MS/MS がある → `msms_low_score`、
+   どちらも偽 → `ms1_only`。
+5. 名前の印: `low score:` → `msms_low_score`、`no MS2:` / `w/o MS2:` → `ms1_only`、`unsettled:` / `w/o MS1:` →
+   `msms_low_score`（大文字小文字・空白の有無・`wo` と `w/o` を問わない。脂質名の読み取りが外す印と同じ広さ）。
+6. 判定の欄も印も無く、SME の同定がある → `msms_matched`（判定の欄を持たない古い mzTab-M。脂質の弱い一致はここでは区別できない）。
+7. それ以外（名前か InChIKey だけ）→ `ms1_only`。
+
+**脂質（研究室 MSP と LBM）の名前は、一致が弱くても MS/MS が無くても印を付けない**（r2 の MTBLS6965 で確認: 一致が偽の行が
+陽イオン 99・陰イオン 318 あり、どれも名前に印が無い）。印の無い名前を確かな名前と読まない。判定の欄を名前の印より先に読むのはこのため。
+名前を出す出力はどれもこの水準を並べる: `load_dataset` の要約（「同定の水準」の行）・`dataset_overview`（`counts.id_evidence` と
+上位の表）・`dataset_compare` の `top` / `presence_top` / `f_top` と全行の表・`dataset_feature_search`（窓と目標の行の `id_evidence`）・
+差の書き出し（契約 v2 の `id_evidence` 列）・根拠バンドル（evidence-v4 の注釈の行）。要約の表（概観と比較の上位）の `name` は、
+`msms_matched` に届かない名前を `m/z@RT（候補 X、MS1 のみ）` / `m/z@RT（候補 X、MS/MS の一致が弱い）` と書く。
+
 ## 13. mzTab-M 経路の同定は別トピック
 
 §12 は `.arf2` / `.pai2` 由来の注釈（脂質名・MSI ヒューリスティック）を扱う。mzTab-M 経路では同定の出所が SME 行と SML 行の 2 つに割れ、`msi_level` は常に空欄（Level 2 の要件が噛み合わない）。定義は `lipidmix://docs/output-format/mztab` §13。

@@ -95,6 +95,32 @@ def make_two_polarity_source(root: Path) -> dict:
     return {"root": root, "negative": neg, "positive": pos}
 
 
+def explicit_sheet(root, request: dict | None = None) -> dict:
+    """`sample_manifest` を省いた単位に、旧来の既定（生データのフォルダの `sample-manifest.tsv`。無ければ
+    null＝表なし）を明示した要求の写し。
+
+    受付は省いた `sample_manifest` を尋ねる（`SAMPLE_MANIFEST_REQUIRED`。r2 の 11）ので、既定の表を前提に
+    書いたテストはここで明示する。
+    """
+    import copy as _copy
+
+    out = _copy.deepcopy(request or {})
+    root = Path(root)
+
+    def _pick(raw_dir: str):
+        base = root if raw_dir in (".", "") else root / raw_dir
+        if (base / "sample-manifest.tsv").is_file():
+            return "sample-manifest.tsv" if raw_dir in (".", "") else f"{raw_dir}/sample-manifest.tsv"
+        return None
+
+    if isinstance(out.get("units"), list):
+        for unit in out["units"]:
+            unit.setdefault("sample_manifest", _pick(unit.get("raw_dir") or "."))
+    else:
+        out.setdefault("sample_manifest", _pick("."))
+    return out
+
+
 def two_polarity_request(**shared) -> dict:
     """`make_two_polarity_source` のフォルダを指す 2 極性の要求。"""
     return {"units": [{"polarity": "negative", "raw_dir": "neg"},
@@ -592,6 +618,7 @@ class PipelineHarness:
             source = self.source(source_name)
             request = {"save_project": save_project, "timeout_s": timeout_s}
         request.update(extra_request or {})
+        request = explicit_sheet(source["root"], request)
         self._pending_options = {"scenario": scenario, **launch_options}
         entry = service.start_pipeline if launch else service.plan_pipeline
         receipt = entry(source["root"], request, request_id=request_id)

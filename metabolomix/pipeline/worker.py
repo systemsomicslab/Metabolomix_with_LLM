@@ -42,8 +42,12 @@ def run_worker(pipeline_path: Path) -> dict:
     `WORKER_IN_JOB` の警告が残る（`engine.worker_in_job_warning`）。
     """
     from metabolomix.core.process_control import current_job_state
+    from metabolomix.core.version import capture_build_info
     from metabolomix.pipeline.engine import run_engine
     from metabolomix.pipeline.service import build_handlers  # Task18が実装する
+
+    # この worker が動かすコードの版を起動の時に 1 度だけ測る（run の記録と受領に書く）。
+    capture_build_info()
 
     handlers = build_handlers()
     # 切り離し起動で Job から抜けきれたか（何段目の Job でも）を自分で確かめて記録に残す。

@@ -102,13 +102,15 @@ def test_target_without_any_identifier_still_names_inchikey():
 def test_inchikey_targets_are_byte_identical_to_before():
     [t] = normalize_targets([{"target_id": "c1", "inchikey": GABA_KEY, "formula": "C4H9NO2",
                               "rt_min": 1.2}], dataset_polarity="positive")
+    # r2 の 4 で目標の ppm を質量の窓 mz_window（データの較正。較正が無ければ中心 0・幅 10）に替えた
+    # （旧 1c44a07e… / 33131cfe…）
     assert sorted(t) == ["adduct_tiers", "applicable", "expected_mz", "formula", "inchikey_block",
-                         "name", "polarity", "ppm", "rt_min", "rt_tol_min", "target_id",
+                         "mz_window", "name", "polarity", "rt_min", "rt_tol_min", "target_id",
                          "theoretical_mz"]
-    assert rule_hash([t]) == "1c44a07e577acede3e79209ad348daba9eb4a288dd4bc74f5e71d465f649e4e6"
+    assert rule_hash([t]) == "e8cfefaa8e23ded5ef0711389e19d388b854486ec6fd9a49bbbd7c13a7defff4"
     t2 = normalize_targets([{"target_id": "c2", "inchikey": GABA_KEY, "expected_mz": 104.0706,
                              "adduct": "[M+H]+"}], dataset_polarity=None)
-    assert rule_hash(t2) == "33131cfe7e1b022b54412d0d6d10b0fe8a7bfdfcf947f65a4ef3cfd30082b7f1"
+    assert rule_hash(t2) == "6797eccdb3aa5a4864e4cb5862b8b9f71e50dc3c4d64293543cde3ca7455c582"
 
 
 def test_inchikey_matching_output_is_unchanged():
@@ -122,9 +124,15 @@ def test_inchikey_matching_output_is_unchanged():
     out = match_target(ds, t, max_results=20)
     assert out["status"] == "resolved" and out["selected_feature_id"] == "1"
     assert canonical_hash(out) == PINNED_MATCH_HASH
+    # 較正が無ければ窓は中心 0・幅 10 で、照合は前と同じ（ppm_calibrated の列を除けば前の値）
+    stripped = {**out, "candidates": [{k: v for k, v in r.items() if k != "ppm_calibrated"}
+                                      for r in out["candidates"]]}
+    assert canonical_hash(stripped) == "9f4f16e347287e8aa4954efc00ad32fdde7454f3af5be9c6c1d350358752f409"
 
 
-PINNED_MATCH_HASH = "114bf20c06306d0e2e79fdc6d938da8331c4590319dfcb3d7f863b615f7f11e4"
+# r2 の 12 で候補の行に id_evidence を足した（その列を除けば前の値 114bf20c… と同じ）。r2 の 4 で
+# ppm_calibrated を足した（その列を除けば 9f4f16e3… と同じ）
+PINNED_MATCH_HASH = "2696f0da135459c9b4a8005c533a78b701ab5df0abc5c22a4dfaf545ff27a87e"
 
 
 # ---------- 種の目標の照合 ----------

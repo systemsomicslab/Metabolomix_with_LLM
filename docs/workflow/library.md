@@ -69,7 +69,7 @@ store は元ファイルの sha256 をキーにした SQLite キャッシュで�
 13. │  └─ metabolomix/library/tools.py  _measured_spectrum()
 14. │  │  └─ metabolomix/dcl/reader.py  deserialize_dcl()
 15. │  │  └─ metabolomix/dcl/reader.py  get_msms_by_precursor()
-16. │  └─ metabolomix/library/matching.py  score_candidates()
+16. │  └─ metabolomix/library/matching.py  score_candidates()（`mz_tol_ppm` の中心は、データセットがあれば `analysis/mass_calibration.py` `center_ppm()` の較正）
 17. │  │  └─ metabolomix/library/defaults.py  pick_tol()
 18. │  │  └─ metabolomix/analysis/spectral_match.py  fix_mass_tolerance()（前駆体の窓）
 19. │  │  └─ metabolomix/library/store.py  LibraryStore.candidates()

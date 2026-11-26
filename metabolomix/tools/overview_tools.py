@@ -13,12 +13,13 @@ import json
 
 from mcp.types import ToolAnnotations
 
-from metabolomix.analysis import overview, stats_records, stats_results
+from metabolomix.analysis import compare_table, identity_evidence, overview, stats_records, stats_results
 from metabolomix.analysis.dataset_export import exploratory_reason
 from metabolomix.analysis.result_state import dataset_fingerprint
 from metabolomix.analysis.stats import pca as stats_pca
 from metabolomix.analysis.stats import quality, spec_v2
 from metabolomix.analysis.stats.composition import composition
+from metabolomix.analysis import normalization_summary
 from metabolomix.analysis.stats.confounding import confounding_report
 from metabolomix.analysis.stats.data import from_dataset, polarity_samples
 from metabolomix.analysis.stats.preprocess import runs_remedy
@@ -151,10 +152,9 @@ def _counts(ds, study, prepared) -> dict:
     for s in study.samples:
         if s.include:
             roles[s.role or "unknown"] = roles.get(s.role or "unknown", 0) + 1
-    levels = {"msms": 0, "ms1": 0, "none": 0}
-    for fid in ds.feature_ids:
-        levels[overview.id_level(ds, fid)] += 1
-    return {"samples_by_role": roles, "n_features": len(ds.feature_ids), "id_levels": levels}
+    # 同定の証拠の水準ごとの特徴の数（MS-DIAL の判定。名前だけで確かな同定と読まない）
+    levels = identity_evidence.level_counts(ds)
+    return {"samples_by_role": roles, "n_features": len(ds.feature_ids), "id_evidence": levels}
 
 
 def _compare(ds, study, prepared, config, inputs, comps):
@@ -169,19 +169,20 @@ def _compare(ds, study, prepared, config, inputs, comps):
                                           make_current=False, origin="overview")
 
 
-def _write_record(holder, entry, oid, matrix_id, settings, summary) -> dict:
+def _write_record(holder, entry, oid, matrix_id, settings, summary, tables=()) -> dict:
+    """概観の記録を書く。`tables` は中の比較の全行の表（`rows` / `ftests`。比較を回したときだけ）。"""
     try:
         reports_dir = mcp_core._resolve_report_dir(holder)
         written = stats_records.write_stats_record(
             reports_dir, "overview",
             inputs={"dataset_hash": entry.get("dataset_hash"), "matrix_id": matrix_id, "result_id": oid},
             parent_ids=[entry["record_id"]] if entry.get("record_id") else [],
-            settings=settings, summary=summary)
+            settings=settings, summary=summary, tables=tables)
     except DomainError as exc:
         return {"written": False, "reason": f"{exc.code}: {exc.message}"}
     except OSError as exc:
         return {"written": False, "reason": f"OSError: {exc}"}
-    return {"written": True, "record_id": written["record_id"], "path": written["path"]}
+    return stats_records.written_info(written)
 
 
 def _texts(section: dict) -> dict:
@@ -310,13 +311,17 @@ def build_overview_payload(holder, *, top_n: int = 5, embedded: bool = False, to
             record = _compare(ds, study, prepared, config, inputs, comps)
         except DomainError as exc:
             omitted = f"{exc.code}: {exc.message}"
+    # 正規化の確かめ（r2 の 3）: 内部標準が群で動くか、ほかの正規化で同じ対比がどう変わるか（品質の段の事実）
+    checked = (normalization_summary.evaluate(ds, study, record["spec"], prepared, record["engine"]["rows"])
+               if record is not None else None)
 
     q_note = None if verdict != "poor" else "品質 Q1 が poor のため参考"
     q_sec = overview.quality_facts(rsd=rsd, failed=failed, detection=detection,
                                    drift=drift, confounding=conf, replicate_warnings=replicates,
                                    verdict=verdict, reasons=reasons, n_qc=len(prepared.qc_ids),
                                    n_blank=n_blank, drift_note=drift_note, drift_rerunnable=drift_rerunnable,
-                                   pca_id=pca_rec["result_id"] if pca_rec else None, replicate_blocks=blocks)
+                                   pca_id=pca_rec["result_id"] if pca_rec else None, replicate_blocks=blocks,
+                                   normalization=checked)
     g_sec = overview.global_facts(pca_result=pca_result, labels=labels, record=record, plan=plan,
                                   omitted=omitted, quality_note=q_note, exploratory=exploratory)
 
@@ -365,8 +370,10 @@ def build_overview_payload(holder, *, top_n: int = 5, embedded: bool = False, to
     reg = overview.register_overview(ds, result_id=oid, matrix_id=prepared.matrix_id, sections=sections,
                                      parents=[prepared.matrix_id, ids["compare"], ids["pca"]],
                                      settings=json_safe(settings))
+    tables = ([*compare_table.record_tables(ds, record["engine"], steps=prepared.steps), checked["table"]]
+              if record else [])
     written = _write_record(holder, entry, oid, prepared.matrix_id, json_safe(settings),
-                            json_safe(round_floats(reg["facts"])))
+                            json_safe(round_floats(reg["facts"])), tables)
     payload = {
         "status": "success",
         "overview_id": oid,
@@ -383,8 +390,7 @@ def build_overview_payload(holder, *, top_n: int = 5, embedded: bool = False, to
         "note": _NOTE.format(oid=oid),
     }
     if capped_from is not None:
-        payload["notes"] = [_cap_note(capped_from, mode=plan["mode"] if record else None,
-                                      levels=plan["levels"], matrix_id=prepared.matrix_id)]
+        payload["notes"] = [_cap_note(capped_from, mode=plan["mode"] if record else None)]
     return json_safe(payload)
 
 
@@ -440,26 +446,20 @@ def dataset_overview(top_n: int = 5, dataset_handle: str | None = None) -> str:
     return json_payload(payload)
 
 
-def _cap_note(requested: int, *, mode: str | None, levels: list[str] | None = None,
-              matrix_id: str | None = None) -> str:
-    """`top_n` を上限に下げたことの注記。全行の引き方は比較の回し方（`group_plan` の mode）で変わる。
+def _cap_note(requested: int, *, mode: str | None) -> str:
+    """`top_n` を上限に下げたことの注記。全行は概観の記録の隣の表（中の比較の `rows` と、多群なら `ftests`）。
 
-    - `two`: 上位は 1 対比の行なので、概観の比較（`result_ids.compare`）を特徴検索・書き出しに名指しして引ける。
-    - `multi`: 上位は moderated F の q（`f_q`）の順。書き出し・特徴検索は対比ごとの行なので F の順の残りは返らない。
-      F 検定の表は `dataset_compare(output_path=...)` が `<stem>.ftests.tsv` に書く。概観と同じ F の母集団になるのは
-      概観の行列（`matrix_id`）を全群（`levels`）で比べたときだけなので、その呼び出しを書いたとおりに挙げる
-      （`matrix_id` を省いた dataset_compare は、このハンドルで dataset_preprocess が最後に作った行列を使う）。
+    - `two`: 上位は 1 対比の行。記録の表 `rows` と、概観の比較（`result_ids.compare`）を特徴検索・書き出しに名指しして引ける。
+    - `multi`: 上位は moderated F の q（`f_q`）の順。記録の表 `ftests`（概観と同じ F の母集団）に全行がある。
     - None: 比較を回していない（群が 1 つ・完全交絡・品質の段だけ）。引き方は書かない。
     """
     head = f"top_n={requested} は上限の {_TOP_N_MAX} に下げた（戻り値を肥大させない）。"
     if mode == "two":
-        return head + ("全行は result_ids.compare を dataset_feature_search（result_ids に名指し）・"
-                       "dataset_export_differential（result_id）で引ける。")
+        return head + ("全行は記録の表（read_report(analysis_id=record.record_id, table=\"rows\")）にあり、"
+                       "result_ids.compare を dataset_feature_search（result_ids に名指し）・"
+                       "dataset_export_differential（result_id）でも引ける。")
     if mode == "multi":
-        call = (f"dataset_compare(groups={json.dumps(list(levels or []), ensure_ascii=False)}, "
-                f"matrix_id={json.dumps(matrix_id)}, output_path=...)")
-        return head + (f"多群の上位は moderated F の q（f_q）の順で、載せなかった行は {call} が書く F 検定の表"
-                       "（<stem>.ftests.tsv の f_q）で引ける（matrix_id は概観の行列。省くとこのハンドルで "
-                       "dataset_preprocess が最後に作った行列で比べるので、F の母集団と f_q が概観と違いうる。"
-                       "対比ごとの行は result_ids.compare を dataset_feature_search に名指し）。")
+        return head + ("多群の上位は moderated F の q（f_q）の順で、載せなかった行は記録の F 検定の表"
+                       "（read_report(analysis_id=record.record_id, table=\"ftests\")。概観と同じ F の母集団）にある。"
+                       "対比ごとの行は表 rows か、result_ids.compare を dataset_feature_search に名指し。")
     return head

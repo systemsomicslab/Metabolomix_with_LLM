@@ -79,12 +79,27 @@ def test_changed_input_is_reloaded(pos_mztab):
     assert _open(pos_mztab)["reused_base"] is False
 
 
-def test_handle_limit(monkeypatch, tmp_path, pos_mztab):
+def test_handle_limit_evicts_and_reloads(monkeypatch, tmp_path, pos_mztab):
+    """上限はメモリに置くデータセットの数。超えたら古いものを追い出し、使うときに記録から読み直す（r2 の 8）。"""
     use_config(monkeypatch, tmp_path, {"server.max_dataset_handles": 1})
-    _open(pos_mztab)
+    first = _open(pos_mztab)["dataset_handle"]
+    second = _open(pos_mztab)["dataset_handle"]
+    assert {h.handle_id for h in handles.registry.list()} == {first, second}
+    assert handles.registry.peek(first).loaded_dataset is None       # 追い出した
+    again = handles.registry.get(first).dataset                         # 読み直す
+    assert again is not None and len(again.feature_ids) == 3
+    assert handles.registry.peek(second).loaded_dataset is None      # 今度は second を追い出した
+
+
+def test_handle_limit_refuses_when_nothing_can_be_evicted(monkeypatch, tmp_path, pos_mztab):
+    """記録の無いハンドル（`session.dataset = ds` など）は追い出さないので、それで埋まっていれば断る。"""
+    use_config(monkeypatch, tmp_path, {"server.max_dataset_handles": 1})
+    handles.registry.add(handles.DatasetHandle(object(), polarity=None, polarity_source=None,
+                                               source={"kind": "session"}))
     err = _open(pos_mztab)
     assert err["error"]["code"] == "DATASET_HANDLE_LIMIT"
-    assert len(err["error"]["details"]["open_handles"]) == 1
+    # 閉じるよう勧めず、ほかのハンドルの ID も並べない（PM レビューの 7）
+    assert "open_handles" not in err["error"]["details"] and "dataset_close" not in err["error"]["message"]
 
 
 def test_close_then_list_and_get(pos_mztab):

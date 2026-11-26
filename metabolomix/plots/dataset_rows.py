@@ -23,9 +23,8 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
-from metabolomix.analysis import sample_manifest
+from metabolomix.analysis import identity_evidence, sample_manifest
 from metabolomix.analysis.dataset_analysis import included_sample_indices
-from metabolomix.arf2.match_results import name_prefix
 from metabolomix.core.atomic_io import DomainError
 from metabolomix.curation import flags as curation_flags
 from metabolomix.curation import suggest as curation_suggest
@@ -110,19 +109,19 @@ def _catalog(ds, index: dict[int, int]) -> list[dict]:
 
 
 def _msms(ds, index: dict[int, int]) -> dict[int, bool] | None:
-    """スポットごとの MS/MS の裏付け。証拠の欄（`msms_assigned`）を持たないデータセットは None。
+    """スポットごとの MS/MS の裏付け＝同定の証拠の水準が `msms_matched`（MS/MS がライブラリと閾値を超えて一致。
+    `identity_evidence`）。MS/MS があるだけ（`low score`。脂質は印が付かない）は裏付けに数えない。
 
-    `.arf` のどれかのセルが MS/MS を持ち、かつ Name が `no MS2:` / `w/o MS2:` で始まらない
-    （接頭辞は照合結果ではなく `.arf2` の Name に付く）。assign 済みでも元のスペクトルの有無で判断する。
+    MS-DIAL の判定の欄（`.arf2` の `msms_assigned`、mzTab-M の SML の `opt_global_spectrum_matched`）を 1 つも持たない
+    データセットは None（水準を名前の印と SME の有無からしか決められず、裏付けとは言えない）。assign 済みでも元の
+    スペクトルの判定で読む。
     """
-    if not any("msms_assigned" in (ds.feature_metadata or {}).get(fid, {}) for fid in ds.feature_ids):
+    metadata = ds.feature_metadata or {}
+    annotations = getattr(ds, "feature_annotations", None) or {}
+    if not any("msms_assigned" in metadata.get(fid, {})
+               or (annotations.get(fid) or {}).get("spectrum_matched") is not None for fid in ds.feature_ids):
         return None
-    out = {}
-    for sid in index:
-        meta = _meta(ds, sid, index)
-        out[sid] = bool(meta.get("msms_assigned")) and name_prefix(meta.get("name") or "") not in (
-            "no MS2", "w/o MS2")
-    return out
+    return {sid: identity_evidence.id_evidence(ds, ds.feature_ids[index[sid]]) == "msms_matched" for sid in index}
 
 
 def _curation(ds, *, apply_curation: bool, exclude_auto_likely_wrong: bool, caveats: list) -> dict:
@@ -224,7 +223,31 @@ def resolve_selection(ds, items, *, apply_curation: bool = True, exclude_auto_li
     except ValueError as exc:
         raise _bad(str(exc)) from exc
     _attach_feature_ids(resolved, excluded, catalog, curation, manual, index, ds)
+    _attach_evidence(resolved, ds, index, caveats)
     return Resolved(resolved, excluded, caveats, _msms(ds, index), index)
+
+
+#: MS/MS の一致に届かない同定の水準（クラスの和に入れば注意に書く）。
+_CANDIDATE_LEVELS = ("msms_low_score", "ms1_only")
+
+
+def _attach_evidence(resolved, ds, index, caveats: list) -> None:
+    """項目のスポットに同定の水準（`id_evidence`）を付け、項目ごとに候補（MS/MS の一致に届かない）の数
+    `n_spots_candidate` を数える。クラスで指した項目の和に候補が入っていれば注意に書く（PM レビューの 19。候補は
+    和から外さない。名前の確かな分子種だけを見るなら、その名前で項目を指す）。"""
+    mixed = []
+    for item in resolved:
+        for spot in item["spots"]:
+            position = index.get(spot["spot_id"])
+            spot["id_evidence"] = (identity_evidence.id_evidence(ds, ds.feature_ids[position])
+                                   if position is not None else None)
+        n = sum(1 for spot in item["spots"] if spot.get("id_evidence") in _CANDIDATE_LEVELS)
+        item["n_spots_candidate"] = n
+        if n and any(part["kind"] == "class" for part in item["parts"]):
+            mixed.append(f"{item['item']} {n}/{len(item['spots'])}")
+    if mixed:
+        caveats.append("クラスの和に、MS/MS の一致に届かない候補のスポット（id_evidence が msms_low_score / ms1_only）が"
+                       "入っている（項目 候補/スポット: " + "、".join(mixed) + "）。items[].spots[].id_evidence で確かめる。")
 
 
 def _attach_feature_ids(resolved, excluded, catalog, curation, manual, index, ds) -> None:
@@ -265,12 +288,12 @@ def unmatched_parts(resolved: Resolved) -> list[str]:
 def expand_spots(ds, resolved: Resolved, *, require_msms: bool = False):
     """解決済みの項目をスポット単位に展開する（項目の順 → 表示名の順。同じスポットは 1 回）。
 
-    `require_msms` で MS/MS の裏付けが無いスポットを落とす（落とした表示は戻り値の 2 つ目）。
-    MS/MS の証拠の欄を持たないデータセット（mzTab-M だけ）では要求できない。
+    `require_msms` で MS/MS の裏付け（同定の証拠の水準が `msms_matched`）が無いスポットを落とす（落とした表示は戻り値の
+    2 つ目）。MS-DIAL の判定の欄を持たないデータセットでは要求できない。
     """
     if require_msms and resolved.msms is None:
-        raise _bad("このデータセットは MS/MS の裏付けの欄（.arf のセルの MS/MS の有無）を持たないため、"
-                   "require_msms は使えません（MS-DIAL の解析フォルダを load_dataset で開いたときだけ）。")
+        raise _bad("このデータセットは MS-DIAL の判定の欄（.arf2 の MS/MS の有無、mzTab-M の SML の "
+                   "opt_global_spectrum_matched）を持たないため、require_msms は使えません。")
     seen: set[int] = set()
     spots, dropped = [], []
     for item in resolved.items:
@@ -292,6 +315,7 @@ def expand_spots(ds, resolved: Resolved, *, require_msms: bool = False):
                 "mz": round(float(meta.get("mz") or 0.0), 4),
                 "rt": round(float(meta.get("rt") or 0.0), 3),
                 "msms": has_msms,
+                "id_evidence": identity_evidence.id_evidence(ds, ds.feature_ids[resolved.index[sid]]),
             })
     return spots, sorted(dropped)
 

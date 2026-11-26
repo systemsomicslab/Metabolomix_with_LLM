@@ -7,12 +7,13 @@
 `session_state.session` は直近のハンドル（`current_handle_id`）を指すだけ（`session.dataset` / `session.library` は property）。
 `DatasetHandle` は `dataset` / `library` を `AnalysisSession` と同じ名前で持ち、ツールは `holder_for(dataset_handle)` が返したものを読む。
 
-`metabolomix/core/handle_dispatch.py` の `install()` が包んだツールは、ワーカースレッドで、`dataset_handle` を渡せば
-そのハンドルの、省けば直近のハンドルの `lock` の下で回る（省いたときは `session_state.pinned_handle()` で固定）。
-`dataset_handle` を持たずに `session.dataset` / `.library` を読むツール（`handle_dispatch.SESSION_READERS`）も同じ。
-直近のハンドルが無ければイベントループのスレッドで同期に呼ぶ。ロックは最長 `HANDLE_LOCK_WAIT`（25 秒）待ち
-（`_acquire()`）、空かなければツールを呼ばずに `HANDLE_BUSY`（`mcp_errors.handle_busy()`。ロックを持つ長い道具の仕事が
-あればその受付番号と道具。`DatasetHandle.running_job`）、取った時点でハンドルが閉じていればツールを呼ばずに `missing_state`。
+`metabolomix/core/handle_dispatch.py` の `install()` が包んだツール（`OWN_WAIT` と元から async の道具を除くすべて）は、受付の
+スレッドで、`dataset_handle` を渡せばそのハンドルの、省けば開いているただ 1 つのハンドルの `lock` の下で回る（省いたときは
+`session_state.pinned_handle()` で固定。2 つ以上開いていれば `needs_input`）。`dataset_handle` を持たずに `session.dataset` /
+`.library` を読むツール（`handle_dispatch.SESSION_READERS`）も同じ。ハンドルが無ければ受付のスレッドでそのまま呼ぶ。
+20 秒（`CALL_WAIT_SECONDS`）で終わらなければ受付番号（`job_…`）を返す（r2 の 10）。ロックは最長 `HANDLE_LOCK_WAIT`（15 秒）待ち
+（`_acquire()`）、空かなければツールを呼ばずに `HANDLE_BUSY`（`mcp_errors.handle_busy()`。ロックを持つ呼び出しがあればその
+受付番号と道具。`DatasetHandle.running_job`）、取った時点でハンドルが閉じていればツールを呼ばずに `missing_state`。
 
 ## ハンドルを開く（load_dataset）
 
@@ -27,8 +28,8 @@
 
 前提: `input.source=dataset` ならデータセット（ハンドルか対話のセッション。無ければ `missing_state`）。外部の表
 （`tsv` / `maf` / `mwtab` / `xlsx`）なら要らない。状態変更: なし（`dataset_alignment_qc` がハンドルに持つ最後の結果も
-読まない）。呼ぶたびに `reports/stats/` へ記録を 1 件書く（`_write_run_record()`。書けなくても解析は成功）。
-`output_path` を渡すと結果の JSON を書く。
+読まない）。呼ぶたびに `reports/stats/` へ記録を 1 件書き、隣に結果の全量の JSON（表 `result`。`result_bytes()`）と解析ごとの
+全行の表（`_v1_rows_table()`）を書く（`_write_run_record()`。書けなくても解析は成功）。
 
 1. metabolomix/tools/reanalysis_tools.py  dataset_analysis_run()
 2. ├─ metabolomix/tools/_holder.py  resolve_holder()
@@ -69,9 +70,9 @@
 37. │  │  └─ metabolomix/analysis/analysis_spec.py  _correlate_rows()
 38. │  │     └─ metabolomix/analysis/spec_statistics.py  spearman()
 39. │  └─ metabolomix/analysis/analysis_spec.py  rule_hash()
-40. ├─ metabolomix/tools/reanalysis_tools.py  write_result()
-41. │  └─ metabolomix/tools/reanalysis_tools.py  result_bytes()
-42. ├─ [output_path なし] metabolomix/analysis/stats_run_summary.py  first_by_p()
+40. ├─ metabolomix/tools/reanalysis_tools.py  result_bytes()
+41. ├─ metabolomix/tools/reanalysis_tools.py  _v1_rows_table()
+42. ├─ metabolomix/analysis/stats_run_summary.py  first_by_p()
 43. ├─ metabolomix/tools/reanalysis_tools.py  _aggregate_summary()
 44. ├─ [集約の要約を切った] metabolomix/tools/reanalysis_tools.py  _aggregate_cut_notes()
 45. ├─ [correlate] metabolomix/tools/reanalysis_tools.py  _correlate_summary()
@@ -82,12 +83,13 @@
 - 効かない設定は `normalize_spec(spec, notes=...)` が捨てて `notes` に書く（`rule_hash` に入らない）。`correction=none` の
   `bh_population`・`thresholds.q`、`_uses_injection_order()` が偽の `injection_order`、`_uses_covariates()` が偽の
   `covariates` は `notes` に書いて spec に残し、`_load()` はこの 2 つの表を読まない（output_format の冒頭）。
-- 割れたスポットのまとめ（`features.merge_split`）は `_merge_plan()` が recipe の前に `merge_groups` だけに行う
-  （`features.alignment_qc` の JSON か、その場の `find_split_pairs`。外部の表では何もしない。§2）。
+- 割れのまとめ（`features.merge_split`）は `_merge_plan()` が recipe の前に、`merge_groups` の組だけに行う（較正の幅と RT で
+  重なるだけのスポットは足さない。割れの組は `features.alignment_qc` の JSON か、その場の `find_split_pairs`。外部の表では
+  何もしない。§2）。
 - 陽陰を統合したデータセットの `drift_correct` は `_polarity_orders()` が決めた極性ごとの注入順で当てる（`metadata` は
   陽イオンが試料の表、陰イオンが `quant_state.polarity_runs.negative`。TSV は 1 つの注入順を全極性に当て、陰イオンの
   測定と違えば `run_spec(..., notes=...)` が `notes` に足す。§3）。
-- `output_path` が無く 50 行を超える解析は `first_by_p()` の先頭 50 行（`truncated`・`rows_order`。断らない）。集約の要約は
+- 50 行を超える解析は `first_by_p()` の先頭 50 行（`truncated`・`rows_order`。断らない。全行は記録の表）。集約の要約は
   `_aggregate_summary()` がリストごとに切り、`_aggregate_cut_notes()` が切ったものだけを `notes` に名指す（§2 の戻り値（v1））。
 
 `spec["schema"] == "analysis-spec.v2"` は `resolve_holder()` のあと v1 の鎖でなく次へ振り分ける（データセットは常に要る。
@@ -101,7 +103,7 @@
 6. │     ├─ [compare / composition] metabolomix/analysis/stats_run_summary.py  confounding_summary()
 7. │     └─ [composition] metabolomix/analysis/stats_run_summary.py  composition_warnings()
 8. ├─ metabolomix/analysis/stats_run_summary.py  inline_rows()
-9. ├─ metabolomix/tools/reanalysis_tools.py  write_result()
+9. ├─ metabolomix/tools/reanalysis_tools.py  _v2_tables()（全量の JSON と、compare は `compare_table.record_tables()`、composition は clr / absolute の表）
 10. └─ metabolomix/tools/reanalysis_tools.py  _write_run_record()
 
 `confounding_summary()` が compare / composition の要約の `confounding`（composition は内側の比較のもの）を、
@@ -175,7 +177,7 @@
 
 1. metabolomix/tools/reanalysis_tools.py  dataset_claim_evidence()
 2. ├─ metabolomix/analysis/claim_evidence.py  normalize_claim_spec()
-3. │  ├─ metabolomix/analysis/feature_search.py  normalize_targets()（種の目標に同位体の標識があれば `FEATURE_TARGET_INVALID`）
+3. │  ├─ metabolomix/analysis/feature_search.py  normalize_targets()（種の目標に同位体の標識があれば `FEATURE_TARGET_INVALID`。質量の窓はツールが渡す `analysis/mass_calibration.py` `calibration_of()` の較正）
 4. │  └─ metabolomix/analysis/msms_rules.py  normalize_rules()
 5. ├─ metabolomix/analysis/claim_evidence.py  build()
 6. │  ├─ metabolomix/analysis/alignment_qc.py  find_split_pairs()
@@ -183,7 +185,7 @@
 8. │  ├─ metabolomix/analysis/feature_search.py  match_target()
 9. │  ├─ metabolomix/analysis/claim_evidence.py  _msms_for()
 10. │  │  ├─ metabolomix/library/tools.py  _spot_query()
-11. │  │  ├─ metabolomix/library/matching.py  score_candidates()（`msms.mz_tol_ppm` を渡す）
+11. │  │  ├─ metabolomix/library/matching.py  score_candidates()（`msms.mz_tol_ppm` と、較正の中心 `mz_center_ppm` を渡す）
 12. │  │  ├─ metabolomix/analysis/msms_rules.py  candidate_rows()（`library_msms_qualify` と同じ行）
 13. │  │  ├─ metabolomix/library/matching.py  msdial_agreement()
 14. │  │  └─ metabolomix/analysis/msms_rules.py  qualify()
@@ -203,15 +205,21 @@
 
 ## dataset_mass_accuracy
 
-前提: データセット（無ければ `missing_state`）。状態変更: なし。
+前提: データセット（無ければ `missing_state`）。状態変更: なし（呼ぶたびに `reports/stats/` へ記録と同定ごとの誤差の表を書く。
+手順 8・9）。
 
 1. metabolomix/tools/reanalysis_tools.py  dataset_mass_accuracy()
 2. ├─ [subset=msms_matched] metabolomix/analysis/mass_accuracy.py  has_match_information()
 3. ├─ metabolomix/analysis/mass_accuracy.py  sme_ppm()
 4. ├─ metabolomix/analysis/mass_accuracy.py  band_summary()
 5. │  └─ metabolomix/analysis/mass_accuracy.py  summarize()
-6. └─ metabolomix/analysis/mass_accuracy.py  injection_trend()
-7.    └─ metabolomix/analysis/alignment_qc.py  sample_injection_order()
+6. ├─ metabolomix/analysis/mass_accuracy.py  injection_trend()
+7. │  └─ metabolomix/analysis/alignment_qc.py  sample_injection_order()
+8. ├─ metabolomix/tools/reanalysis_tools.py  _mass_rows_table()
+9. └─ metabolomix/tools/reanalysis_tools.py  _write_tool_record()
+
+戻り値の `calibration` は照合に当てている較正（`analysis/mass_calibration.py` `calibration_of()`。データセットに 1 度だけ
+`measure()` で測って覚える）で、`band_edges`・`subset` では変わらない。
 
 注入順の出所が `filename`（試料の表の注入順が欠けてファイル名の順に落ちた、または試料の表が
 `# injection_order_source = filename` と宣言した。値はシートのまま）なら、`injection_trend` の `spearman_rho` は `null`
@@ -229,12 +237,12 @@
 ## dataset_novel_candidates
 
 前提: データセット（無ければ `missing_state`）。`statistics.result_id` なら今も有効な 2 群比較（無ければ `missing_state` が
-`dataset_compare` を指す）。状態変更: なし。
+`dataset_compare` を指す）。状態変更: なし（呼ぶたびに `reports/stats/` へ記録と全行の表・全量の JSON を書く。手順 19・20）。
 
 1. metabolomix/tools/reanalysis_tools.py  dataset_novel_candidates()
 2. ├─ metabolomix/tools/reanalysis_tools.py  _drop_ineffective_novel_settings()
 3. │  └─ [analysis_spec] metabolomix/analysis/analysis_spec.py  normalize_spec()
-4. ├─ metabolomix/analysis/mass_accuracy.py  normalize_novel_spec()
+4. ├─ metabolomix/analysis/mass_accuracy.py  normalize_novel_spec()（質量の窓は `analysis/mass_calibration.py` `calibration_of()` の較正。spec の `ppm`・`ppm_offset` は先に `tools/reanalysis_tools.py` `_drop_retired_novel_settings()` が `notes` に書いて外す）
 5. │  └─ [statistics.contrast_id] metabolomix/analysis/stats_results.py  split_result_ref()
 6. ├─ metabolomix/analysis/feature_search.py  select_results()
 7. ├─ [result_id] metabolomix/tools/reanalysis_tools.py  _novel_result_stats()
@@ -249,7 +257,8 @@
 16. ├─ metabolomix/analysis/mass_accuracy.py  novel_candidates()
 17. │  └─ metabolomix/analysis/mass_accuracy.py  sme_ppm()
 18. ├─ metabolomix/analysis/mass_accuracy.py  rule_hash()
-19. └─ metabolomix/tools/reanalysis_tools.py  write_result()
+19. ├─ metabolomix/tools/reanalysis_tools.py  _novel_tables()
+20. └─ metabolomix/tools/reanalysis_tools.py  _write_tool_record()
 
 - `statistics.contrast_id`（任意）は `normalize_novel_spec()` が `split_result_ref()` で `result_id` の `#` の後ろと突き合わせ
   （食い違えば `DATASET_BAD_REQUEST`）、`result_id#contrast_id` の形にして規則に載せる。対比が複数の結果を ID だけで

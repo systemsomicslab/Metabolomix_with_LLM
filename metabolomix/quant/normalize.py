@@ -255,7 +255,6 @@ def apply(ds, ref: ReferenceInput, bindings: dict | None, polarity: str, *,
         record_id = reuse["record_id"]
     else:
         folder = Path(folder) if folder is not None else analysis_folder(ds)
-        qderive.check_capacity()  # 登録できない記録を残さない
         inputs = dict(ds.source_files)
         if ref.path is not None:
             inputs[reference_key(ref.label)] = ref.sha256
@@ -273,13 +272,20 @@ def apply(ds, ref: ReferenceInput, bindings: dict | None, polarity: str, *,
                                text.encode("utf-8"))
     state = qderive.quant_state(
         normalized=True, method="internal_standard", unit=result.get("unit"),
-        record_id=record_id, steps=["normalize"], skipped=[], internal_standard_ids=is_ids)
+        record_id=record_id, steps=["normalize"], skipped=[], internal_standard_ids=is_ids,
+        **_carried(ds))
     new = qderive.derive(ds, matrix=matrix, detected=mask, state=state)
     info = {"record_id": record_id, "status_counts": dict(counts), "unit": result.get("unit"),
             "polarity": polarity, "reference": {k: reference[k] for k in ("sha256", "label", "method")},
             "classes": pv["classes"], "internal_standard_ids": is_ids,
             **qderive.exploratory_info(new)}
     return new, info
+
+
+def _carried(ds) -> dict:
+    """正規化の派生へ引き継ぐ前の工程の状態（選別が落とした特徴の数。PM レビューの 16）。"""
+    n = qderive.dropped_by_select(getattr(ds, "quant_state", None))
+    return {"n_dropped_by_select": n} if n else {}
 
 
 def skip(ds, polarity: str, *, folder: Path | None = None, reuse: dict | None = None):
@@ -292,13 +298,12 @@ def skip(ds, polarity: str, *, folder: Path | None = None, reuse: dict | None = 
         record = reuse
     else:
         folder = Path(folder) if folder is not None else analysis_folder(ds)
-        qderive.check_capacity()
         record = write_record(
             folder, "normalize", inputs=dict(ds.source_files), parent_ids=_parent_ids(ds),
             settings={"reference": None, "rules": None, "polarity": polarity},
             summary={"skipped": True}, skipped=True)
     state = qderive.quant_state(normalized=False, method=None, unit=None,
-                                record_id=record["record_id"], steps=[], skipped=["normalize"])
+                                record_id=record["record_id"], steps=[], skipped=["normalize"], **_carried(ds))
     new = qderive.derive(ds, matrix=ds.feature_matrix, detected=ds.detected_mask, state=state)
     return new, {"record_id": record["record_id"], "polarity": polarity, "skipped": True,
                  **qderive.exploratory_info(new)}

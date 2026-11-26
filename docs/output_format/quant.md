@@ -23,6 +23,7 @@ gap-fill（検出されず MS-DIAL が補った値）のセルも**値は計算�
 - `steps` / `skipped`: `dataset_overview` の工程の鎖、統合の `normalize`（`applied` / `skipped` / `not_run`）、統合・選別済みのデータセットを正規化が断る判定。
 - `record_id`: 次の工程の記録と統計の前処理の記録の親。
 - `internal_standard_ids`（選別が除く内部標準。統合は極性の接頭辞を付けて引き継ぐ）・`record_folder` / `arf2_by_polarity`: `dataset_select_features`。
+- `n_dropped_by_select`: 統計の比較（0 でなければ補正の母集団を全特徴より狭いと読む。`narrowed_by` の `select_features`）。
 - `schema` と `polarity_runs_match` は記録として持つだけ。
 
 選別は知らないキーもそのまま引き継ぐ。キーを改名・削除するときは読み手を先に直す（欠けると既定の読み方に落ちる）。
@@ -38,6 +39,7 @@ gap-fill（検出されず MS-DIAL が補った値）のセルも**値は計算�
 | `skipped` | 飛ばした工程（`normalize` / `adduct_filter`） |
 | `internal_standard_ids` | 内部標準の特徴 ID（選別後は残ったものだけ。統合後は `positive:<id>` / `negative:<id>`） |
 | `record_folder` | 統合後の記録の置き場（`dataset_merge_polarities` が足す） |
+| `n_dropped_by_select` | 定量の選別が落とした特徴の数（`dataset_select_features` が足す。選別を重ねれば足し合わせ、正規化は引き継ぎ、統合は陽陰の和）。選別していなければ無い |
 | `arf2_by_polarity` | 統合後に、極性ごとのキュレーションのフラグを引く `.arf2`（`dataset_merge_polarities` が足す。フラグそのものは写さない） |
 | `polarity_runs` | 統合後の、陽イオン以外の極性の測定（`{"negative": {<統合後の試料名>: {batch, injection_order, injection_order_source, injection_order_may_be_file_order}}}`。陰イオンのデータセットの試料の表（当てたシートを含む）から統計エンジンと同じ規則で読んだ値。`dataset_merge_polarities` が足す）。統合したデータセットの試料の表は陽イオンの試料の表そのもの（陽イオンに当てたシート `sample_metadata_rows` も引き継ぐ）＝陽イオンの測定。統合したハンドルへ後から当てるシートは陽イオンの raw を挙げるので陽イオンの測定だけを決める。陰イオンの測定は、陰イオンのハンドルにシートを当てて統合し直すと変わる（統合し直すときのシートと除外は §5 の merge） |
 | `polarity_runs_match` | `{"negative": <negative_runs と同じもの>}`（陰イオンの測定が、統合したデータセットが陽イオンの測定として読む値と同じか） |
@@ -66,7 +68,6 @@ gap-fill（検出されず MS-DIAL が補った値）のセルも**値は計算�
 `QUANT_ALREADY_SELECTED`（選別済みのデータセットは正規化しない）・
 `QUANT_ALREADY_MERGED`（陽陰を統合したデータセットは正規化しない。§1。`details` に `record_id` と `parent_handles`）・
 `QUANT_CURATION_UNREADABLE`（キュレーションの記録が読めない。`apply_curation=False` で進められる）・
-`DATASET_HANDLE_LIMIT`（新しいハンドルを足せない。記録を書く前に止める）・
 `QUANT_NEEDS_DETECTION`（検出の印が無い入力）・`QUANT_MERGE_STATE_MISMATCH`（正規化の状態が陽陰で違う。`details.differs` と `details.normalize`）・
 `QUANT_MERGE_SAMPLE_CONFLICT`（同じ試料の群・役割が陽陰で食い違う）・
 `QUANT_REFERENCE_NOT_FOUND`。ハンドルのロックを待ちきれなければ、どのツールも何もせずに `HANDLE_BUSY` を返す（`core.md` の「ハンドルが塞がっている」）。

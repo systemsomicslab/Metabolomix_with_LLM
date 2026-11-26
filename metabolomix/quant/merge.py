@@ -383,7 +383,8 @@ def merge(pos_ds, neg_ds, *, mapping_rows: list[dict] | None = None,
     normalize = {"positive": normalize_status(pos_state), "negative": normalize_status(neg_state)}
     n_pos, n_neg = len(pos_ds.feature_ids), len(neg_ds.feature_ids)
     counts = {"positive": n_pos, "negative": n_neg, "merged": n_pos + n_neg}
-    qderive.check_capacity()  # 登録できない記録を残さない
+    # 選別が落とした特徴の数は陽陰の和で引き継ぐ（PM レビューの 16）
+    n_selected = qderive.dropped_by_select(pos_state) + qderive.dropped_by_select(neg_state)
     # 記録 ID は記録を書いてから入れる（陽陰の測定の比較は、統合したデータセットが読む値で行うため）
     state = qderive.quant_state(
         normalized=bool(pos_state.get("normalized")), method=pos_state.get("method"),
@@ -395,7 +396,8 @@ def merge(pos_ds, neg_ds, *, mapping_rows: list[dict] | None = None,
         polarity_runs={"negative": neg_runs},
         source_sample_names={"positive": [str(n) for n in pos_ds.sample_names],
                              "negative": [str(neg_ds.sample_names[j]) for j in order]},
-        internal_standard_ids=_is_ids(pos_state, "positive") + _is_ids(neg_state, "negative"))
+        internal_standard_ids=_is_ids(pos_state, "positive") + _is_ids(neg_state, "negative"),
+        **({"n_dropped_by_select": n_selected} if n_selected else {}))
     new = qderive.derive(pos_ds, matrix=matrix, detected=detected, feature_ids=fids,
                          feature_metadata=metadata, sample_names=pos_ids,
                          sample_index=list(range(len(pos_ids))), state=state)

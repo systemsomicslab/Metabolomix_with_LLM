@@ -211,9 +211,8 @@ def test_load_dataset_has_no_initial_pca(tmp_path, fresh_state):
 
 
 def test_load_dataset_is_always_threaded(tmp_path, fresh_state):
-    assert handle_dispatch.ALWAYS_THREADED == frozenset({"load_dataset", "dataset_load_status",
-                                                         "job_status", "dataset_merge_polarities",
-                                                         "list_data_files", "pipeline_sample_sheet"})
+    # 受付と待ちを自分でする道具（ほかの道具はすべて包みの受付で回る。r2 の 10）
+    assert handle_dispatch.OWN_WAIT == frozenset({"load_dataset", "dataset_load_status", "job_status"})
     assert server.mcp._tool_manager._tools["load_dataset"].is_async
     assert server.mcp._tool_manager._tools["dataset_load_status"].is_async
     assert server.mcp._tool_manager._tools["job_status"].is_async

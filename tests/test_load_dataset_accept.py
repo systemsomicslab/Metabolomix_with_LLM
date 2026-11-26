@@ -1,8 +1,8 @@
 """`load_dataset` の受付番号（`ld_…`）と `dataset_load_status`（枠組みの見直し 第 1 部 Task A1）。
 
 Claude のデスクトップアプリの中継は MCP の呼び出しを 36〜60 秒ほどで打ち切る。`load_dataset` は
-`wait_seconds`（0〜30 秒）の中で終われば今までの戻り値をそのまま返し、終わらなければ受付番号を
-返す。クライアントは `dataset_load_status(load_id)` で結果を引く。受付番号を返した後に別の
+`handle_dispatch.CALL_WAIT_SECONDS`（20 秒。引数は無い。r2 の 10）の中で終われば今までの戻り値をそのまま返し、
+終わらなければ受付番号を返す（テストは `tests.wait_helpers._waited` で秒数を変える）。クライアントは `dataset_load_status(load_id)` で結果を引く。受付番号を返した後に別の
 ハンドルが直近になっていたら、終わった読み込みは直近にならない（`current: false`）。上限は
 読み込み中の受付も 1 本と数える。
 
@@ -15,7 +15,6 @@ from __future__ import annotations
 
 import asyncio
 import json
-import math
 import threading
 import time
 from pathlib import Path
@@ -24,6 +23,8 @@ from types import SimpleNamespace
 import pytest
 
 import server
+from tests.wait_helpers import _waited
+from metabolomix.mztab.dataset_state import DatasetState
 from metabolomix.core import handle_dispatch, handles, pending_loads, session_state
 from metabolomix.core.atomic_io import DomainError
 from metabolomix.core.mcp_errors import mztab_error
@@ -88,11 +89,10 @@ def _folder(path):
     return path
 
 
-def _accept(**kwargs) -> dict:
-    """期限の外へ出る読み込み（`gate` で止めた）を受け付けさせ、受付番号の戻り値を返す。"""
+def _accept(wait: float = 0.05, **kwargs) -> dict:
+    """期限（`wait` 秒）の外へ出る読み込み（`gate` で止めた）を受け付けさせ、受付番号の戻り値を返す。"""
     kwargs.setdefault("overview", False)
-    kwargs.setdefault("wait_seconds", 0.05)
-    out = json.loads(handle_tools.load_dataset(**kwargs))
+    out = json.loads(_waited(wait, handle_tools.load_dataset, **kwargs))
     assert out["status"] == "loading", out
     return out
 
@@ -125,8 +125,7 @@ class _FakeStore:
 
 def test_fast_load_returns_payload_unchanged(tmp_path, fresh_state):
     folder = _folder(tmp_path / "a")
-    out = json.loads(handle_tools.load_dataset(directory=str(folder), overview=False,
-                                               wait_seconds=20))
+    out = json.loads(_waited(20, handle_tools.load_dataset, directory=str(folder), overview=False))
     assert out["status"] == "success"
     assert "load_id" not in out and "current" not in out and "note" not in out
     assert handles.registry.peek(out["dataset_handle"]) is not None
@@ -142,7 +141,7 @@ def test_slow_load_returns_load_id_then_payload(tmp_path, fresh_state, gate):
     out = _accept(directory=str(_folder(tmp_path / "a")))
     load_id = out["load_id"]
     assert load_id.startswith("ld_")
-    assert out["next"] == f'dataset_load_status(load_id="{load_id}", wait_seconds=30)'
+    assert out["next"] == f'dataset_load_status(load_id="{load_id}")'
     assert set(out) == {"status", "load_id", "next"}
     assert handles.registry.list() == []
     assert session_state.session.current_handle_id is None
@@ -199,12 +198,12 @@ def test_unknown_load_id(fresh_state):
     out = json.loads(handle_tools.dataset_load_status("ld_nope"))
     assert out["error"]["code"] == "DATASET_LOAD_NOT_FOUND"
     assert out["error"]["details"] == {"load_id": "ld_nope"}
-    # 待つ秒を渡しても同じ封筒（待たずに返す）。
-    waited = json.loads(handle_tools.dataset_load_status("ld_nope", wait_seconds=5))
+    # 待つ秒数があっても同じ封筒（待たずに返す）。
+    waited = json.loads(_waited(5, handle_tools.dataset_load_status, "ld_nope"))
     assert waited["error"]["code"] == "DATASET_LOAD_NOT_FOUND"
 
 
-# ---------- dataset_load_status の wait_seconds（Ruling 29） ----------
+# ---------- dataset_load_status の待ち（Ruling 29。秒数は `pending_loads.POLL_WAIT_SECONDS`。r2 の 10） ----------
 
 
 def test_status_wait_returns_payload_when_load_finishes_within_wait(tmp_path, fresh_state, gate):
@@ -213,7 +212,7 @@ def test_status_wait_returns_payload_when_load_finishes_within_wait(tmp_path, fr
     timer = threading.Timer(0.2, gate.release.set)
     timer.start()
     try:
-        raw = handle_tools.dataset_load_status(load_id, wait_seconds=_TIMEOUT)
+        raw = _waited(_TIMEOUT, handle_tools.dataset_load_status, load_id)
     finally:
         timer.cancel()
     out = json.loads(raw)
@@ -226,7 +225,7 @@ def test_status_wait_returns_payload_when_load_finishes_within_wait(tmp_path, fr
 def test_status_wait_returns_loading_after_about_the_wait(tmp_path, fresh_state, gate):
     load_id = _accept(directory=str(_folder(tmp_path / "a")))["load_id"]
     start = time.monotonic()
-    out = json.loads(handle_tools.dataset_load_status(load_id, wait_seconds=0.3))
+    out = json.loads(_waited(0.3, handle_tools.dataset_load_status, load_id))
     took = time.monotonic() - start
     assert out["status"] == "loading" and out["load_id"] == load_id
     assert set(out) == {"status", "load_id", "elapsed_s"}
@@ -240,68 +239,33 @@ def test_status_wait_returns_loading_after_about_the_wait(tmp_path, fresh_state,
 def test_status_wait_zero_does_not_wait(tmp_path, fresh_state, gate):
     load_id = _accept(directory=str(_folder(tmp_path / "a")))["load_id"]
     start = time.monotonic()
-    out = json.loads(handle_tools.dataset_load_status(load_id, wait_seconds=0))
+    out = json.loads(_waited(0, handle_tools.dataset_load_status, load_id))
     assert out["status"] == "loading"
     assert time.monotonic() - start < 0.25
     gate.release.set()
     assert json.loads(_status_when_done(load_id))["status"] == "success"
-
-
-@pytest.mark.parametrize("bad", [math.nan, True, False, "20", None])
-def test_status_wait_rejects_bad_values(tmp_path, fresh_state, gate, bad):
-    load_id = _accept(directory=str(_folder(tmp_path / "a")))["load_id"]
-    out = json.loads(handle_tools.dataset_load_status(load_id, wait_seconds=bad))
-    assert out["error"]["code"] == "DATASET_BAD_REQUEST", out
-    assert out["error"]["details"] == {"field": "wait_seconds"}
-    gate.release.set()
-    assert json.loads(_status_when_done(load_id))["status"] == "success"
-
-
-@pytest.mark.parametrize("value, used", [(-1, 0), (-0.001, 0), (-math.inf, 0)])
-def test_status_wait_clamps_negative_to_zero_with_a_note(tmp_path, fresh_state, gate, value, used):
-    """範囲の外の数は断らずに丸め、丸めたことを `wait_seconds_note` で返す（負は 0 秒＝待たない）。"""
-    load_id = _accept(directory=str(_folder(tmp_path / "a")))["load_id"]
-    start = time.monotonic()
-    out = json.loads(handle_tools.dataset_load_status(load_id, wait_seconds=value))
-    assert time.monotonic() - start < 0.25
-    assert out["status"] == "loading"
-    assert "0〜30 秒の外なので 0 秒に丸めた" in out["wait_seconds_note"]
-    gate.release.set()
-    assert json.loads(_status_when_done(load_id))["status"] == "success"
-
-
-@pytest.mark.parametrize("value", [30.0001, 31, 60, math.inf])
-def test_status_wait_clamps_over_the_limit_with_a_note(tmp_path, fresh_state, gate, value):
-    load_id = _accept(directory=str(_folder(tmp_path / "a")))["load_id"]
-    gate.release.set()
-    assert pending_loads.registry.wait(load_id, _TIMEOUT) is not None
-    out = json.loads(handle_tools.dataset_load_status(load_id, wait_seconds=value))
-    assert out["status"] == "success"
-    assert "30 秒に丸めた" in out["wait_seconds_note"]
-    # 丸めの無い呼び出しには注記が付かない（結果そのものは同じ）。
-    again = json.loads(handle_tools.dataset_load_status(load_id))
-    assert "wait_seconds_note" not in again
-    assert again["dataset_handle"] == out["dataset_handle"]
 
 
 def test_status_wait_accepts_the_limit(tmp_path, fresh_state, gate):
     load_id = _accept(directory=str(_folder(tmp_path / "a")))["load_id"]
     gate.release.set()
     assert pending_loads.registry.wait(load_id, _TIMEOUT) is not None
-    out = json.loads(handle_tools.dataset_load_status(load_id, wait_seconds=30))
+    out = json.loads(_waited(30, handle_tools.dataset_load_status, load_id))
     assert out["status"] == "success"
 
 
 def test_capacity_checked_before_accept(tmp_path, fresh_state, monkeypatch):
     use_config(monkeypatch, tmp_path, {"server.max_dataset_handles": 1})
-    first = _load(directory=str(_folder(tmp_path / "a")))
+    # 追い出せない（記録の無い）ハンドルで枠を埋める（読み込みで開いたハンドルなら追い出して開く。r2 の 8）
+    session_state.session.dataset = DatasetState()
+    first = {"dataset_handle": session_state.session.current_handle_id}
 
     def must_not_accept(fn):
         raise AssertionError("上限なのに受け付けた")
 
     monkeypatch.setattr(fresh_state, "submit", must_not_accept)
-    out = json.loads(handle_tools.load_dataset(directory=str(_folder(tmp_path / "b")),
-                                               overview=False, wait_seconds=0.05))
+    out = json.loads(_waited(0.05, handle_tools.load_dataset, directory=str(_folder(tmp_path / "b")),
+                                               overview=False))
     assert "load_id" not in out
     assert out["error"]["code"] == "DATASET_HANDLE_LIMIT"
     assert "loading" not in out["error"]["details"]  # 読み込み中の受付は無い
@@ -357,7 +321,7 @@ def test_fast_load_still_becomes_current_even_if_another_did_meanwhile(tmp_path,
     gate.state.only = {folder_a}
     results = []
     thread = threading.Thread(target=lambda: results.append(json.loads(
-        handle_tools.load_dataset(directory=folder_a, overview=False, wait_seconds=30))))
+        _waited(30, handle_tools.load_dataset, directory=folder_a, overview=False))))
     thread.start()
     try:
         assert gate.entered.wait(_TIMEOUT)
@@ -379,12 +343,12 @@ def test_in_flight_load_fills_the_last_slot(tmp_path, fresh_state, gate, monkeyp
     """上限 1 で 1 本を受け付けると、読み込み中のそれが最後の枠を取り、次は受け付けずに断る。"""
     use_config(monkeypatch, tmp_path, {"server.max_dataset_handles": 1})
     a = _accept(directory=str(_folder(tmp_path / "a")))["load_id"]
-    out = json.loads(handle_tools.load_dataset(directory=str(_folder(tmp_path / "b")),
-                                               overview=False, wait_seconds=0.05))
+    out = json.loads(_waited(0.05, handle_tools.load_dataset, directory=str(_folder(tmp_path / "b")),
+                                               overview=False))
     assert "load_id" not in out
     assert out["error"]["code"] == "DATASET_HANDLE_LIMIT"
     assert out["error"]["details"]["loading"] == 1
-    assert out["error"]["details"]["open_handles"] == []
+    assert "open_handles" not in out["error"]["details"]
     assert gate.state.calls == 1  # 2 本目は読み込みを始めていない
 
     gate.release.set()
@@ -393,9 +357,11 @@ def test_in_flight_load_fills_the_last_slot(tmp_path, fresh_state, gate, monkeyp
     assert session_state.session.current_handle_id == done["dataset_handle"]
     # 終わった後は開いたハンドルが枠を使う（予約は登録で消えている。数え直さない）。
     assert handles.registry._reserved == 0
+    # 次の読み込みは、記録のある古いハンドルを追い出して開く（r2 の 8。断らない）
     again = json.loads(handle_tools.load_dataset(directory=str(_folder(tmp_path / "c")),
                                                  overview=False))
-    assert again["error"]["code"] == "DATASET_HANDLE_LIMIT" and "loading" not in again["error"]["details"]
+    assert again["status"] == "success"
+    assert handles.registry.peek(done["dataset_handle"]).loaded_dataset is None
 
 
 def test_failed_load_returns_its_slot(tmp_path, fresh_state, gate, monkeypatch):
@@ -428,52 +394,19 @@ def test_adopt_recheck_is_a_backstop(tmp_path, fresh_state, gate, monkeypatch):
 # ---------- 引数・失敗・受付簿 ----------
 
 
-@pytest.mark.parametrize("value", [math.nan, True, "20", None])
-def test_invalid_wait_seconds_is_bad_request(tmp_path, fresh_state, value):
-    out = json.loads(handle_tools.load_dataset(directory=str(_folder(tmp_path / "a")),
-                                               overview=False, wait_seconds=value))
-    assert out["error"]["code"] == "DATASET_BAD_REQUEST"
-    assert out["error"]["details"] == {"field": "wait_seconds"}
-    assert handles.registry.list() == []
-    assert handles.registry._reserved == 0
-    assert fresh_state._entries == {}
-
-
-@pytest.mark.parametrize("value, used", [(31, "30"), (60, "30"), (math.inf, "30")])
-def test_out_of_range_wait_seconds_is_clamped_with_a_note(tmp_path, fresh_state, value, used):
-    """`load_dataset` も範囲の外の数を丸めて読み込み、戻り値に `wait_seconds_note` を付ける。"""
-    out = _load(directory=str(_folder(tmp_path / "a")), wait_seconds=value)
-    assert f"{used} 秒に丸めた" in out["wait_seconds_note"]
-    assert handles.registry.peek(out["dataset_handle"]) is not None
-
-
-def test_slow_load_with_clamped_wait_carries_the_note(tmp_path, fresh_state, gate):
-    """受付番号を返すときも丸めの注記が付く（負の数は待たずに受け付ける）。"""
-    out = json.loads(handle_tools.load_dataset(directory=str(_folder(tmp_path / "a")),
-                                               overview=False, wait_seconds=-5))
-    assert out["status"] == "loading"
-    assert "0 秒に丸めた" in out["wait_seconds_note"]
-    gate.release.set()
-    assert json.loads(_status_when_done(out["load_id"]))["status"] == "success"
-
-
-def test_wait_seconds_30_is_accepted(tmp_path, fresh_state):
-    assert _load(directory=str(_folder(tmp_path / "a")), wait_seconds=30)["status"] == "success"
-
-
 def test_wait_zero_accepts_at_once(tmp_path, fresh_state, gate):
-    out = _accept(directory=str(_folder(tmp_path / "a")), wait_seconds=0)
+    out = _accept(wait=0, directory=str(_folder(tmp_path / "a")))
     gate.release.set()
     assert json.loads(_status_when_done(out["load_id"]))["status"] == "success"
 
 
 def test_argument_errors_are_returned_before_accept(tmp_path, fresh_state, gate):
-    """引数の誤りは受け付けずにすぐ返す（`wait_seconds=0` でも受付番号にしない）。"""
+    """引数の誤りは受け付けずにすぐ返す（待ちが 0 秒でも受付番号にしない）。"""
     folder = str(_folder(tmp_path / "a"))
-    out = json.loads(handle_tools.load_dataset(directory=folder, overview="no", wait_seconds=0))
+    out = json.loads(_waited(0, handle_tools.load_dataset, directory=folder, overview="no"))
     assert out["error"]["code"] == "DATASET_BAD_REQUEST"
     assert out["error"]["details"] == {"field": "overview"}
-    out = json.loads(handle_tools.load_dataset(directory=folder, library="lab", wait_seconds=0))
+    out = json.loads(_waited(0, handle_tools.load_dataset, directory=folder, library="lab"))
     assert out["error"]["details"] == {"field": "library"}
     assert gate.state.calls == 0
     assert fresh_state._entries == {}
@@ -531,8 +464,8 @@ def test_capacity_with_concurrent_accepts(tmp_path, fresh_state, gate, monkeypat
     use_config(monkeypatch, tmp_path, {"server.max_dataset_handles": 2})
     a = _accept(directory=str(_folder(tmp_path / "a")))["load_id"]
     b = _accept(directory=str(_folder(tmp_path / "b")))["load_id"]
-    out = json.loads(handle_tools.load_dataset(directory=str(_folder(tmp_path / "c")),
-                                               overview=False, wait_seconds=0.05))
+    out = json.loads(_waited(0.05, handle_tools.load_dataset, directory=str(_folder(tmp_path / "c")),
+                                               overview=False))
     assert out["error"]["code"] == "DATASET_HANDLE_LIMIT" and out["error"]["details"]["loading"] == 2
     gate.release.set()
     outs = [json.loads(_status_when_done(x)) for x in (a, b)]
@@ -716,7 +649,7 @@ def test_discard_forgets_the_entry():
 
 
 def test_dataset_load_status_is_registered_and_threaded():
-    assert "dataset_load_status" in handle_dispatch.ALWAYS_THREADED
+    assert "dataset_load_status" in handle_dispatch.OWN_WAIT
     tool = server.mcp._tool_manager._tools["dataset_load_status"]
     assert tool.is_async
     assert tool.annotations.readOnlyHint is True
@@ -731,7 +664,7 @@ def test_accept_through_the_mcp_layer(tmp_path, fresh_state, gate):
         blocks = content[0] if isinstance(content, tuple) else content
         return json.loads(blocks[0].text)
 
-    out = call("load_dataset", {"directory": folder, "overview": False, "wait_seconds": 0.05})
+    out = _waited(0.05, call, "load_dataset", {"directory": folder, "overview": False})
     assert out["status"] == "loading"
     gate.release.set()
     assert pending_loads.registry.wait(out["load_id"], _TIMEOUT) is not None
@@ -779,7 +712,7 @@ def test_status_without_load_id_picks_the_only_open_load(tmp_path, fresh_state, 
     loading = json.loads(handle_tools.dataset_load_status())
     assert loading["status"] == "loading" and loading["load_id"] == load_id
     gate.release.set()
-    done = json.loads(handle_tools.dataset_load_status(wait_seconds=_TIMEOUT))
+    done = json.loads(_waited(_TIMEOUT, handle_tools.dataset_load_status))
     assert done["status"] == "success"
     # 結果を渡した読み込みは省いた問い合わせから外れる（番号を渡せば何度でも引ける）。
     again = json.loads(handle_tools.dataset_load_status())
@@ -805,19 +738,19 @@ def test_status_without_load_id_asks_when_several_loads_are_open(tmp_path, fresh
 
 def test_fast_load_is_not_left_open(tmp_path, fresh_state):
     """期限の中で終わった読み込みは受付簿に残らず、省いた問い合わせにも出ない。"""
-    _load(directory=str(_folder(tmp_path / "a")), wait_seconds=20)
+    _waited(20, _load, directory=str(_folder(tmp_path / "a")))
     out = json.loads(handle_tools.dataset_load_status())
     assert out["error"]["code"] == "missing_state"
 
 
 def test_load_still_inside_its_callers_wait_is_not_picked(tmp_path, fresh_state, gate):
-    """受け付けた `load_dataset` がまだ自分の `wait_seconds` の中で待っている読み込みは、省いた
+    """受け付けた `load_dataset` がまだ自分の待ち（`CALL_WAIT_SECONDS`）の中で待っている読み込みは、省いた
     `dataset_load_status` の候補に並ばない（その呼び出しが結果を直に受け取る。横取りすると持ち主が結果を
     失う。レビュー指摘 R16）。"""
     box = {}
     folder = str(_folder(tmp_path / "a"))
     caller = threading.Thread(target=lambda: box.setdefault("out", json.loads(
-        handle_tools.load_dataset(directory=folder, overview=False, wait_seconds=_TIMEOUT))),
+        handle_tools.load_dataset(directory=folder, overview=False))),
         daemon=True)
     caller.start()
     assert gate.entered.wait(_TIMEOUT)

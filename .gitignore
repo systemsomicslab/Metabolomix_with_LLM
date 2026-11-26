@@ -1,6 +1,6 @@
 .venv/
 # setup が生成する MCP クライアント設定（利用者ごとの絶対パスが入る）。
-# 追跡外のまま残ると server_update が dirty_worktree で拒否する。
+# 追跡外のまま残ると、起動の時に測る版（core/version.py）がいつも dirty になる。
 .mcp.json
 .venv-1/
 .env

@@ -616,7 +616,8 @@ def test_merge_accepts_selected_but_unnormalized(tmp_path, monkeypatch):
     assert _record(tmp_path, info["record_id"])["parent_ids"] == ["q_p", "q_n"]
 
 
-def test_tool_checks_handle_capacity_before_writing(tmp_path, monkeypatch):
+def test_merged_handle_does_not_take_a_slot(tmp_path, monkeypatch):
+    """統合の派生も上限に数えない（PM レビューの 7）: 上限 2 を陽陰の 2 本が埋めていても統合できる。"""
     _point(tmp_path, monkeypatch)
     pos, neg = _pair(tmp_path)
     hp, hn = _open(pos, "positive"), _open(neg, "negative")
@@ -625,8 +626,8 @@ def test_tool_checks_handle_capacity_before_writing(tmp_path, monkeypatch):
                    encoding="utf-8")
     user_config._cache.clear()
     out = json.loads(_tool()(hp, hn))
-    assert out["error"]["code"] == "DATASET_HANDLE_LIMIT"
-    assert not (tmp_path / "run" / "reports").exists()
+    assert "error" not in out, out
+    assert handles.registry.peek(out["dataset_handle"]).counts_toward_limit is False
 
 
 def test_read_mapping_non_utf8_is_bad_request(tmp_path):

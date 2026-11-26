@@ -16,6 +16,7 @@ from pathlib import Path
 
 from metabolomix.core.atomic_io import DomainError
 from metabolomix.mztab import loading as mztab_loading
+from metabolomix.pipeline import alignment_check
 from metabolomix.pipeline import receipt as receipt_mod
 from metabolomix.pipeline import recovery, store
 
@@ -113,6 +114,10 @@ def resolve_unit(pipeline_path, polarity: str | None = None, *,
         rows = run_manifest_rows(root, record)
     else:
         rows = _receipt_rows(root, unit_receipt)
+        # 受領の完了の点検（割れの組・内部標準の検出・元の run との比べ）を注記の 1 行に（r2 の 11）。
+        line = alignment_check.summary_line(polarity, (unit_receipt or {}).get("alignment_check"))
+        if line:
+            notes.append(line)
     return UnitRun(pipeline_root=root, record=record, polarity=polarity, legacy=legacy,
                    unit_root=unit_root, analysis_dir=analysis_dir, job_path=root / job_rel,
                    manifest_rows=rows, notes=notes)

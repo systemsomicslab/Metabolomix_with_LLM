@@ -70,10 +70,11 @@ EXPECTED_ANNOTATIONS = {
     "dataset_list": READ_ONLY,
     "dataset_close": LOCAL_DELETE,
     # 再解析の spec のツール。output_path を渡したときだけ JSON を書く（同じ spec なら同じ内容）。
-    # dataset_analysis_run は呼ぶたびに reports/stats/ へ記録を 1 件足す（dataset_compare と同じ）→ 非冪等。
+    # 統計を出すもの（analysis_run・novel_candidates・mass_accuracy）は呼ぶたびに reports/stats/ へ記録と全行の表を
+    # 1 件足す（dataset_compare と同じ）→ 非冪等。
     "dataset_analysis_run": LOCAL_WRITE_APPEND,
-    "dataset_claim_evidence": LOCAL_WRITE,
-    "dataset_novel_candidates": LOCAL_WRITE,
+    "dataset_claim_evidence": LOCAL_WRITE_APPEND,      # 呼ぶたびに統計の記録を 1 件書く（PM レビューの 19）
+    "dataset_novel_candidates": LOCAL_WRITE_APPEND,
     "dataset_alignment_qc": LOCAL_WRITE,
     # output_path を渡したときだけ TSV を書く（既存のファイルを置き換える。同じ引数なら同じ内容）。
     "dataset_sample_peaks": LOCAL_WRITE,
@@ -82,10 +83,11 @@ EXPECTED_ANNOTATIONS = {
     "dataset_quant_apply": LOCAL_WRITE_APPEND,
     "dataset_merge_polarities": LOCAL_WRITE_APPEND,
     "dataset_select_features": LOCAL_WRITE_APPEND,
-    "library_msms_qualify": READ_ONLY,
+    # spot_id で判定すると、その特徴の同定の証拠の水準をデータセットに置き換える（同じ規則なら同じ状態＝冪等）
+    "library_msms_qualify": LOCAL_WRITE,
     "dataset_homolog_check": READ_ONLY,
     "dataset_feature_relations": READ_ONLY,
-    "dataset_mass_accuracy": READ_ONLY,
+    "dataset_mass_accuracy": LOCAL_WRITE_APPEND,
     "docs_read": READ_ONLY,
     "dcl_diagnostic_ions": READ_ONLY,
     # --- Console のメソッドファイル（計画・実行・状態は pipeline 系） ---
@@ -119,8 +121,6 @@ EXPECTED_ANNOTATIONS = {
     "write_report": LOCAL_WRITE,
     "save_figure": LOCAL_WRITE,
     "dataset_plot": LOCAL_WRITE_APPEND,  # ds.figures と species_pca の結果をメモリに登録する（ファイルは save_figure）
-    # --- サーバ自身の更新（origin へ出て、作業ツリーを早送りする） ---
-    "server_update": REMOTE_WRITE,
     # --- キュレーション。review は呼ぶたびに新しい review-<id>.json/.html を作る（pipeline_run と同じ「毎回新しい成果物を生む」性質なので idempotent ではない）。
     # submit は flags.jsonl に追記する。 ---
     "curation_review": LOCAL_WRITE_APPEND,
@@ -175,7 +175,7 @@ class ToolAnnotationTests(unittest.TestCase):
     def test_external_network_tools_also_declare_open_world(self):
         """openWorldHint が無いと汎用クライアントがネットワークゲートを迂回する。"""
         actual = actual_annotations()
-        for name in ("server_update", "pathway_project", "pathway_plot"):
+        for name in ("pathway_project", "pathway_plot"):
             with self.subTest(tool=name):
                 self.assertIs(actual[name]["openWorldHint"], True)
 

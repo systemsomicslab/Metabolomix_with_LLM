@@ -325,8 +325,7 @@ def pathway_project(group_a: str | list[str] | None = None,
                     aggregation: str = "sum", q_threshold: float = 0.05,
                     method: str = "moderated_t",
                     matrix_id: str | None = None,
-                    dataset_handle: str | None = None,
-                    wait_seconds: float = 20.0) -> str:
+                    dataset_handle: str | None = None) -> str:
     """前処理済みの脂質データを MSLipidMapper のパスウェイへ投影し、2 群を比べる。
 
     返すのは小さな表だけ（ノード表と、逆向きに動く隣接ペア）。JSON-LD・中間 mzTab-M は解析フォルダの
@@ -346,8 +345,6 @@ def pathway_project(group_a: str | list[str] | None = None,
     - aggregation: sum | mean | median（サブクラス内の分子種の集計）。
     - method: スコープの比較の検定。dataset_compare の method と同じ値（moderated_t 既定 / welch / student /
       mannwhitney）。前に回した dataset_compare の検定は引き継がないので、そろえるなら同じ値を渡す。
-    - wait_seconds: 待つ秒数（既定 20。0〜30 秒）。超えたら仕事を続けたまま `status: "running"` と `job_id` を返す
-      （結果は `job_status(job_id=...)`）。
 
     assay_kind を問わず動く（lipid でなければ notes.assay_kind に前提を書く）。[mslipidmapper] mslipidmapper_api_url
     の研究室サーバを先に使い、使えなければローカルの R（[mslipidmapper] rscript）で動かす（どちらかは戻り値の

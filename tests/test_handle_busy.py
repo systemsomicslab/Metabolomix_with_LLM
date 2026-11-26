@@ -1,6 +1,6 @@
 """ハンドルのロックの待ちに上限を置く（レビュー指摘 R13）。
 
-長い仕事（`handle_dispatch.LONG_RUNNING`）は仕事が終わるまでハンドルのロックを持つ。同じハンドルへのほかの
+受付番号を返した仕事（20 秒で終わらなかった呼び出し。r2 の 10）は仕事が終わるまでハンドルのロックを持つ。同じハンドルへのほかの
 呼び出しが際限なく待つと、デスクトップアプリの中継が打ち切った呼び出しが、仕事の後でロックを取って黙って効く
 （`anyio.to_thread.run_sync` はスレッドを見捨てない）。ロックは最長 `HANDLE_LOCK_WAIT` 秒だけ待ち、空かなければ
 何もせずに `HANDLE_BUSY`（ロックを持つ仕事の `job_id` と道具）を返す。仕事のスレッド自身は待ち続ける。
@@ -19,6 +19,7 @@ import pytest
 from mcp.server.fastmcp import FastMCP
 
 import server
+from tests.wait_helpers import _waited
 from metabolomix.core import handle_dispatch, handles, mcp_errors, pending_loads, session_state
 from metabolomix.mztab.dataset_state import DatasetState
 from metabolomix.tools import handle_tools
@@ -47,8 +48,7 @@ def app():
     state = {"release": threading.Event(), "started": threading.Event(), "mutations": []}
 
     @mcp.tool(structured_output=False)
-    def dataset_homolog_check(spec: str = "x", dataset_handle: str | None = None,
-                              wait_seconds: float = 20.0) -> str:
+    def dataset_homolog_check(spec: str = "x", dataset_handle: str | None = None) -> str:
         state["started"].set()
         assert state["release"].wait(_TIMEOUT), "テストが Event を放さなかった"
         return json.dumps({"status": "success", "spec": spec})
@@ -89,7 +89,7 @@ def _open_handle() -> str:
 def test_call_on_a_handle_held_by_a_job_returns_busy_and_does_nothing(fresh, app):
     mcp, state = app
     hid = _open_handle()
-    running = _run(mcp, "dataset_homolog_check", {"dataset_handle": hid, "wait_seconds": 0.05})
+    running = _waited(0.05, _run, mcp, "dataset_homolog_check", {"dataset_handle": hid})
     assert running["status"] == "running" and running["dataset_handle"] == hid
     job_id = running["job_id"]
     assert state["started"].wait(_TIMEOUT)
@@ -103,14 +103,14 @@ def test_call_on_a_handle_held_by_a_job_returns_busy_and_does_nothing(fresh, app
         assert error["details"]["dataset_handle"] == hid
         assert error["details"]["job_id"] == job_id
         assert error["details"]["tool"] == "dataset_homolog_check"
-        assert error["details"]["next"] == f'job_status(job_id="{job_id}", wait_seconds=30)'
+        assert error["details"]["next"] == f'job_status(job_id="{job_id}")'
         assert error["required_tools"] == ["job_status"]
         assert "何もしていません" in error["message"]
         assert time.monotonic() - started >= _WAIT * 0.9   # 上限まで待ってから断る
     assert state["mutations"] == []
 
     state["release"].set()
-    done = json.loads(handle_tools.job_status(job_id, wait_seconds=_TIMEOUT))
+    done = json.loads(_waited(_TIMEOUT, handle_tools.job_status, job_id))
     assert done["status"] == "success" and done["job_id"] == job_id
     assert handles.registry.peek(hid).running_job is None      # 仕事が終わればロックと印を放す
     time.sleep(_WAIT)
@@ -122,7 +122,7 @@ def test_call_on_a_handle_held_by_a_job_returns_busy_and_does_nothing(fresh, app
 def test_dataset_close_on_a_busy_handle_closes_nothing(fresh, app):
     mcp, state = app
     hid = _open_handle()
-    job_id = _run(mcp, "dataset_homolog_check", {"wait_seconds": 0.05})["job_id"]
+    job_id = _waited(0.05, _run, mcp, "dataset_homolog_check", {})["job_id"]
     assert state["started"].wait(_TIMEOUT)
 
     out = _run_with_deadline(server.mcp, "dataset_close", {"dataset_handle": hid})
@@ -130,7 +130,7 @@ def test_dataset_close_on_a_busy_handle_closes_nothing(fresh, app):
     assert handles.registry.peek(hid) is not None and session_state.session.current_handle_id == hid
 
     state["release"].set()
-    assert json.loads(handle_tools.job_status(job_id, wait_seconds=_TIMEOUT))["status"] == "success"
+    assert json.loads(_waited(_TIMEOUT, handle_tools.job_status, job_id))["status"] == "success"
     time.sleep(_WAIT)
     assert handles.registry.peek(hid) is not None       # 断った閉じ方が後から効いていない
     closed = _run(server.mcp, "dataset_close", {"dataset_handle": hid})
@@ -166,9 +166,9 @@ def test_a_second_job_waits_for_the_lock_instead_of_failing(fresh, app):
     """仕事のスレッド自身は上限を使わずに待つ（受付番号を返してあるので、呼び出し側は job_status で引ける）。"""
     mcp, state = app
     hid = _open_handle()
-    first = _run(mcp, "dataset_homolog_check", {"spec": "a", "wait_seconds": 0.05})["job_id"]
+    first = _waited(0.05, _run, mcp, "dataset_homolog_check", {"spec": "a"})["job_id"]
     assert state["started"].wait(_TIMEOUT)
-    second = _run(mcp, "dataset_homolog_check", {"spec": "b", "wait_seconds": 0.05})
+    second = _waited(0.05, _run, mcp, "dataset_homolog_check", {"spec": "b"})
     assert second["status"] == "running"
     assert second["queued_behind"] == {"job_id": first, "tool": "dataset_homolog_check"}
     time.sleep(_WAIT * 2)    # 上限を過ぎても、2 本目の仕事は HANDLE_BUSY で終わらない
@@ -176,8 +176,8 @@ def test_a_second_job_waits_for_the_lock_instead_of_failing(fresh, app):
     assert running["status"] == "running" and running["queued_behind"]["job_id"] == first
 
     state["release"].set()
-    out_first = json.loads(handle_tools.job_status(first, wait_seconds=_TIMEOUT))
-    out_second = json.loads(handle_tools.job_status(second["job_id"], wait_seconds=_TIMEOUT))
+    out_first = json.loads(_waited(_TIMEOUT, handle_tools.job_status, first))
+    out_second = json.loads(_waited(_TIMEOUT, handle_tools.job_status, second["job_id"]))
     assert out_first["spec"] == "a" and out_second["spec"] == "b"
     assert out_second["status"] == "success" and out_second["dataset_handle"] == hid
 
@@ -188,7 +188,7 @@ def test_handle_busy_envelope_shape():
     assert with_job["code"] == "HANDLE_BUSY"
     assert with_job["details"] == {"dataset_handle": "dh_x", "waited_s": 25.0, "job_id": "job_1",
                                    "tool": "pathway_project", "running_s": 40.0,
-                                   "next": 'job_status(job_id="job_1", wait_seconds=30)'}
+                                   "next": 'job_status(job_id="job_1")'}
     assert with_job["required_tools"] == ["job_status"]
     plain = json.loads(mcp_errors.handle_busy("dh_x", 25))["error"]
     assert plain["details"] == {"dataset_handle": "dh_x", "waited_s": 25.0}
@@ -197,5 +197,7 @@ def test_handle_busy_envelope_shape():
 
 
 def test_lock_wait_stays_under_the_relay_cut():
-    # 中継は 36〜60 秒ほどで呼び出しを打ち切る。その前に断る。
-    assert 0 < handle_dispatch.HANDLE_LOCK_WAIT < 36
+    # 中継は 36〜60 秒ほどで呼び出しを打ち切る。その前に断る。ロックの待ちは呼び出しの待ちより短く、
+    # 待ちきれない呼び出しは受付番号でなく HANDLE_BUSY ですぐ返る（r2 の 10）。
+    assert 0 < handle_dispatch.HANDLE_LOCK_WAIT < handle_dispatch.CALL_WAIT_SECONDS
+    assert handle_dispatch.CALL_WAIT_SECONDS <= pending_loads.MAX_WAIT_SECONDS < 36

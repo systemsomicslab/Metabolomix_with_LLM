@@ -1,10 +1,17 @@
 {
  "differential": {
   "bh_population": {
+   "excluded_feature_ids": [],
+   "feature_ids": null,
    "n_by_contrast": {
     "RA_vs_HC": 3
    },
+   "n_features_matrix": 3,
+   "n_not_judgeable_by_contrast": {
+    "RA_vs_HC": 0
+   },
    "name": "matrix",
+   "narrowed_by": [],
    "p_adjust_method": "bh",
    "q_interpretation": "discovery_fdr"
   },
@@ -38,10 +45,16 @@
     "n_tested": 3,
     "presence": {
      "available": false,
+     "n_presence_only": 0,
+     "n_presence_only_q_below": null,
      "n_q_below": null
     },
     "reference": "HC",
     "test": "RA",
+    "verdict_reasons": {
+     "ci_within_equivalence": 2,
+     "q_below_threshold": 1
+    },
     "verdicts": {
      "changed": 1,
      "inconclusive": 0,
@@ -57,9 +70,57 @@
    "HC": 3,
    "RA": 3
   },
+  "internal_standards": {
+   "n_identified": 0,
+   "note": "内部標準を見分けられなかった（定量の換算の記録・MS-DIAL の内部標準の割り当て・名前の同位体の標識のどれも無い）。正規化を内部標準で確かめていない。"
+  },
   "matrix_id": "mx_X",
   "matrix_source": "matrix_id",
-  "next": "全行は result_id で保持した（直近の結果として書き出し・図の既定になる）。対比が複数の結果はdataset_export_differential・dataset_export_evidence_bundle・dataset_plot(kind=volcano)・dataset_feature_search には contrast_id を渡して対比を選ぶ（交互作用の対比は 2 群の形にならない）",
+  "next": "全行は記録の表（read_report(analysis_id=record.record_id, table=\"rows\")）にあり、result_id でも保持した（直近の結果として書き出し・図の既定になる）。対比が複数の結果はdataset_export_differential・dataset_export_evidence_bundle・dataset_plot(kind=volcano)・dataset_feature_search には contrast_id を渡して対比を選ぶ（交互作用の対比は 2 群の形にならない）",
+  "normalization_sensitivity": {
+   "by_contrast": {
+    "RA_vs_HC": {
+     "none": {
+      "majority": "up",
+      "median_log2fc": 0.003629,
+      "n_down": 0,
+      "n_gained": 0,
+      "n_log2fc_negative": 0,
+      "n_log2fc_positive": 3,
+      "n_lost": 0,
+      "n_reversed": 0,
+      "n_up": 1
+     },
+     "pqn": {
+      "majority": "up",
+      "median_log2fc": -0.096077,
+      "n_down": 0,
+      "n_log2fc_negative": 2,
+      "n_log2fc_positive": 1,
+      "n_up": 1
+     },
+     "tic": {
+      "majority": "tie",
+      "median_log2fc": -0.118544,
+      "n_down": 1,
+      "n_gained": 1,
+      "n_log2fc_negative": 2,
+      "n_log2fc_positive": 1,
+      "n_lost": 0,
+      "n_reversed": 0,
+      "n_up": 1
+     }
+    }
+   },
+   "flipped": "contrast_id\tfeature_id\tname\tid_evidence\tkind\tcall_pqn\tcall_none\tcall_tic\tlog2fc_pqn\tlog2fc_none\tlog2fc_tic\tq_pqn\nRA_vs_HC\t3\t\tunannotated\tgained\tunchanged\tunchanged\tdown\t-0.09608\t0.003629\t-0.1185\t0.2143",
+   "methods": [
+    "pqn",
+    "none",
+    "tic"
+   ],
+   "n_flipped": 1,
+   "used": "pqn"
+  },
   "omnibus": null,
   "p_adjust_method": "bh",
   "prior": {
@@ -68,10 +129,36 @@
   },
   "result_id": "cmp_X",
   "rule_hash": "5648d7cf64f271b2b24f7e251a2dbeaa3e41eab7fd5ae4871342dda7a20ae3c0",
+  "ruled_out_change": {
+   "RA_vs_HC": {
+    "equivalence_fc": 1.2,
+    "fc_quantiles": {
+     "max": 1.197,
+     "median": 1.195,
+     "min": 1.194,
+     "p10": 1.194,
+     "p25": 1.195,
+     "p75": 1.196,
+     "p90": 1.196
+    },
+    "n_changed": 1,
+    "n_tested": 3,
+    "n_with_ci": 2,
+    "n_within_equivalence": 2,
+    "n_without_ci": 0
+   }
+  },
+  "signal_groups": {
+   "members": "",
+   "n_groups": 0,
+   "n_touched": 0,
+   "rt_overlap_min": 0.1,
+   "schema": "signal-groups.v1"
+  },
   "status": "success",
   "subject_source": "injection",
   "test": "moderated_t",
-  "top": "contrast_id\tfeature_id\tname\tid_level\tlog2fc\tci_low\tci_high\tq\tverdict\nRA_vs_HC\t1\tCholine\tmsms\t0.8361\t0.6745\t0.9976\t2.89e-07\tchanged",
+  "top": "contrast_id\tfeature_id\tname\tid_evidence\tsignal_group\tdetected_ref\tdetected_test\tlog2fc\tci_low\tci_high\tq\tverdict\nRA_vs_HC\t1\tCholine\tmsms_matched\t\t\t\t0.8361\t0.6745\t0.9976\t2.89e-07\tchanged",
   "verdict_rule": {
    "equivalence_fc": 1.2,
    "equivalence_log2": 0.263034,
@@ -174,7 +261,7 @@
   "warnings": []
  },
  "search_targets": {
-  "candidates": "target_id\tfeature_id\tadduct\tadduct_tier\ttheoretical_mz\tmz\tppm\trt\tdelta_rt\tevidence\tsme_rank\tannotated_name\tannotated_inchikey\tqualified\treasons\tmerged_from\nt1\t1\t[M]+\t1\t104.107\t104.107\t0.0\t1.2\t0.0\tsme_match\t1\tCholine\tOEYIOHPDSNJKLS-UHFFFAOYSA-N\ttrue\t\t",
+  "candidates": "target_id\tfeature_id\tadduct\tadduct_tier\ttheoretical_mz\tmz\tppm\tppm_calibrated\trt\tdelta_rt\tevidence\tid_evidence\tsme_rank\tannotated_name\tannotated_inchikey\tqualified\treasons\tmerged_from\tsignal_group\nt1\t1\t[M]+\t1\t104.107\t104.107\t0.0\t0.0\t1.2\t0.0\tsme_match\tmsms_matched\t1\tCholine\tOEYIOHPDSNJKLS-UHFFFAOYSA-N\ttrue\t\t\t",
   "merge_split": {
    "alignment_qc_sha256": null,
    "bh_population": {},
@@ -193,7 +280,9 @@
     "bh_population": {
      "n_features_total": 3,
      "n_in_matrix": 3,
-     "n_tested": 3
+     "n_tested": 3,
+     "narrowed_by": [],
+     "q_interpretation": "discovery_fdr"
     },
     "caveats": [
      "バッチが不明な生体試料があるため、群とバッチの交絡は評価できません（交絡なしとは言えません）。"
@@ -227,7 +316,7 @@
    "merge_split": true,
    "polarity": "positive",
    "polarity_source": "adduct_majority",
-   "rule_hash": "c3c6d415c27851d79e0b062360a274a96cc90bfc7af0b35c384b1c8e59d0a3a1",
+   "rule_hash": "1f7b7211ce011829458c89a82eaa369fcdcaa8d9187b24fd1e7fb78dd5390d4e",
    "targets": [
     {
      "adduct_tiers": [
@@ -239,9 +328,15 @@
      "expected_mz": 104.107,
      "formula": null,
      "inchikey_block": "OEYIOHPDSNJKLS",
+     "mz_window": {
+      "[M]+": {
+       "basis": "default",
+       "center_ppm": 0.0,
+       "width_ppm": 10.0
+      }
+     },
      "name": null,
      "polarity": "positive",
-     "ppm": 10.0,
      "rt_min": 1.2,
      "rt_tol_min": 0.3,
      "target_id": "t1",
@@ -250,6 +345,13 @@
      }
     }
    ]
+  },
+  "signal_groups": {
+   "members": "",
+   "n_groups": 0,
+   "n_touched": 0,
+   "rt_overlap_min": 0.1,
+   "schema": "signal-groups.v1"
   },
   "stats": "feature_id\tresult_id\tstatus\tlog2fc\tp\tq\tmean_a\tmean_b\tdetected_a\tdetected_b\tdetected_units_a\tdetected_units_b\tpresence_p\tdetection_driven\tmerged_from\n1\tcmp_X\ttested\t0.8361\t9.643e-08\t2.893e-07\t11.1\t19.78\t\t\t\t\t\t\t",
   "stats_source": {
@@ -287,7 +389,7 @@
   ]
  },
  "search_window": {
-  "features": "feature_id\tmz\trt\tevidence\tname\tinchikey\tadduct\tn_sme\tontology\tn_detected\tnormalized\tmsi_level\tinchikey_ambiguity\n1\t104.107\t1.2\tsme\tCholine\tOEYIOHPDSNJKLS-UHFFFAOYSA-N\t[M]1+\t1\t\t\t\t\t\n2\t184.0733\t1.25\tnone\t\t\t\t0\t\t\t\t\t\n3\t500.2\t5.0\tnone\t\t\t\t0\t\t\t\t\t",
+  "features": "feature_id\tmz\trt\tevidence\tid_evidence\tname\tinchikey\tadduct\tn_sme\tontology\tn_detected\tnormalized\tmsi_level\tinchikey_ambiguity\tsignal_group\n1\t104.107\t1.2\tsme\tmsms_matched\tCholine\tOEYIOHPDSNJKLS-UHFFFAOYSA-N\t[M]1+\t1\t\t\t\t\t\t\n2\t184.0733\t1.25\tnone\tunannotated\t\t\t\t0\t\t\t\t\t\t\n3\t500.2\t5.0\tnone\tunannotated\t\t\t\t0\t\t\t\t\t\t",
   "merge_split": {
    "alignment_qc_sha256": null,
    "bh_population": {},
@@ -296,12 +398,19 @@
    "n_groups": 0,
    "recomputed": [],
    "renamed": {},
-   "source": null
+   "source": "find_split_pairs"
   },
   "notes": [
    "差次的結果（2 群比較）が 1 件も無いので統計を付けていない（dataset_compare を実行すると付く）。"
   ],
   "results": [],
+  "signal_groups": {
+   "members": "",
+   "n_groups": 0,
+   "n_touched": 0,
+   "rt_overlap_min": 0.1,
+   "schema": "signal-groups.v1"
+  },
   "stats": "",
   "stats_source": {
    "dataset_hash": "X",

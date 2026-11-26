@@ -24,6 +24,41 @@ import matplotlib
 # ヘッドレスで描く。pyplot を読む前に 1 度だけ指定する（描画ごとには指定しない）。
 matplotlib.use("Agg")
 
+#: 既定のフォント（DejaVu Sans）に無い字（日本語の題名・軸名など）を拾うフォールバックの候補。この順に探し、
+#: 入っている最初の 1 つを `font.family` の後ろに足す（matplotlib は字ごとに前から探す。英数字の見た目は変わらない）。
+#: 足さないと、日本語は豆腐（□）に化ける（r2 の MTBLS5071）。
+CJK_FALLBACK_FONTS = (
+    "Yu Gothic", "Meiryo", "BIZ UDGothic", "MS Gothic",                        # Windows
+    "Hiragino Sans", "Hiragino Kaku Gothic ProN",                              # macOS
+    "Noto Sans CJK JP", "Noto Sans JP", "Source Han Sans JP",                  # 配布の
+    "IPAexGothic", "IPAGothic", "TakaoGothic", "VL Gothic",                     # Linux
+)
+
+
+def pick_fallback_font(installed) -> str | None:
+    """入っているフォント名の集まりから、`CJK_FALLBACK_FONTS` の順で最初の 1 つ（無ければ None）。"""
+    names = set(installed)
+    return next((name for name in CJK_FALLBACK_FONTS if name in names), None)
+
+
+def install_font_fallback() -> str | None:
+    """日本語を描けるフォントを `font.family` の後ろに足し、その名前を返す（見つからなければ何もしない）。
+
+    モジュールを読むときに 1 度だけ呼ぶ（図を作る前。題名の `FontProperties` は作るときの rcParams を読む）。
+    """
+    from matplotlib import font_manager
+
+    name = pick_fallback_font(entry.name for entry in font_manager.fontManager.ttflist)
+    if name is not None:
+        families = list(matplotlib.rcParams["font.family"])
+        if name not in families:
+            matplotlib.rcParams["font.family"] = [*families, name]
+    return name
+
+
+#: 足したフォールバックのフォント（無ければ None。日本語は豆腐になる）。
+FALLBACK_FONT = install_font_fallback()
+
 # 描画系ツールの戻り値の形。
 IMAGE = "image"
 PAYLOAD = "payload"
@@ -95,16 +130,20 @@ def render_png(build, /, *args, dpi: int = DEFAULT_IMAGE_DPI, **kwargs) -> bytes
 
 
 def render_files(build, paths: dict[str, Path], /, *args, dpi: int = DEFAULT_IMAGE_DPI,
-                 atomic: bool = False, **kwargs) -> None:
+                 atomic: bool = False, caption: str | None = None, **kwargs) -> None:
     """`build(*args, **kwargs)` が返す Figure を、形式（"png" / "svg" ...）ごとに `paths` へ保存する。
 
     `save_figure` と報告書用の図が使う。`atomic=True` は同じ親ディレクトリの一時ファイルへ
     書いてから置換する（描画の途中で落ちても、既にある図を壊れたファイルで置き換えない）。
+    `caption` は図の上端の外に入れる 1 行（どのデータの図か。`bbox_inches="tight"` が枠に含める）。
     """
     import matplotlib.pyplot as plt
 
     with PLOT_LOCK:
         fig = build(*args, **kwargs)
+        if caption:
+            fig.text(0.0, 1.0, caption, ha="left", va="bottom", fontsize=7, color="#555555",
+                     transform=fig.transFigure)
         try:
             for fmt, path in paths.items():
                 path = Path(path)

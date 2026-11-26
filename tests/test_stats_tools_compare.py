@@ -78,14 +78,24 @@ def test_two_groups_default_moderated_t_summary_shape(ds):
     assert c["large_changes"] >= 3
     assert c["presence"]["available"] is True
     lines = out["top"].splitlines()
-    assert lines[0].split("\t") == ["contrast_id", "feature_id", "name", "id_level", "log2fc",
-                                    "ci_low", "ci_high", "q", "verdict"]
+    assert lines[0].split("\t") == ["contrast_id", "feature_id", "name", "id_evidence", "signal_group", "detected_ref",
+                                    "detected_test", "log2fc", "ci_low", "ci_high", "q", "verdict"]
+    assert c["verdict_reasons"].get("q_below_threshold", 0) == c["verdicts"]["changed"]
+    assert sum(c["verdict_reasons"].values()) == 10
+    assert c["presence"]["n_presence_only"] == 0 and "presence_top" not in out
     assert 1 < len(lines) <= 11
     first = lines[1].split("\t")
-    assert first[0] == "T_vs_C" and first[-1] == "changed" and first[2].startswith("F")
-    assert first[3] == "none"                                  # 候補も注釈も無い合成データ
+    # 合成データの名前は判定の欄も SME も無い＝MS1 のみの候補（m/z と RT が無いので「候補 F0（MS1 のみ）」の形）
+    assert first[0] == "T_vs_C" and first[-1] == "changed" and first[2].startswith("候補 F")
+    assert first[2].endswith("（MS1 のみ）")
+    assert first[3] == "ms1_only"                              # 判定の欄も印も SME も無い、名前だけ
     assert out["record"]["written"] is True and "next" in out
-    assert list(out)[:2] == ["status", "confounding"]          # 交絡は先頭（読み落とさせない）
+    # 先頭は否定できる変化の大きさ（r2 の 2）、次に交絡（読み落とさせない）
+    assert list(out)[:3] == ["status", "ruled_out_change", "confounding"]
+    ruled = out["ruled_out_change"]["T_vs_C"]
+    assert ruled["n_tested"] == ruled["n_changed"] + ruled["n_with_ci"] + ruled["n_without_ci"]
+    assert set(ruled["fc_quantiles"]) == {"min", "p10", "p25", "median", "p75", "p90", "max"}
+    assert ruled["fc_quantiles"]["min"] >= 1.0 and ruled["equivalence_fc"] == 1.2
     assert out["confounding"].keys() >= {"batch_table", "by_contrast", "warnings"}
     assert out["matrix_source"] == "matrix_id"
     assert out["p_adjust_method"] == "bh"
@@ -568,7 +578,7 @@ def test_confounded_compared_with_marks_by_default_and_refused_when_disallowed(t
     mx = _pre()["matrix_id"]
     ok = _cmp(reference_group="C", test_group="T", matrix_id=mx)      # 既定 allow_confounded=True
     assert ok["status"] == "success"
-    assert list(ok)[:2] == ["status", "confounding"]
+    assert list(ok)[:3] == ["status", "ruled_out_change", "confounding"]
     assert ok["confounding"]["batch_status"] == "complete"
     assert ok["confounding"]["by_contrast"] == {"T_vs_C": {"batch_status": "complete",
                                                            "confounded": True}}
@@ -644,6 +654,7 @@ def test_n_q_below_counts_q_equal_to_threshold():
     engine = {"verdict_rule": {"q_threshold": 0.05},
               "presence": {"detection_available": True, "bh_n_by_contrast": {"c": 3}},
               "rows": [{"contrast_id": "c", "reference": "a", "test": "b", "verdict": "changed",
+                        "verdict_reason": "q_below_threshold",
                         "status": "tested", "log2fc": 1.0, "presence_q": q}
                        for q in (0.05, 0.0501, 0.01)],
               "omnibus": [{"f_p": 0.1, "f_q": 0.05}, {"f_p": 0.1, "f_q": 0.06}]}
@@ -658,7 +669,7 @@ def test_top_n_capped(ds):
     assert _cmp(reference_group="C", test_group="T", matrix_id=mx, top_n=50)["status"] == "success"
     big = _cmp(reference_group="C", test_group="T", matrix_id=mx, top_n=51)
     assert big["status"] == "success" and big["result_id"].startswith("cmp_")
-    assert any("top_n=51" in n and "50" in n and "output_path" in n for n in big["notes"])
+    assert any("top_n=51" in n and "50" in n and "read_report" in n for n in big["notes"])
     # changed は 3 行だけなので、上限で切った対比は無い
     changed = _contrast(big, "T_vs_C")["verdicts"]["changed"]
     assert len(big["top"].splitlines()) - 1 == changed
@@ -815,7 +826,7 @@ def test_factorial_effects_returned_beside_contrasts(tmp_path):
     assert out["factorial"]["group"]["df1"] == 1 and out["factorial"]["group"]["n_tested"] == 10
     assert out["factorial"]["group"]["n_q_below"] >= 3
     lines = out["f_top"].splitlines()
-    assert lines[0].split("\t") == ["effect", "feature_id", "name", "id_level", "f", "df1", "df2", "f_q"]
+    assert lines[0].split("\t") == ["effect", "feature_id", "name", "id_evidence", "f", "df1", "df2", "f_q"]
     assert {line.split("\t")[0] for line in lines[1:]} >= {"group"}
     engine = session_state.session.dataset.last_differential["engine"]
     assert engine["factorial"]["effects"]["group:sex"]["factors"] == ["group", "sex"]
@@ -830,69 +841,84 @@ def test_three_groups_f_top_lists_omnibus(tmp_path):
     assert out["factorial"] is None
 
 
-# --- output_path（全行の TSV） --------------------------------------------------------------
+# --- 記録の隣の全行の表（read_report で読み戻す） ---------------------------------------------
 
-def _read_tsv(path: Path) -> list[dict]:
-    lines = path.read_text(encoding="utf-8").splitlines()
+def _table(out: dict, name: str = "rows") -> tuple[dict, list[dict]]:
+    """戻り値の記録の表を read_report で読み戻す（`(read_report の戻り値, 行の dict)`）。"""
+    from metabolomix.tools.reports import read_report
+
+    got = json.loads(read_report(analysis_id=out["record"]["record_id"], table=name, limit=500))
+    lines = got["rows"].splitlines()
     head = lines[0].split("\t")
-    return [dict(zip(head, line.split("\t"))) for line in lines[1:]]
+    return got, [dict(zip(head, line.split("\t"))) for line in lines[1:]]
 
 
-def test_output_path_writes_all_rows_and_columns(ds, tmp_path):
+def test_record_table_has_all_rows_and_columns(ds, tmp_path):
     from metabolomix.analysis import compare_table
 
     mx = _pre()["matrix_id"]
-    target = tmp_path / "out" / "compare.tsv"
-    out = _cmp(reference_group="C", test_group="T", matrix_id=mx, output_path=str(target), top_n=1)
-    assert out["output"] == {"written": True, "path": str(target), "n_rows": 10,
-                             "ftests_path": None, "n_ftest_rows": 0}
-    head = target.read_text(encoding="utf-8").splitlines()[0].split("\t")
-    assert head == list(compare_table.COLUMNS)
-    rows = _read_tsv(target)
+    out = _cmp(reference_group="C", test_group="T", matrix_id=mx, top_n=1)
+    assert out["record"]["written"] is True and out["record"]["tables"] == {"rows": 10, "sensitivity": 10}
+    got, rows = _table(out)
+    assert got["rows"].splitlines()[0].split("\t") == list(compare_table.COLUMNS)
+    assert got["n_rows"] == 10 and got["truncated"] is False and got["step"] == "compare"
+    # 前提の行: 正規化・補正の母集団（対比ごとの数）・検出の判定
+    meta = got["meta"]
+    assert meta["record_id"] == out["record"]["record_id"] and meta["bh_population"] == "matrix"
+    assert json.loads(meta["bh_population_n_by_contrast"]) == {"T_vs_C": 10}
+    assert json.loads(meta["normalization"])["status"] in ("applied", "skipped")
+    assert meta["detection_available"] in ("true", "false")
     assert len(rows) == 10 and {r["feature_id"] for r in rows} == {f"f{k}" for k in range(10)}
     engine = {r["feature_id"]: r for r in ds.last_differential["engine"]["rows"]}
     for r in rows:
         e = engine[r["feature_id"]]
         assert r["contrast_id"] == "T_vs_C" and r["name"] == f"F{r['feature_id'][1:]}"
-        assert r["id_level"] == "none" and r["verdict"] == e["verdict"]
+        assert r["id_evidence"] == "ms1_only" and r["verdict"] == e["verdict"]
         assert float(r["log2fc"]) == pytest.approx(e["log2fc"], rel=1e-9)
         assert float(r["se"]) == pytest.approx(e["se"], rel=1e-9)
         assert float(r["df"]) == pytest.approx(e["df"], rel=1e-9)
         assert int(r["n_reference"]) == e["n_reference"] == 4
         assert r["detected_test"] == str(e["detected_test"])
+        assert r["gap_filled_test"] == ("" if e["gap_filled_test"] is None else str(e["gap_filled_test"]))
+        assert r["in_bh_population"] == "true"
         assert r["confounded"] == "false"
         assert r["constant_in_group"] == ""
-    # 戻り値の top は切っても、ファイルは全行
+    # 戻り値の top は切っても、記録の表は全行
     assert len(out["top"].splitlines()) == 2
+    # 特徴と列で絞って読める
+    from metabolomix.tools.reports import read_report
+    narrow = json.loads(read_report(analysis_id=out["record"]["record_id"], table="rows",
+                                    feature_ids=["f3"], columns=["feature_id", "q", "nope"]))
+    assert narrow["n_rows"] == 1 and narrow["rows"].splitlines()[0] == "feature_id\tq"
+    assert narrow["rows"].splitlines()[1].startswith("f3\t") and "nope" in narrow["notes"][0]
 
 
-def test_output_path_writes_ftests_for_multi_group(tmp_path):
+def test_record_table_has_ftests_for_multi_group(tmp_path):
     _install(_ds(groups=("C", "T", "U")), tmp_path)
-    target = tmp_path / "multi.tsv"
-    out = _cmp(groups=["C", "T", "U"], matrix_id=_pre()["matrix_id"], output_path=str(target))
-    assert out["output"]["n_rows"] == 20
-    ftests = tmp_path / "multi.ftests.tsv"
-    assert out["output"]["ftests_path"] == str(ftests) and out["output"]["n_ftest_rows"] == 10
-    rows = _read_tsv(ftests)
+    out = _cmp(groups=["C", "T", "U"], matrix_id=_pre()["matrix_id"])
+    assert out["record"]["tables"] == {"rows": 20, "ftests": 10, "sensitivity": 20}
+    _got, rows = _table(out, "ftests")
     assert {r["kind"] for r in rows} == {"omnibus"} and {r["effect"] for r in rows} == {""}
     assert all(r["df1"] == "2" for r in rows)
 
 
-def test_output_path_validation_and_write_failure(ds, tmp_path, monkeypatch):
-    from metabolomix.analysis import compare_table
+def test_record_write_failure_keeps_the_comparison(ds, tmp_path, monkeypatch):
+    from metabolomix.analysis import stats_records
 
     mx = _pre()["matrix_id"]
-    folder = _cmp(reference_group="C", test_group="T", matrix_id=mx, output_path=str(tmp_path))
-    assert folder["error"]["code"] == "DATASET_BAD_REQUEST"
-    empty = _cmp(reference_group="C", test_group="T", matrix_id=mx, output_path=" ")
-    assert empty["error"]["code"] == "DATASET_BAD_REQUEST"
+    stats_dir = Path(ds.analysis_dir) / "reports" / "stats"
+    before = set(stats_dir.glob("*.json"))
 
     def boom(*a, **k):
         raise OSError("disk full")
-    monkeypatch.setattr(compare_table, "atomic_write_bytes", boom)
-    out = _cmp(reference_group="C", test_group="T", matrix_id=mx, output_path=str(tmp_path / "x.tsv"))
+    monkeypatch.setattr(stats_records, "write_new_bytes", boom)
+    out = _cmp(reference_group="C", test_group="T", matrix_id=mx)
     assert out["status"] == "success"                         # 比較は成功し、書けなかった理由を返す
-    assert out["output"]["written"] is False and "disk full" in out["output"]["reason"]
+    assert out["record"]["written"] is False and "disk full" in out["record"]["reason"]
+    # 表が書けなければ、表を指す記録も書かない
+    assert set(stats_dir.glob("*.json")) == before
+    import inspect
+    assert "output_path" not in inspect.signature(dataset_compare).parameters
 
 
 def test_japanese_group_names_give_unique_stable_ids(tmp_path):
@@ -992,14 +1018,13 @@ def test_unknown_batches_leave_confounded_unknown_not_false(tmp_path):
             row["batch"] = None
     ds = _install(state, tmp_path)
     mx = _pre()["matrix_id"]
-    path = tmp_path / "rows.tsv"
-    out = _cmp(reference_group="C", test_group="T", matrix_id=mx, output_path=str(path))
+    out = _cmp(reference_group="C", test_group="T", matrix_id=mx)
     assert out["confounding"]["batch_status"] == "not_evaluable"
     assert out["confounding"]["by_contrast"]["T_vs_C"] == {"batch_status": "not_evaluable",
                                                            "confounded": None}
     assert _contrast(out, "T_vs_C")["confounded"] is None
     assert all(r["confounded"] is None for r in ds.last_differential["engine"]["rows"])
-    assert {row["confounded"] for row in _read_tsv(path)} == {""}       # 空欄（false ではない）
+    assert {row["confounded"] for row in _table(out)[1]} == {""}       # 空欄（false ではない）
     assert "comparison" not in stats_results.as_two_group(ds.last_differential)["provenance"]
     # 評価できない交絡は allow_confounded=false でも止めない（完全交絡ではない）
     assert _cmp(reference_group="C", test_group="T", matrix_id=mx,
@@ -1030,15 +1055,14 @@ def test_infinite_df2_is_written_as_inf_not_blank(tmp_path):
     import math
     ds = _install(_ds(groups=("C", "T", "U")), tmp_path)
     mx = _pre()["matrix_id"]
-    path = tmp_path / "rows.tsv"
-    text = dataset_compare(groups=["C", "T", "U"], matrix_id=mx, output_path=str(path), top_n=50)
+    text = dataset_compare(groups=["C", "T", "U"], matrix_id=mx, top_n=50)
     out = _strict(text)
     engine = ds.last_differential["engine"]
     assert math.isinf(engine["prior"]["df_prior"])                  # この合成データは事前分布の自由度が ∞
     assert all(o["df2"] == math.inf for o in engine["omnibus"] if o["f"] is not None)
     f_lines = out["f_top"].splitlines()
     assert len(f_lines) > 1 and all(line.split("\t")[6] == "inf" for line in f_lines[1:])
-    ftests = _read_tsv(Path(out["output"]["ftests_path"]))
+    ftests = _table(out, "ftests")[1]
     assert ftests and {row["df2"] for row in ftests} == {"inf"}
 
 
@@ -1052,3 +1076,14 @@ def test_overview_compares_three_groups_when_only_one_pair_is_confounded(tmp_pat
     assert rec["p_adjust_method"] == "bh"                     # どの比較の記録にも補正の方法が残る
     assert rec["engine"]["confounding"]["by_contrast"]["T_vs_C"]["confounded"] is True
     assert all(r["confounded"] is True for r in rec["engine"]["rows"] if r["contrast_id"] == "T_vs_C")
+
+
+def test_injection_order_is_a_covariate(ds):
+    """試料の表の注入順を共変量に取れる（r2 の MTBLS6039・MTBLS5071 で DESIGN_INVALID / DATASET_BAD_REQUEST だった）。"""
+    mx = _pre()["matrix_id"]
+    out = _cmp(reference_group="C", test_group="T", covariates=["injection_order"], matrix_id=mx)
+    assert out["status"] == "success", out
+    spec = ds.last_differential["spec"]
+    assert spec["design"]["covariates"] == [{"name": "injection_order", "type": "numeric"}]
+    missing = _cmp(reference_group="C", test_group="T", covariates=["nope"], matrix_id=mx)
+    assert "injection_order" in missing["error"]["details"]["available"]

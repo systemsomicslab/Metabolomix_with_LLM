@@ -8,10 +8,16 @@ MCP・セッションには依存しない。
 当てる: 陽イオンと陰イオンは別の注入・別の測定の列なので、ドリフトはその極性の注入順・バッチで当てはめ、
 正規化の係数はその極性の特徴だけから求めてその極性の列だけを割る（各極性の値は、その極性だけを前処理して
 並べたものと同じ）。足切り・log2・反復のまとめは特徴ごと・セルごとの計算なので塊に分けなくても同じ。
+
+正規化の係数は内部標準（`StudyData.internal_standards`）を除いた特徴から求める（`_factor_columns`）。内部標準は
+試料に一定量を足した物質で生体の量を表さず、係数に入れると足した量のばらつきが全特徴に移る。内部標準は行列に
+残り、比較が群で動かないかを確かめる。`normalization_variants` は正規化の方法だけ替えた行列を、選択・ドリフト
+補正・足切りを 1 回だけ計算して作る（正規化の感度）。
 """
 from __future__ import annotations
 
 import copy
+import dataclasses
 import hashlib
 import math
 import warnings
@@ -223,6 +229,14 @@ class PreparedMatrix:
     #: 残した特徴の注釈の組成式（`StudyData.feature_formulas` の写し）。脂質アッセイの組成が、名前で読めない研究室 MSP
     #: の脂質をクラスと組成式から脂質クラスへ救うのに読む。外から作った行列は空。
     feature_formulas: dict = field(default_factory=dict)
+    #: 入力の除外で前処理の前に落とした特徴 ID のうち、品質の足切りを通ったはずのもの（`StudyData.excluded_features` から、
+    #: 足切りでどのみち落ちるものを除いた）。比較はこれがあれば補正の母集団をデータの全特徴より狭いと読み、q を再現の
+    #: 確かめ（`reproduction_only`）にする（r2 の 5・PM レビューの 16）。
+    excluded_features: tuple = ()
+    #: 入力の除外のうち、除外しなくても品質の足切りで落ちたもの（母集団を狭めていない。PM レビューの 16）。
+    excluded_dropped_by_filters: tuple = ()
+    #: 定量の選別が派生のハンドルで落とした特徴の数（`StudyData.dropped_by_select` の写し。PM レビューの 16）。
+    dropped_by_select: int = 0
 
 
 def _positive(x: np.ndarray) -> np.ndarray:
@@ -496,11 +510,18 @@ def _drift_eligibility(samples, cfg: dict) -> list[str]:
     return reasons
 
 
+#: ドリフト補正の係数（QC の中央値 ÷ 当てはめた値）がこの倍率を超えて（または 1/倍率 を下回って）動かす特徴を数える。
+#: QC が少ない・端の QC が極端な特徴では、LOESS が 1 本の QC に引かれて生体の値を大きく動かす（r2 の MTBLS5071: QC 4 本）。
+LARGE_DRIFT_FOLD = 2.0
+
+
 def _drift(values: np.ndarray, samples, cfg: dict) -> dict:
     """バッチごとの LOESS（生の尺度）→ 特徴ごとのバッチ水準合わせ。
 
     全バッチで補正できた特徴だけを補正し（一部のバッチだけの補正はしない）、水準もその特徴だけ
     合わせる。補正できた特徴が 1 つも無いバッチがあれば全体を飛ばす。成功したときだけ values を書き換える。
+    当てた段は、係数が `LARGE_DRIFT_FOLD` 倍を超えて動かした特徴の数（`large_correction`）と、QC の 0 以下の値を
+    当てはめから外した特徴の数（`qc_nonpositive_features`。0 は欠測として扱うので、QC の立ち上がりを表せない）を持つ。
     """
     span, min_qc = cfg["span"], cfg["min_qc_per_batch"]
     degree = cfg.get("loess_degree", 1)
@@ -509,6 +530,8 @@ def _drift(values: np.ndarray, samples, cfg: dict) -> dict:
     n_feat = values.shape[1]
     work = values.copy()
     corrected = np.ones(n_feat, dtype=bool)
+    large = np.zeros(n_feat, dtype=bool)        # 係数が LARGE_DRIFT_FOLD 倍を超えた（どれかのバッチ・どれかの注入で）
+    nonpositive = np.zeros(n_feat, dtype=bool)  # QC の有限の値に 0 以下があり、当てはめから外した
     too_few = {b: 0 for b in batches}
     fit_invalid = {b: 0 for b in batches}
     rows_of, qc_of, empty = {}, {}, []
@@ -521,8 +544,11 @@ def _drift(values: np.ndarray, samples, cfg: dict) -> dict:
         x_qc = np.array([samples[i].injection_order for i in qc], dtype=float)
         in_batch = np.zeros(n_feat, dtype=bool)
         for j in range(n_feat):
-            y = _positive(values[qc, j])
+            raw_qc = values[qc, j]
+            y = _positive(raw_qc)
             ok = np.isfinite(y)
+            if np.any(np.isfinite(raw_qc) & (raw_qc <= 0)):
+                nonpositive[j] = True
             if ok.sum() < min_qc or _neighbours(span, int(ok.sum())) < min_near:
                 too_few[b] += 1
                 continue
@@ -530,7 +556,10 @@ def _drift(values: np.ndarray, samples, cfg: dict) -> dict:
             if not np.all(np.isfinite(fit)) or np.any(fit <= 0):
                 fit_invalid[b] += 1
                 continue
-            work[rows, j] = values[rows, j] / fit * float(np.median(y[ok]))
+            factor = float(np.median(y[ok])) / fit
+            work[rows, j] = values[rows, j] * factor
+            if np.any(factor > LARGE_DRIFT_FOLD) or np.any(factor < 1.0 / LARGE_DRIFT_FOLD):
+                large[j] = True
             in_batch[j] = True
         if not in_batch.any():
             empty.append(f"fit_invalid:{b}" if fit_invalid[b] else f"no_correctable_feature:{b}")
@@ -560,7 +589,35 @@ def _drift(values: np.ndarray, samples, cfg: dict) -> dict:
                       else "batch_without_sample_or_qc"}
                      for i, s in enumerate(samples) if i not in done]
     return {**record, "status": "applied", "corrected_features": int(len(cols)),
-            "uncorrected_features": int(n_feat - len(cols)), "rows_not_corrected": not_corrected}
+            "uncorrected_features": int(n_feat - len(cols)), "rows_not_corrected": not_corrected,
+            "large_correction": {"fold": LARGE_DRIFT_FOLD, "n_features": int(large[cols].sum())},
+            "qc_nonpositive_features": int(nonpositive[cols].sum())}
+
+
+def _drift_size_warning(step: dict) -> dict | None:
+    """当てたドリフト補正が生体の値を大きく動かした・QC の 0 以下を外したときの注意（統合したデータセットは極性ごと）。"""
+    parts = ({"": step} if "by_polarity" not in step else dict(step["by_polarity"]))
+    large = {p: st["large_correction"]["n_features"] for p, st in parts.items()
+             if st.get("status") == "applied" and st["large_correction"]["n_features"]}
+    nonpos = {p: st["qc_nonpositive_features"] for p, st in parts.items()
+              if st.get("status") == "applied" and st["qc_nonpositive_features"]}
+    if not (large or nonpos):
+        return None
+    total_large, total_nonpos = sum(large.values()), sum(nonpos.values())
+    text = []
+    if large:
+        text.append(f"ドリフト補正の係数が {LARGE_DRIFT_FOLD:g} 倍を超えて値を動かした特徴が {total_large} 件ある"
+                    "（QC が少ない・端の QC が極端だと、LOESS が 1 本の QC に引かれる。補正前後の値と QC の並びを確かめる）")
+    if nonpos:
+        text.append(f"QC に 0 以下の値があり、当てはめから外した特徴が {total_nonpos} 件ある（0 は欠測として扱うので、"
+                    "QC の値の立ち上がり・落ち込みを補正は表せない）")
+    warn = {"code": "drift_correction_large", "fold": LARGE_DRIFT_FOLD,
+            "n_features_large": total_large, "n_features_qc_nonpositive": total_nonpos,
+            "message": "。".join(text) + "。"}
+    if "by_polarity" in step:
+        warn["polarities"] = {p: {"n_features_large": large.get(p, 0), "n_features_qc_nonpositive": nonpos.get(p, 0)}
+                              for p in parts if p in large or p in nonpos}
+    return warn
 
 
 #: drift=auto が補正を止めた理由（補正の条件は満たしている。drift=on で呼び直せば補正する）。
@@ -778,15 +835,20 @@ def _filters(values, samples, detected, cfg, feature_ids) -> tuple[np.ndarray, d
 # --- 4. 正規化 ---------------------------------------------------------------
 
 def _factor_columns(cfg, kept_ids: list[str], all_ids: list[str],
-                    all_values: np.ndarray) -> tuple[np.ndarray | None, dict]:
-    """正規化の係数を計算する列（試料 × 特徴）と、その記録。指定が無ければ (None, {})。
+                    all_values: np.ndarray, standards=frozenset()) -> tuple[np.ndarray | None, dict]:
+    """正規化の係数を計算する列（試料 × 特徴）と、その記録。指定も除く内部標準も無ければ (None, {})。
 
-    既定は残った特徴（品質の足切りの後）すべて。`features` を指せばその特徴だけ（足切りで落ちた特徴も
-    使える。内部標準は生体の分散が小さく D-ratio で落ちうるため。値はドリフト補正の後）。
-    `exclude_features` はその中から外す。係数を計算する列から外した特徴も行列には残る。
+    既定は残った特徴（品質の足切りの後）から内部標準（`standards`）を除いたもの。除いた内部標準は記録の
+    `internal_standards_excluded`（行列には残る）。残った特徴が内部標準だけなら除かない。`features` を指せば
+    その特徴だけ（内部標準を挙げればそれで割る。足切りで落ちた特徴も使える。内部標準は生体の分散が小さく D-ratio で
+    落ちうるため。値はドリフト補正の後）。`exclude_features` はその中から外す。係数を計算する列から外した特徴も
+    行列には残る。
     """
     chosen, excluded = cfg.get("features"), cfg.get("exclude_features")
-    if chosen is None and excluded is None:
+    skipped = [] if chosen is not None else [f for f in kept_ids if f in standards]
+    if len(skipped) == len(kept_ids):
+        skipped = []                      # 残った特徴が内部標準だけなら除かない
+    if chosen is None and excluded is None and not skipped:
         return None, {}
     position = {fid: j for j, fid in enumerate(all_ids)}
     unknown = sorted(f for f in (chosen or []) + (excluded or []) if f not in position)
@@ -796,7 +858,8 @@ def _factor_columns(cfg, kept_ids: list[str], all_ids: list[str],
         raise DomainError("PREPROCESS_CONFIG_INVALID",
                           f"{field_name} に存在しない特徴 ID がある: {unknown[:20]}",
                           {"field": field_name, "unknown_features": unknown})
-    base = list(chosen) if chosen is not None else list(kept_ids)
+    skipped_set = set(skipped)
+    base = list(chosen) if chosen is not None else [f for f in kept_ids if f not in skipped_set]
     drop = set(excluded or [])
     use = [f for f in base if f not in drop]
     if not use:
@@ -807,6 +870,8 @@ def _factor_columns(cfg, kept_ids: list[str], all_ids: list[str],
               "factor_feature_basis": "features" if chosen is not None else "kept_features"}
     if excluded is not None:
         record["excluded_from_factors"] = len(drop & set(base))
+    if skipped:
+        record["internal_standards_excluded"] = skipped
     outside = [f for f in use if f not in kept]
     if outside:
         record["factor_features_filtered_out"] = outside
@@ -872,14 +937,15 @@ def _block_factor_config(cfg: dict, block_ids: set, kept_block_ids: list[str]) -
 
 
 def _normalize_blocks(values, samples, cfg, quant, blocks, kept_ids, kept_cols, all_ids,
-                      drifted) -> tuple[np.ndarray, dict, list[dict]]:
+                      drifted, standards=frozenset()) -> tuple[np.ndarray, dict, list[dict]]:
     """統合したデータセットの正規化: 係数を極性ごとに、その極性の特徴だけから求め、その極性の列だけを割る
     （陽イオンの強度が陰イオンの係数を決めない）。各極性の値・係数は、その極性だけを前処理したときと同じ。
 
     段の上には方法・参照と試料の並び、`by_polarity` に極性ごとの係数（`factors`・`factors_set_to_one`・
     `unscaled_samples`・係数の特徴の記録）。正規化しない（none）ときは従来の段と同じ。
     """
-    factor_values, factor_record = _factor_columns(cfg, kept_ids, all_ids, drifted)  # 無い ID・空の指定を先に
+    factor_values, factor_record = _factor_columns(cfg, kept_ids, all_ids, drifted,  # 無い ID・空の指定を先に
+                                                   standards)
     if _resolved_method(cfg, quant, samples) == "none":
         out, step = _normalize_step(values, samples, cfg, quant, factor_values=factor_values,
                                     factor_record=factor_record)
@@ -898,7 +964,7 @@ def _normalize_blocks(values, samples, cfg, quant, blocks, kept_ids, kept_cols, 
         if fell:
             fell_back.setdefault(fell, []).append(label)
         try:
-            fv, frec = _factor_columns(sub_cfg, kept_block, block_ids, drifted[:, cols])
+            fv, frec = _factor_columns(sub_cfg, kept_block, block_ids, drifted[:, cols], standards)
         except DomainError as exc:
             raise _for_polarity(exc, label) from None
         if fell and not frec:
@@ -954,7 +1020,7 @@ def _normalize_step(values, samples, cfg, quant, factor_values=None,
     if method == "none":
         step = {"step": "normalize", "status": "skipped", "requested": requested, "method": "none",
                 "reason": _skip_reason(requested, quant)}
-        if factor_record:
+        if cfg.get("features") is not None or cfg.get("exclude_features") is not None:
             # auto が none に決まった（換算済み・QC 無し。明示の none は normalize_preprocess_config がキーごと
             # 捨てている）: 係数の特徴の指定は効かない（行列も ID も指定なしと同じ）
             step["factor_features_ignored"] = True
@@ -1155,8 +1221,129 @@ def _batch_candidate_warning(study: StudyData, samples) -> dict | None:
                        "（dataset_set_sample_metadata）。"}
 
 
-def preprocess(study: StudyData, config: dict) -> PreparedMatrix:
-    """spec §4 の 1〜6 を順に当てる。補完はしない。"""
+def preprocess(study: StudyData, config: dict, *, normalization_from: dict | None = None) -> PreparedMatrix:
+    """spec §4 の 1〜6 を順に当てる。補完はしない。
+
+    `normalization_from` は別の行列の正規化の段（`normalize_step_of`）。渡すと、正規化の係数を計算し直さず、その段の
+    試料ごとの係数（統合したデータセットは極性ごと）で割る（同じ信号の組の和を、元の比較と同じ正規化で比べ直すため。
+    PM レビューの 9）。その段が正規化していなければ（none）、ふつうに計算する（none なので同じ）。"""
+    up = _upstream(study, config)
+    return _finish(study, up, up.cfg, normalization_from=normalization_from)
+
+
+def normalize_step_of(prepared: PreparedMatrix) -> dict | None:
+    """前処理済みの行列の正規化の段（無ければ None）。`preprocess(normalization_from=...)` に渡す。"""
+    return next((s for s in prepared.steps if s.get("step") == "normalize"), None)
+
+
+def _given_factors(values, samples, given: dict, blocks, kept_cols) -> tuple[np.ndarray, dict] | None:
+    """`given`（別の行列の正規化の段）の係数で割る。試料が足りなければ None（呼び出し側が計算し直す）。"""
+    ids = [s.sample_id for s in samples]
+    order = list(given.get("factor_samples") or [])
+
+    def factors_of(entry: dict) -> np.ndarray | None:
+        table = dict(zip(order, entry.get("factors") or []))
+        if any(i not in table for i in ids):
+            return None
+        return np.array([float(table[i]) for i in ids], dtype=float)
+
+    out = np.array(values, dtype=float, copy=True)
+    if "by_polarity" in given:
+        if blocks is None:
+            return None
+        position = {int(j): k for k, j in enumerate(kept_cols)}
+        for label, cols, _table in blocks:
+            kept_pos = [position[int(j)] for j in cols if int(j) in position]
+            entry = given["by_polarity"].get(label) or {}
+            if not kept_pos or entry.get("status") != "applied":
+                continue
+            factors = factors_of(entry)
+            if factors is None:
+                return None
+            out[:, kept_pos] = out[:, kept_pos] / factors[:, None]
+    else:
+        factors = factors_of(given)
+        if factors is None:
+            return None
+        out = out / factors[:, None]
+    step = {**given, "factors_from": "given"}
+    return out, step
+
+
+def normalization_variants(study: StudyData, config: dict, methods) -> dict:
+    """同じ前処理を、正規化の方法だけ替えて作る（`{方法: PreparedMatrix か DomainError}`）。
+
+    選択・ドリフト補正・足切りは 1 回だけ計算し、正規化から後をやり直す（正規化の感度。r2 の 3）。係数の特徴の
+    指定（`features` / `exclude_features`）は none 以外に引き継ぐ。どれかの方法が作れなければ、その方法だけ
+    DomainError を値に置く。
+    """
+    up = _upstream(study, config)
+    out: dict = {}
+    for method in methods:
+        cfg = copy.deepcopy(up.cfg)
+        keep = ({} if method == "none" else
+                {k: v for k, v in cfg["normalize"].items() if k in ("features", "exclude_features")})
+        cfg["normalize"] = {"method": method, **keep}
+        try:
+            out[method] = _finish(study, up, cfg)
+        except DomainError as exc:
+            out[method] = exc
+    return out
+
+
+@dataclass
+class _Upstream:
+    """正規化の前までの段（選択・ドリフト補正・足切り）の結果。`_finish` は書き換えない。"""
+    cfg: dict
+    steps: list
+    notes: list
+    extras: dict | None
+    blocks: list | None
+    samples: list
+    values: np.ndarray
+    raw: np.ndarray
+    detected: np.ndarray | None
+    drifted: np.ndarray
+    all_ids: list
+    feature_ids: list
+    cols: np.ndarray
+    #: 入力の除外のうち、足切りを通ったはずのもの（母集団を狭めた）と、どのみち落ちたもの（`_excluded_narrowing`）
+    excluded_narrowing: tuple = ()
+    excluded_dropped: tuple = ()
+
+
+def _standards_excluded(step: dict) -> list[str]:
+    """正規化の段が係数から除いた内部標準（統合したデータセットは極性ごとの段から集める）。"""
+    found = list(step.get("internal_standards_excluded") or [])
+    for sub_step in (step.get("by_polarity") or {}).values():
+        found += sub_step.get("internal_standards_excluded") or []
+    return sorted(set(found))
+
+
+def _excluded_narrowing(study: StudyData, config: dict) -> tuple[tuple, tuple]:
+    """入力の除外（`excluded_features`）を「補正の母集団を狭めたもの」と「品質の足切りでどのみち落ちたもの」に分ける
+    （PM レビューの 16）。除外した列（`excluded_columns`）に同じ選択・ドリフト補正・足切りを当て、残ったものだけが
+    母集団を狭めた。列が無い（外から作った行列）か、足切り以外の理由で止まったなら、すべて狭めたと数える（控えめに）。"""
+    excluded = tuple(getattr(study, "excluded_features", ()) or ())
+    cols = getattr(study, "excluded_columns", None)
+    if not excluded or not cols:
+        return excluded, ()
+    sub_study = dataclasses.replace(
+        study, values=cols["values"], detected=cols["detected"], feature_ids=list(cols["feature_ids"]),
+        feature_polarity=dict(cols.get("feature_polarity") or {}), feature_classes={},
+        annotated_features=frozenset(), feature_names={}, feature_formulas={}, feature_merges=(),
+        internal_standards={}, excluded_features=(), excluded_columns=None)
+    try:
+        survived = set(_upstream(sub_study, config).feature_ids)
+    except DomainError as exc:
+        if "filters" not in (exc.details or {}):
+            return excluded, ()
+        survived = set()      # 除外した特徴がすべて足切りで落ちた
+    return (tuple(f for f in excluded if f in survived), tuple(f for f in excluded if f not in survived))
+
+
+def _upstream(study: StudyData, config: dict) -> _Upstream:
+    """選択 → ドリフト補正 → 品質の足切り（`preprocess` の前半）。"""
     from metabolomix.analysis.sample_manifest import file_order_warning
     config_notes: list[dict] = []
     cfg = normalize_preprocess_config(config, notes=config_notes)
@@ -1179,6 +1366,9 @@ def preprocess(study: StudyData, config: dict) -> PreparedMatrix:
         hold = _drift_hold_warning(step)
         if hold is not None:
             notes.append(hold)
+        size = _drift_size_warning(step)
+        if size is not None:
+            notes.append(size)
         extras = {"drift_held": step["reasons"]} if hold is not None else None
     else:
         # 統合したデータセット: 極性ごとの測定で補正する（matrix_id に極性の塊を入れる）
@@ -1188,6 +1378,9 @@ def preprocess(study: StudyData, config: dict) -> PreparedMatrix:
         hold = _drift_hold_warning_blocks(step)
         if hold is not None:
             notes.append(hold)
+        size = _drift_size_warning(step)
+        if size is not None:
+            notes.append(size)
         extras = {"polarity_blocks": _polarity_fingerprint(study)}
         if hold is not None:
             extras["drift_held"] = hold["polarities"]
@@ -1205,17 +1398,40 @@ def preprocess(study: StudyData, config: dict) -> PreparedMatrix:
     values = values[np.ix_(rows, cols)]
     raw = raw[np.ix_(rows, cols)]
     detected = None if detected is None else detected[np.ix_(rows, cols)]
+    narrowing, dropped_anyway = _excluded_narrowing(study, config)
+    return _Upstream(cfg=cfg, steps=steps, notes=notes, extras=extras, blocks=blocks, samples=samples,
+                     values=values, raw=raw, detected=detected, drifted=drifted, all_ids=all_ids,
+                     feature_ids=feature_ids, cols=cols, excluded_narrowing=narrowing,
+                     excluded_dropped=dropped_anyway)
 
-    if blocks is None:
-        factor_values, factor_record = _factor_columns(cfg["normalize"], feature_ids, all_ids, drifted)
+
+def _finish(study: StudyData, up: _Upstream, cfg: dict, *,
+            normalization_from: dict | None = None) -> PreparedMatrix:
+    """正規化 → log2 → 反復のまとめ（`preprocess` の後半）。`up` は書き換えない。"""
+    steps, notes = list(up.steps), list(up.notes)
+    extras = dict(up.extras) if up.extras else None
+    samples, values, raw, detected = up.samples, up.values, up.raw, up.detected
+    feature_ids, cols, all_ids, drifted, blocks = up.feature_ids, up.cols, up.all_ids, up.drifted, up.blocks
+    standards = frozenset(study.internal_standards)
+    given = (None if normalization_from is None or normalization_from.get("status") != "applied"
+             else _given_factors(values, samples, normalization_from, blocks, cols))
+    if given is not None:
+        values, step = given
+    elif blocks is None:
+        factor_values, factor_record = _factor_columns(cfg["normalize"], feature_ids, all_ids, drifted,
+                                                       standards)
         values, step = _normalize_step(values, samples, cfg["normalize"], study.quant,
                                        factor_values=factor_values, factor_record=factor_record)
     else:
         values, step, block_notes = _normalize_blocks(values, samples, cfg["normalize"], study.quant,
-                                                      blocks, feature_ids, cols, all_ids, drifted)
+                                                      blocks, feature_ids, cols, all_ids, drifted, standards)
         notes += block_notes
     steps.append(step)
     normalize_method = step["method"]
+    skipped_standards = _standards_excluded(step)
+    if skipped_standards:
+        # 係数から除いた内部標準は行列を変えるので ID に効かせる（内部標準の無いデータの ID は前と同じ）
+        extras = {**(extras or {}), "internal_standards_excluded": skipped_standards}
     pqn_note = _pqn_reference_warning(step)
     if pqn_note is not None:
         notes.append(pqn_note)
@@ -1266,7 +1482,9 @@ def preprocess(study: StudyData, config: dict) -> PreparedMatrix:
         sample_values=np.array(values[bio], copy=True),
         sample_ids=[samples[k].sample_id for k in bio],
         sample_detected=None if detected is None else np.array(detected[bio], copy=True),
-        sample_raw_values=np.array(raw[bio], copy=True))
+        sample_raw_values=np.array(raw[bio], copy=True),
+        excluded_features=tuple(up.excluded_narrowing), excluded_dropped_by_filters=tuple(up.excluded_dropped),
+        dropped_by_select=int(getattr(study, "dropped_by_select", 0) or 0))
 
 
 def impute_for_pca(log2: np.ndarray, *, method: str = "half_min",

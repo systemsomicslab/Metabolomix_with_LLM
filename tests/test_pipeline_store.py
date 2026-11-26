@@ -352,7 +352,11 @@ def test_create_run_relativizes_paths_actually_under_pipeline_root(tmp_path):
     record = load_run(pipeline_root)
     # source_root外を指すので絶対のまま。
     assert record["units"]["negative"]["inputs"]["lbm"]["path"] == str(outside_lbm)
-    assert record["units"]["negative"]["inputs"]["method"]["source_path"] == str(outside_lbm)
+    # メソッドは run の中へ写し、写しを単位の根の相対で指す（外の場所を記録に残さない。r2 の 11）。
+    assert record["units"]["negative"]["inputs"]["method"]["source_path"] == "source/method/fake.lbm2"
+    assert record["units"]["negative"]["inputs"]["method"]["source_name"] == "fake.lbm2"
+    assert (pipeline_root / "negative" / "source" / "method" / "fake.lbm2").read_text(
+        encoding="utf-8") == "lbm"
 
     # 今度はpipeline_root配下を指す絶対パスを与え、相対化されることを確認する。
     inputs2 = {}

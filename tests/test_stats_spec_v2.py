@@ -66,7 +66,8 @@ def test_primary_required_when_several_analyses():
     one_pca = [{"analysis_id": "a1", "kind": "compare"}, {"analysis_id": "p", "kind": "pca"}]
     n = normalize_spec_v2(_spec(analyses=one_pca))
     assert n["primary"] == "a1" and n["analyses"][1]["n_components"] == 5
-    assert _code(normalize_spec_v2, _spec(analyses=one_pca, primary="p")).code == "ANALYSIS_SPEC_INVALID"
+    # 名指しならどの解析でも主役にできる（primary は印にすぎない）
+    assert normalize_spec_v2(_spec(analyses=one_pca, primary="p"))["primary"] == "p"
 
 
 def test_reported_requires_feature_ids():
@@ -277,14 +278,16 @@ def test_plsda_normalized_with_defaults_and_validated():
     assert n["analyses"][0] == {"analysis_id": "pl", "kind": "plsda", "scaling": "autoscale",
                                 "impute": "half_min", "n_components": 2, "cv_folds": 7,
                                 "n_permutations": 200, "seed": 0}
-    assert n["primary"] is None                       # plsda は primary にならない
+    assert n["primary"] is None                       # 省けば plsda は primary に数えない
     for bad in ({"n_components": 0}, {"cv_folds": 1}, {"n_permutations": 0}, {"seed": -1},
                 {"scaling": "unit"}, {"impute": "zero"}, {"classes": ["C"]}, {"classes": ["C", "C"]},
                 {"test": "welch"}):
         e = _code(normalize_spec_v2, _spec(analyses=[{"analysis_id": "pl", "kind": "plsda", **bad}]))
         assert e.code == "ANALYSIS_SPEC_INVALID", bad
-    e = _code(normalize_spec_v2, _spec(analyses=[{"analysis_id": "pl", "kind": "plsda"}],
-                                       primary="pl"))
+    # 省けば plsda は主役に数えないが、名指しすれば主役にできる（r2 の MTBLS6039）
+    n = normalize_spec_v2(_spec(analyses=[{"analysis_id": "pl", "kind": "plsda"}], primary="pl"))
+    assert n["primary"] == "pl"
+    e = _code(normalize_spec_v2, _spec(analyses=[{"analysis_id": "pl", "kind": "plsda"}], primary="nope"))
     assert e.details["field"] == "primary"
 
 
@@ -328,3 +331,11 @@ def test_plsda_runs_in_spec_and_returns_q2_permutation_and_vip():
     assert pl["vip"][0]["feature_id"] in {"f0", "f1", "f2"}           # 仕込んだ差の特徴が上位
     again = run_spec_v2(normalize_spec_v2(spec), _ds())
     assert again["analyses"][1]["result"] == pl                         # seed で決まる
+
+
+
+@pytest.mark.parametrize("ids", [["result"], ["x", "x.ftests"], ["Main", "main"]])
+def test_analysis_ids_that_clash_as_table_names_are_refused(ids):
+    """PM レビューの 19: 解析 ID は記録の表の名前になるので、`result`・`.` でつながる ID・大文字小文字だけの違いは断る。"""
+    err = _code(spec_v2.normalize_spec_v2, _spec(analyses=[{"analysis_id": a, "kind": "compare"} for a in ids]))
+    assert "analysis_id" in err.message

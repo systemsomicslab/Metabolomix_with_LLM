@@ -9,13 +9,14 @@
   同定（SML の `opt_global_spectrum_matched` が真。研究室 MSP と LBM は区別しない）に絞る。
   注入順の傾向（`injection_trend`）は、試料ごとの実測 m/z（`ds.per_sample_mz`）の誤差の中央値と
   注入順の Spearman 相関。
-- 新しい知見の候補: SME の同定・m/z 帯ごとの許容幅・q の閾値で絞り、除く対象を外した
+- 新しい知見の候補: SME の同定・質量のずれの較正の窓（`mass_calibration`。r2 の 4）・q の閾値で絞り、除く対象を外した
   特徴の一覧。統計は 2 群比較の結果（`result_id`）か analysis-spec の解析から引く。
   割れたアライメントスポットの組（`alignment_qc` の `merge_groups`）は 1 つの物質として
   1 候補に数える（spec 2026-10-28 §4.3 (c)。`novel_candidates` の `merged_from`）。
 """
 from __future__ import annotations
 
+import copy
 import math
 import re
 import statistics
@@ -149,8 +150,8 @@ def recommended_tolerance(values: list[float]) -> dict:
     """測った質量誤差（ppm）から勧める `mz_tol_ppm`（材料。ここでは当てない）。
 
     値は ``ceil(|中央値| + 3 × MAD)``（MAD は中央値からの絶対偏差の中央値。尺度の補正は掛けない）。
-    中心を 0 に置いた ±窓が、系統的なずれ（中央値）と散らばりの両方を覆う幅。中心をずらすなら
-    ``ppm_offset``（中央値）と ``3 × MAD`` の幅に分けて渡す。同定が ``MIN_N_FOR_TOLERANCE`` 未満なら
+    中心を 0 に置いた ±窓が、系統的なずれ（中央値）と散らばりの両方を覆う幅。照合に当てるのはこれでなく、
+    極性・m/z の帯ごとに中心と幅を分けた較正（`mass_calibration`）。同定が ``MIN_N_FOR_TOLERANCE`` 未満なら
     ``mz_tol_ppm`` は None で ``reason: too_few``。誤差がすべて同じ値でも 1 ppm を下回らせない。
     """
     n = len(values)
@@ -204,11 +205,12 @@ def _result_ref(stats_spec: dict) -> str:
     return f"{base}#{named}"
 
 
-def normalize_novel_spec(spec) -> dict:
-    if not isinstance(spec, dict) or set(spec) - {"schema", "statistics", "ppm", "q_max", "exclude",
-                                                         "labels", "ppm_offset"}:
-        raise DomainError(_INVALID, "spec は {statistics, ppm, q_max, exclude, labels, ppm_offset}",
-                          {})
+def normalize_novel_spec(spec, calibration: dict | None = None) -> dict:
+    """novel-candidates の spec を正規化する。質量の窓は `calibration`（`mass_calibration.calibration_of(ds)`）の
+    中心と幅で、規則の `mass_calibration`（極性 → 帯）として `rule_hash` に入る（r2 の 4。spec の `ppm`・`ppm_offset` は
+    道具の層が notes に書いて外す）。"""
+    if not isinstance(spec, dict) or set(spec) - {"schema", "statistics", "q_max", "exclude", "labels"}:
+        raise DomainError(_INVALID, "spec は {statistics, q_max, exclude, labels}", {})
     stats_spec = spec.get("statistics")
     if not isinstance(stats_spec, dict):
         raise DomainError(_INVALID, _STATISTICS_SHAPE, {"field": "statistics"})
@@ -238,16 +240,6 @@ def normalize_novel_spec(spec) -> dict:
                               {"field": "statistics.analysis_id"})
     else:
         raise DomainError(_INVALID, _STATISTICS_SHAPE, {"field": "statistics"})
-    ppm = spec.get("ppm", {"default": 10.0, "bands": []})
-    if (not isinstance(ppm, dict) or set(ppm) - {"default", "bands"}
-            or _number(ppm.get("default", 10.0)) is None):
-        raise DomainError(_INVALID, "ppm は {default, bands: [{max_mz, ppm}]}", {"field": "ppm"})
-    bands = []
-    for i, band in enumerate(ppm.get("bands") or []):
-        if (not isinstance(band, dict) or set(band) != {"max_mz", "ppm"}
-                or _number(band["max_mz"]) is None or _number(band["ppm"]) is None):
-            raise DomainError(_INVALID, f"ppm.bands[{i}] は {{max_mz, ppm}}", {"field": "ppm"})
-        bands.append({"max_mz": float(band["max_mz"]), "ppm": float(band["ppm"])})
     q_max = _number(spec.get("q_max", 0.05))
     if q_max is None or not 0 < q_max <= 1:
         raise DomainError(_INVALID, "q_max は 0 < q_max ≤ 1", {"field": "q_max"})
@@ -255,50 +247,14 @@ def normalize_novel_spec(spec) -> dict:
     if not isinstance(exclude, dict) or set(exclude) - {"feature_ids", "inchikey_blocks"}:
         raise DomainError(_INVALID, "exclude は {feature_ids, inchikey_blocks}", {"field": "exclude"})
     normalized = {"schema": NOVEL_SCHEMA, "statistics": statistics_out,
-                  "ppm": {"default": float(ppm.get("default", 10.0)),
-                          "bands": sorted(bands, key=lambda b: b["max_mz"])},
+                  "mass_calibration": copy.deepcopy((calibration or {}).get("by_polarity") or {}),
                   "q_max": q_max,
                   "exclude": {"feature_ids": sorted(set(map(str, exclude.get("feature_ids") or []))),
                               "inchikey_blocks": sorted({str(b).strip()[:14].upper()
                                                          for b in exclude.get("inchikey_blocks") or []})}}
     if "labels" in spec:
         normalized["labels"] = _normalize_labels(spec["labels"])
-    if spec.get("ppm_offset") is not None:
-        # 渡したときだけ規則に載せる（省けば v8 と同じ spec・同じ rule_hash）
-        normalized["ppm_offset"] = normalize_ppm_offset(spec["ppm_offset"], code=_INVALID)
     return normalized
-
-
-def normalize_ppm_offset(raw, *, code: str, field: str = "ppm_offset") -> dict | None:
-    """質量の窓の中心のずれ `{"default": 0.0, "bands": [{"max_mz", "offset"}]}` を正規化する。
-
-    中心は「実測 − 理論」の ppm の符号つきの値。帯の選び方は ppm の帯と同じ（理論 m/z が
-    `max_mz` 未満の最初の帯、無ければ `default`）。None なら None。
-    """
-    if raw is None:
-        return None
-    detail = {"field": field}
-    if (not isinstance(raw, dict) or set(raw) - {"default", "bands"}
-            or _number(raw.get("default", 0.0)) is None):
-        raise DomainError(code, f"{field} は {{default, bands: [{{max_mz, offset}}]}}", detail)
-    bands = []
-    for i, band in enumerate(raw.get("bands") or []):
-        if (not isinstance(band, dict) or set(band) != {"max_mz", "offset"}
-                or _number(band["max_mz"]) is None or _number(band["offset"]) is None):
-            raise DomainError(code, f"{field}.bands[{i}] は {{max_mz, offset}}", detail)
-        bands.append({"max_mz": float(band["max_mz"]), "offset": float(band["offset"])})
-    return {"default": float(raw.get("default", 0.0)),
-            "bands": sorted(bands, key=lambda b: b["max_mz"])}
-
-
-def offset_for(mz: float, offset_spec: dict | None) -> float:
-    """理論 m/z の帯の中心のずれ（ppm）。帯の境目の m/z は次の帯（`_tolerance` と同じ `<`）。"""
-    if offset_spec is None:
-        return 0.0
-    for band in offset_spec["bands"]:
-        if mz < band["max_mz"]:
-            return band["offset"]
-    return offset_spec["default"]
 
 
 #: 外部の印の既定（強い順）
@@ -385,13 +341,6 @@ def rule_hash(normalized: dict, merge_groups_hash: str | None = None) -> str:
     return canonical_hash(material)
 
 
-def _tolerance(mz: float, ppm_spec: dict) -> float:
-    for band in ppm_spec["bands"]:
-        if mz < band["max_mz"]:
-            return band["ppm"]
-    return ppm_spec["default"]
-
-
 def novel_candidates(ds, normalized: dict, stats_rows: dict, *, group_ref, group_test,
                      merged_from: dict[str, list[str]] | None = None) -> list[dict]:
     """`stats_rows` は feature_id → {log2fc_test_over_ref, p, q}（検定できた行）。統計エンジンの結果の行は
@@ -406,6 +355,9 @@ def novel_candidates(ds, normalized: dict, stats_rows: dict, *, group_ref, group
     あれば残す ID）から取り、その ID を `sme_feature_id` に書く。`exclude.feature_ids` は群の
     どちらかの ID に当たれば群ごと外す（同じ物質なので）。
     """
+    from metabolomix.analysis import mass_calibration
+
+    calibration = {"by_polarity": normalized.get("mass_calibration") or {}}
     excluded_ids = set(normalized["exclude"]["feature_ids"])
     excluded_blocks = set(normalized["exclude"]["inchikey_blocks"])
     merging = merged_from is not None
@@ -425,15 +377,17 @@ def novel_candidates(ds, normalized: dict, stats_rows: dict, *, group_ref, group
             continue
         if stats.get("verdict", "changed") != "changed":
             continue                    # 統計エンジンの行は判定が changed のときだけ（R16。analysis-spec.v1 の行は判定を持たない）
-        center = offset_for(row["theoretical_mz"], normalized.get("ppm_offset"))
-        if abs(row["ppm"] - center) > _tolerance(row["theoretical_mz"], normalized["ppm"]):
+        # 質量の窓は較正の中心と幅（その同定の極性・理論 m/z の帯）
+        win = mass_calibration.window(calibration, row["theoretical_mz"],
+                                      mass_calibration.polarity_of_adduct(row.get("adduct")))
+        if abs(row["ppm"] - win["center_ppm"]) > win["width_ppm"]:
             continue
         block = (row["inchikey"] or "").strip()[:14].upper()
         if excluded_ids.intersection(group) or (block and block in excluded_blocks):
             continue
         log2fc = stats.get("log2fc_test_over_ref")
         source = row["feature_id"]
-        out.append({**row, "feature_id": fid,
+        out.append({**row, "feature_id": fid, "ppm_calibrated": row["ppm"] - win["center_ppm"],
                     "rt": (ds.feature_metadata.get(source) or {}).get("rt"),
                     "group_ref": group_ref, "group_test": group_test,
                     "log2fc_test_over_ref": log2fc, "p": stats.get("p"), "q": stats["q"],

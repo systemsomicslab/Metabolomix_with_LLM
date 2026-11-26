@@ -1,6 +1,8 @@
 """全特徴量と出典別候補を別表で保存する根拠バンドル。
 
-dataset 経路の v3（v2 に試料表・試料ごとの値と検出・付加体・極性を足したもの）。
+dataset 経路の v4（evidence-v4。2026-11-26。v3 に、注釈の行の `id_evidence` と、特徴の行の
+`quantity_judgeable`・`detected_a`・`detected_b`・`n_a`・`n_b` を足したもの。差の書き出しの契約 v2 と同じ値。
+v3 は v2 に試料表・試料ごとの値と検出・付加体・極性を足したもの）。massbank-context は v3 も読み続ける。
 """
 from __future__ import annotations
 import csv
@@ -15,18 +17,22 @@ from datetime import datetime, timezone
 from pathlib import Path
 import numpy as np
 
-from metabolomix.analysis import alignment_qc, export_contract
+from metabolomix.analysis import alignment_qc, export_contract, identity_evidence
 from metabolomix.analysis.dataset_analysis import PreconditionError, build_dataset_pp_inputs
 from metabolomix.analysis.result_state import assert_current
 from metabolomix.analysis.stats_results import as_two_group, get_matrix, sample_ids_by_name
 from metabolomix.core.atomic_io import DomainError
+from metabolomix.core.version import build_stamp
 
 FEATURE_COLUMNS = ['feature_id','spot_id','mz','rt','log2fc','p_value','q_value','mean_a','mean_b','significant']
 ANNOTATION_COLUMNS = ['annotation_id','feature_id','source','name','inchikey','rank',
                       'provenance_json','curation_json','status','structure_ids_json','scores_json']
 LINK_COLUMNS = ['feature_id','spectrum_file','spectrum_id','source_analysis_id','mapping_evidence']
-BUNDLE_CONTRACT_VERSION = 3
+BUNDLE_CONTRACT_VERSION = 4
 FEATURE_COLUMNS_V3 = [*FEATURE_COLUMNS, 'adduct']
+#: evidence-v4 で足した列（差の書き出しの契約 v2 と同じ値）。
+FEATURE_COLUMNS_V4 = [*FEATURE_COLUMNS_V3, 'quantity_judgeable', 'detected_a', 'detected_b', 'n_a', 'n_b']
+ANNOTATION_COLUMNS_V4 = [*ANNOTATION_COLUMNS, 'id_evidence']
 SAMPLE_COLUMNS = ['sample_id','group','role','injection_order']
 INTENSITY_COLUMNS = ['feature_id','sample_id','value','detected']
 KEY_RE = re.compile(r'^[A-Z]{14}-[A-Z]{10}-[A-Z]$')
@@ -58,7 +64,7 @@ def write_evidence_bundle(*, comparison, features, annotations, spectrum_links,
                            detection_unavailable_reason=None, exploratory=None):
     """同じ親の一時ディレクトリを完成させてから公開する。既存出力は置換しない。
 
-    `samples` と `intensities` を両方渡せば v3、どちらも無ければ v2（ARF 経路）。
+    `samples` と `intensities` を両方渡せば v4（evidence-v4）、どちらも無ければ v2（ARF 経路）。
     `exploratory`（`{"exploratory_only", "reason"}`）は `exploratory_only` が真のときだけ manifest の最上位の
     `exploratory` に書く（受け手は未知の欄を許す。ファイルと列は変えず、探索専用でない束の manifest も変えない）。
     """
@@ -77,8 +83,8 @@ def write_evidence_bundle(*, comparison, features, annotations, spectrum_links,
         staging = Path(temp) / 'bundle'
         staging.mkdir()
         files = []
-        tables = [('features',features,FEATURE_COLUMNS_V3 if v3 else FEATURE_COLUMNS),
-                  ('annotations',annotations,ANNOTATION_COLUMNS),
+        tables = [('features',features,FEATURE_COLUMNS_V4 if v3 else FEATURE_COLUMNS),
+                  ('annotations',annotations,ANNOTATION_COLUMNS_V4 if v3 else ANNOTATION_COLUMNS),
                   ('spectrum_links',spectrum_links,LINK_COLUMNS)]
         if v3:
             tables += [('samples',samples,SAMPLE_COLUMNS),
@@ -106,7 +112,8 @@ def write_evidence_bundle(*, comparison, features, annotations, spectrum_links,
             files.append(dict(role='spectra',path=dest.name,sha256=hashlib.sha256(dest.read_bytes()).hexdigest()))
         manifest = dict(contract_name='massbank-context-evidence',contract_version=version,
                         source_analysis_id=source_id,exported_at=datetime.now(timezone.utc).isoformat(),
-                        exporter=dict(name='ms-data-parser',version=f'evidence-v{version}'),
+                        exporter=dict(name='ms-data-parser',version=f'evidence-v{version}',
+                                      code_version=build_stamp()),
                         comparison=clean(comparison),population=dict(n_features_total=len(features),
                             population_complete=True,definition='前処理後の全2群比較対象',exclusions=exclusions or [],
                             n_features_before=(preprocessing_report or {}).get('features_before'),
@@ -166,10 +173,19 @@ def comparison_of(result, preprocess, exploratory=None):
     # spec §13: 書き出しのメタ行と同じ定義を manifest にも置く（受け手は未知の欄を許す）
     # 補正の方法は correction に出す（statistics の欄は v3 の見本のまま）
     shown = {k: v for k, v in statistics.items() if k != 'p_adjust_method'}
+    # 母集団の素性（r2 の 5）は statistics.bh_population に重ねない（v3 の見本の形のまま。読み方は q_interpretation）。
+    # 全特徴より狭めたときだけ comparison.bh_population_narrowing に数と ID を足す
+    bh = dict(shown.get('bh_population') or {})
+    narrowing = {k: bh.pop(k, None) for k in ('n_features_matrix', 'narrowed_by', 'excluded_feature_ids',
+                                               'feature_ids')}
+    if 'bh_population' in shown:
+        shown['bh_population'] = bh
     comparison.update(contrast_id=result.get('contrast_id'),statistics=clean(shown),
                       effect_size_definition=clean(result.get('effect_size_definition')),
                       mean_definition=export_contract.MEAN_DEFINITION,
                       matrix_id=result.get('matrix_id'),rule_hash=result.get('rule_hash'))
+    if narrowing.get('narrowed_by'):
+        comparison['bh_population_narrowing'] = clean(narrowing)
     # allow_confounded=true で完全交絡を越えた比較（as_two_group が来歴に足した印）。
     # 来歴そのもの（manifest の provenance.result.comparison）にも同じ形で載る。
     if ((result.get('provenance') or {}).get('comparison') or {}).get('unadjusted_confounded'):
@@ -182,9 +198,13 @@ def comparison_of(result, preprocess, exploratory=None):
 
 
 def feature_row(row, meta, spot_id=None):
+    """特徴の行。`quantity_judgeable` が false の行は log2fc・p・q・平均が空（量の比較をしていない）。"""
     return dict(feature_id=str(row['feature']),spot_id=str(spot_id if spot_id is not None else row['feature']),
                 mz=meta.get('mz'),rt=meta.get('rt'),log2fc=row.get('log2fc'),p_value=row.get('p'),
-                q_value=row.get('q'),mean_a=row.get('mean_a'),mean_b=row.get('mean_b'))
+                q_value=row.get('q'),mean_a=row.get('mean_a'),mean_b=row.get('mean_b'),
+                quantity_judgeable=row.get('quantity_judgeable'),
+                detected_a=row.get('detected_units_a'),detected_b=row.get('detected_units_b'),
+                n_a=row.get('n_units_a'),n_b=row.get('n_units_b'))
 
 
 def annotation_row(fid, source, raw, index=0):
@@ -233,6 +253,8 @@ def curate_annotations(annotations, flags, fid_to_spot):
         if assigned and spot not in flags.get('wrong', ()) and spot not in flags.get('redundant', ()):
             row = annotation_row(fid,'curation',assigned)
             row['curation'] = dict(actions=['assign'],flags_digest=flags.get('digest'))
+            row['id_evidence'] = 'curated'
+
             out.append(row)
     return out
 
@@ -428,7 +450,7 @@ def _engine_exclusions(entry):
 
 def export_dataset_evidence(ds, result, output_dir, *, curation=None, polarity=None,
                             arf2_path=None, dcl_path=None, contrast_id=None):
-    """dataset 経路の根拠バンドル v3。`arf2_path` / `dcl_path` は同じアラインメントの `.arf2` / `.dcl`
+    """dataset 経路の根拠バンドル v4（evidence-v4）。`arf2_path` / `dcl_path` は同じアラインメントの `.arf2` / `.dcl`
     （spectrum_links を結ぶのに使う。`dataset_spectrum_links`）。
 
     `result` は統計エンジンの `compare` の記録（`as_two_group` で 1 つの対比を読む。対比が複数なら
@@ -456,6 +478,11 @@ def export_dataset_evidence(ds, result, output_dir, *, curation=None, polarity=N
     except PreconditionError as exc:
         raise DomainError('EVIDENCE_INTENSITIES_UNAVAILABLE',
                           f'試料ごとの値を取り出せません: {exc.message}',exc.details) from exc
+    if detection_reason is None and any(r.get('quantity_judgeable') is None for r in result['results']):
+        # 契約（2026-11-26 の追記）: quantity_judgeable・detected_* が空の行があるなら、検出の情報が無いことを
+        # population.detection_unavailable_reason で必ず宣言する（宣言の無い空は契約違反）。検出の表は使えても、
+        # 比較の行列が検出を持たなかった（外部の行列など）ときがこれ
+        detection_reason = 'detection_not_in_matrix'
     adducts = alignment_qc._feature_adducts(ds)
     computed_mz = getattr(ds,'theoretical_mz_computed',None) or set()
     features, annotations, mapping = [], [], {}
@@ -468,18 +495,23 @@ def export_dataset_evidence(ds, result, output_dir, *, curation=None, polarity=N
         feature['adduct'] = adducts.get(fid)
         features.append(feature)
         candidates = getattr(ds,'feature_candidates',{}).get(row['feature'],[]) or []
+        # 注釈の行の id_evidence: 特徴の水準（MS-DIAL の判定。差の書き出しの契約 v2 と同じ値）。SME の 2 位以下の
+        # 候補は MS/MS で比べたが選ばれなかったので msms_low_score。キュレーションの行は curated（curate_annotations）
+        level = identity_evidence.id_evidence(ds,row['feature'])
+        level = level if level in identity_evidence.CONTRACT_LEVELS else ''
         if candidates:
-            annotations.extend(annotation_row(fid,'msdial_sme',library_candidate(candidate,fid in computed_mz),i)
+            annotations.extend(dict(annotation_row(fid,'msdial_sme',library_candidate(candidate,fid in computed_mz),i),
+                                    id_evidence=level if (candidate.get('rank') in (1,None) and i == 0) else 'msms_low_score')
                                for i,candidate in enumerate(candidates))
             if meta.get('inchikey') or meta.get('name'):
-                annotations.append(annotation_row(fid,'msdial_resolved_annotation',meta))
+                annotations.append(dict(annotation_row(fid,'msdial_resolved_annotation',meta),id_evidence=level))
             annotation = getattr(ds,'feature_annotations',{}).get(row['feature'],{})
             if annotation:
-                annotations.append(annotation_row(fid,'msdial_sml',annotation))
+                annotations.append(dict(annotation_row(fid,'msdial_sml',annotation),id_evidence=level))
         else:
             annotation = getattr(ds,'feature_annotations',{}).get(row['feature'],{}) or meta
             if annotation.get('name') or annotation.get('inchikey'):
-                annotations.append(annotation_row(fid,'msdial_annotation',annotation))
+                annotations.append(dict(annotation_row(fid,'msdial_annotation',annotation),id_evidence=level))
         try:
             mapping[fid] = int(fid)
         except ValueError:

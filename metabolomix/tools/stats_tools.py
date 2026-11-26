@@ -4,25 +4,26 @@
 `ds.stat_matrices[matrix_id]` に設定・群の上書き・除外・データの指紋と一緒に置く。同じ入力と設定は同じ `matrix_id`。後続の比較・PCA はこの ID を名指しできる。
 
 戻り値は要約だけ（工程ごとの名前・状態・件数）。全量は `ds.stat_matrices` に保持する。
-1 回の呼び出しは `reports/stats/` に記録を 1 件追記する（書けないときも前処理は成功し、
-`record.written=false` で理由を返す）。
+1 回の呼び出しは `reports/stats/` に記録を 1 件追記し、その隣に全行の表を書く（前処理は `features`、比較は
+`rows` / `ftests`、PCA は `scores` / `loadings`。`read_report(analysis_id=<record_id>, table=...)` で読み戻す）。
+書けないときも計算は成功し、`record.written=false` で理由を返す。
 """
 from __future__ import annotations
 
 import itertools
 import math
 import re
-from pathlib import Path
 
 from mcp.types import ToolAnnotations
 
-from metabolomix.analysis import compare_table, stats_records, stats_results
+from metabolomix.analysis import (compare_table, normalization_summary, record_tables, stats_records,
+                                  stats_results)
 from metabolomix.analysis.stats import preprocess as stats_preprocess
 from metabolomix.analysis.stats import pca as stats_pca
 from metabolomix.analysis.stats import spec_v2
 from metabolomix.analysis.stats.compare import P_ADJUST_METHODS
 from metabolomix.analysis.stats.data import from_dataset, sample_table
-from metabolomix.analysis.stats_run_summary import factorial_summary
+from metabolomix.analysis.stats_run_summary import bh_population_summary, factorial_summary
 from metabolomix.core import mcp_core
 from metabolomix.core.atomic_io import DomainError
 from metabolomix.core.mcp_core import mcp
@@ -129,11 +130,15 @@ def dataset_preprocess(
     1 件追記する（書けないときは record.written=false。前処理は成功）。陽陰を統合したデータセット（dataset_merge_polarities）は、
     ドリフト補正をその極性の注入順・バッチで、正規化の係数をその極性の特徴だけから、極性ごとに当てる。段の `by_polarity` に極性
     ごとの記録（ドリフトの段は一部の極性だけ補正すれば status=partial）、陽陰で注入順・バッチが違えば warnings の
-    `polarity_runs_differ`。戻り値・段・注意の意味は `docs_read(topic="dataset")` の 10.2。
+    `polarity_runs_differ`。
+    正規化の係数は内部標準（名前の同位体の標識・MS-DIAL の内部標準の割り当て・定量の換算の記録で見分ける）を除いた特徴から
+    求め（段の `internal_standards_excluded`。内部標準は行列に残る）、normalization_features で挙げればそれで割る。
+    戻り値・段・注意の意味は `docs_read(topic="dataset")` の 10.2。
 
     drift_mode: QC の LOESS ドリフト補正。"auto"（既定。条件が揃えば行う）/ "on" / "off"。auto は条件が揃っても、換算済みのとき・
         注入順が MS-DIAL の既定（ファイルの順）かもしれないときは補正せずに計算し、warnings の `drift_not_applied_by_default` に理由と
         `drift_mode="on"` での呼び直しを返す（尋ねない）。"on" は条件が揃えば必ず補正し、揃わなければ PREPROCESS_PRECONDITION。
+        補正が値を 2 倍を超えて動かした特徴・QC の 0 以下を当てはめから外した特徴があれば warnings の `drift_correction_large`。
     drift_span: LOESS の窓（0〜1、既定 0.75）。
     loess_degree: LOESS の局所多項式の次数 1（既定。局所線形）/ 2（局所 2 次。要る QC が 1 つ多い）。drift_mode="off" では使わず、
         warnings の `loess_degree_ignored` に書く（matrix_id は渡さないときと同じ）。
@@ -203,10 +208,13 @@ def dataset_preprocess(
 
 #: 戻り値・記録の警告で、長い一覧を切るキー（エンジンの注意が持つ一覧）。
 _WARNING_LIST_KEYS = ("samples", "sample_ids", "unit_ids", "examples", "subjects")
-_TOP_COLUMNS = ["contrast_id", "feature_id", "name", "id_level", "log2fc", "ci_low", "ci_high", "q",
-                "verdict"]
+_TOP_COLUMNS = ["contrast_id", "feature_id", "name", "id_evidence", "signal_group", "detected_ref", "detected_test",
+                "log2fc", "ci_low", "ci_high", "q", "verdict"]
+#: 量を判定できず、検出の比較が効果の行（presence_q の小さい順）の列。
+_PRESENCE_TOP_COLUMNS = ["contrast_id", "feature_id", "name", "id_evidence", "detected_ref", "detected_test",
+                         "presence_p", "presence_q"]
 #: F 検定の上位（omnibus・要因の効果）の列。
-_F_TOP_COLUMNS = ["effect", "feature_id", "name", "id_level", "f", "df1", "df2", "f_q"]
+_F_TOP_COLUMNS = ["effect", "feature_id", "name", "id_evidence", "f", "df1", "df2", "f_q"]
 #: top の件数の上限（戻り値を肥大させない）。
 _TOP_N_MAX = 50
 
@@ -246,19 +254,6 @@ def _with_matrix(exc: DomainError, matrix_id, matrix_source) -> DomainError:
         details["matrix_note"] = ("matrix_id を省いたので、このハンドルで dataset_preprocess が最後に作った行列を"
                                   "使った（群・除外・設定はその前処理のもの）。別の行列は matrix_id で名指しする。")
     return DomainError(exc.code, exc.message, details)
-
-
-def _output_path(output_path):
-    """`output_path` の検証（比較を回す前に済ませる）。無ければ None。"""
-    if output_path is None:
-        return None
-    if not isinstance(output_path, str) or not output_path.strip():
-        raise _bad_request("output_path は書き出し先のファイルのパスです。", output_path=output_path)
-    path = Path(output_path)
-    if path.is_dir():
-        raise _bad_request("output_path がフォルダです。ファイルのパスを渡してください。",
-                           output_path=output_path)
-    return path
 
 
 def _design_and_comparisons(reference_group, test_group, groups, comparisons, factors):
@@ -511,16 +506,20 @@ def _is_number(text: str) -> bool:
 
 def _covariate_specs(study, covariates) -> list[dict]:
     """共変量の列名 → `{"name", "type"}`。試料の表の列（生体の試料の値）がすべて数値なら numeric、
-    さもなくば categorical。どの試料にも値が無い列は DATASET_BAD_REQUEST（候補の列名を details に）。"""
+    さもなくば categorical。`group` / `batch` / `injection_order` は試料の表の専用の欄から読む（注入順は数値）。
+    どの試料にも値が無い列は DATASET_BAD_REQUEST（候補の列名を details に）。"""
+    from metabolomix.analysis.stats.design import UNIT_FIELDS, unit_value
+
     out = []
     samples = [s for s in study.samples if s.role == "sample" and s.include]
     for name in covariates or []:
-        if name in ("group", "batch"):
-            values = [getattr(s, name) for s in samples if getattr(s, name)]
+        if name in UNIT_FIELDS:
+            values = [v for s in samples if (v := unit_value(s, name)) is not None]
         else:
             values = [s.attributes[name] for s in samples if name in s.attributes]
         if not values:
-            available = sorted({k for s in samples for k in s.attributes})
+            available = sorted({*(k for s in samples for k in s.attributes),
+                                *(f for f in UNIT_FIELDS if any(unit_value(s, f) for s in samples))})
             raise _bad_request(f"共変量 {name!r} は試料の表に値がありません。",
                                covariate=name, available=available[:_DETAIL_LIMIT])
         out.append({"name": name,
@@ -536,23 +535,62 @@ def _clean(text) -> str:
     return str(text or "").replace("\t", " ").replace("\n", " ")
 
 
-def _top_table(ds, rows, cids, limit: int) -> tuple[str, dict[str, int]]:
-    """対比ごとに changed の上位（q の小さい順）を TSV（列名は 1 回）にする。無ければ空文字。
-    名前は `feature_metadata`、無ければ `feature_annotations`（MS1 注釈）から。`id_level` は msms / ms1 / none。
-    2 つ目の戻り値は `limit` で載せきれなかった対比 → 行数（載せきれたら空）。"""
-    lines, more = [], {}
+def _detected(row: dict, side: str) -> str:
+    """検出した単位の数 / 群の単位の数（`6/6`）。検出状態が無ければ空。"""
+    detected = row.get(f"detected_{side}")
+    total = row.get(f"n_units_{side}")
+    return "" if detected is None or total is None else f"{detected}/{total}"
+
+
+def _top_rows(rows, cids, limit: int) -> tuple[list[dict], dict[str, int]]:
+    """対比ごとの changed の上位（q の小さい順に `limit` 件）と、載せきれなかった対比 → 行数。"""
+    out, more = [], {}
     for cid in cids:
         changed = [r for r in rows if r["contrast_id"] == cid and r["verdict"] == "changed"
                    and r["q"] is not None]
         changed.sort(key=lambda r: (r["q"], r["feature_id"]))
         if len(changed) > limit:
             more[cid] = len(changed) - limit
-        for r in changed[:limit]:
-            ident = compare_table.identity_of(ds, r["feature_id"])
-            lines.append("\t".join([cid, str(r["feature_id"]), _clean(ident["name"]), ident["id_level"],
-                                    _fmt(r["log2fc"]), _fmt(r["ci_low"]), _fmt(r["ci_high"]),
-                                    _fmt(r["q"], ".3g"), r["verdict"]]))
+        out.extend(changed[:limit])
+    return out, more
+
+
+def _top_table(ds, rows, cids, limit: int, group_of: dict | None = None) -> tuple[str, dict[str, int]]:
+    """対比ごとに changed の上位（q の小さい順）を TSV（列名は 1 回）にする。無ければ空文字。
+    名前は `compare_table.identity_of` の `display_name`（MS/MS の一致に届かない名前は `m/z@RT（候補 X、MS1 のみ）`）、
+    `id_evidence` は同定の証拠の水準（msms_matched / msms_low_score / ms1_only / unannotated）、`signal_group` は
+    同じ信号の組（`group_of`。組に入らなければ空。組の中身は戻り値の `signal_groups`）。
+    `detected_ref` / `detected_test` は群ごとの検出（検出した単位 / 群の単位）。
+    2 つ目の戻り値は `limit` で載せきれなかった対比 → 行数（載せきれたら空）。"""
+    lines = []
+    group_of = group_of or {}
+    shown, more = _top_rows(rows, cids, limit)
+    for r in shown:
+        ident = compare_table.identity_of(ds, r["feature_id"])
+        lines.append("\t".join([r["contrast_id"], str(r["feature_id"]), _clean(ident["display_name"]),
+                                ident["id_evidence"], group_of.get(str(r["feature_id"]), ""),
+                                _detected(r, "reference"), _detected(r, "test"),
+                                _fmt(r["log2fc"]), _fmt(r["ci_low"]), _fmt(r["ci_high"]),
+                                _fmt(r["q"], ".3g"), r["verdict"]]))
     return ("\n".join(["\t".join(_TOP_COLUMNS), *lines]) if lines else ""), more
+
+
+def _presence_top_table(ds, rows, cids, limit: int) -> tuple[str, dict[str, int]]:
+    """量を判定できない行のうち、検出の比較の q（`presence_q`）が閾値以下の上位（`presence_verdict == changed`。
+    presence_q の小さい順）の TSV。量の倍率と q は持たない（量の比較をしていない）。無ければ空文字。"""
+    lines, more = [], {}
+    for cid in cids:
+        hits = [r for r in rows if r["contrast_id"] == cid and r.get("effect_kind") == "presence"
+                and r.get("presence_verdict") == "changed"]
+        hits.sort(key=lambda r: (r["presence_q"], r["feature_id"]))
+        if len(hits) > limit:
+            more[cid] = len(hits) - limit
+        for r in hits[:limit]:
+            ident = compare_table.identity_of(ds, r["feature_id"])
+            lines.append("\t".join([cid, str(r["feature_id"]), _clean(ident["display_name"]), ident["id_evidence"],
+                                    _detected(r, "reference"), _detected(r, "test"),
+                                    _fmt(r["presence_p"], ".3g"), _fmt(r["presence_q"], ".3g")]))
+    return ("\n".join(["\t".join(_PRESENCE_TOP_COLUMNS), *lines]) if lines else ""), more
 
 
 def _f_top_table(ds, engine: dict, limit: int) -> tuple[str, dict[str, int]]:
@@ -574,7 +612,7 @@ def _f_top_table(ds, engine: dict, limit: int) -> tuple[str, dict[str, int]]:
             more[effect] = len(hits) - limit
         for r in hits[:limit]:
             ident = compare_table.identity_of(ds, r["feature_id"])
-            lines.append("\t".join([effect, str(r["feature_id"]), _clean(ident["name"]), ident["id_level"],
+            lines.append("\t".join([effect, str(r["feature_id"]), _clean(ident["display_name"]), ident["id_evidence"],
                                     _fmt(r["f"]), _fmt(r["df1"]), _fmt(r["df2"]), _fmt(r["f_q"], ".3g")]))
     return ("\n".join(["\t".join(_F_TOP_COLUMNS), *lines]) if lines else ""), more
 
@@ -590,9 +628,12 @@ def _contrast_summaries(engine: dict, spec: dict, log2fc_threshold: float) -> li
         conf = by_contrast.get(cid) or {}
         rows = [r for r in engine["rows"] if r["contrast_id"] == cid]
         verdicts = {"changed": 0, "unchanged": 0, "inconclusive": 0}
+        reasons: dict[str, int] = {}
         for r in rows:
             verdicts[r["verdict"]] += 1
+            reasons[r["verdict_reason"]] = reasons.get(r["verdict_reason"], 0) + 1
         n_tested = sum(1 for r in rows if r["status"] == "tested")
+        not_judgeable = [r for r in rows if r.get("quantity_judgeable") is False]
         large = sum(1 for r in rows if r["verdict"] == "changed" and r["log2fc"] is not None
                     and abs(r["log2fc"]) >= log2fc_threshold)
         has_presence = bool(presence["detection_available"]) and cid in presence["bh_n_by_contrast"]
@@ -603,10 +644,18 @@ def _contrast_summaries(engine: dict, spec: dict, log2fc_threshold: float) -> li
             "confounded": conf.get("confounded"),          # true / false / null（評価できない）
             "batch_status": conf.get("batch_status"),
             "n_tested": n_tested, "n_not_tested": len(rows) - n_tested,
-            "verdicts": verdicts, "large_changes": large,
+            "verdicts": verdicts,
+            # 判定の理由ごとの件数（何件が量を判定できなかったか: quantity_not_judgeable）
+            "verdict_reasons": dict(sorted(reasons.items(), key=lambda kv: -kv[1])),
+            "large_changes": large,
             "presence": {"available": has_presence,
                          "n_q_below": (sum(1 for r in rows if r["presence_q"] is not None
-                                           and r["presence_q"] <= q_thr) if has_presence else None)},
+                                           and r["presence_q"] <= q_thr) if has_presence else None),
+                         # 量を判定できず、効果を検出の比較で返した行の数と、そのうち presence_q が閾値以下の数
+                         "n_presence_only": len(not_judgeable),
+                         "n_presence_only_q_below": (sum(1 for r in not_judgeable
+                                                         if r.get("presence_verdict") == "changed")
+                                                     if has_presence else None)},
         })
     return out
 
@@ -627,11 +676,54 @@ def _matrix_not_found(matrix_id) -> str:
         "dataset_preprocess を実行し直して、その matrix_id を渡してください。")
 
 
-def _write_compare_record(holder, entry, record, spec, summary, matrix_source: str) -> dict:
-    """比較の記録を書く（親は行列の前処理の記録）。書けないときは `{"written": False, "reason"}`。"""
+def _signal_groups(ds, study, spec, engine, entry, prepared, shown_ids, cids,
+                   notes) -> tuple[dict | None, list]:
+    """同じ信号の組（r2 の 4）: 戻り値の欄（`signal_groups.block`）と記録の表（全組の中身と、組の和の比較）。
+
+    組の和は、組ごとに列を足した行列（同じ物質の部分は大きい方）で同じ spec の比較をやり直した値（BH の母集団は
+    足した後の全特徴）。正規化の係数は元の比較の行列（`prepared`）のもの（`signal_groups.summed_prepared`。PM レビューの 9）。
+    組を作れない・やり直せないときは `notes` に書いて比較は返す。"""
+    from metabolomix.analysis import feature_search, signal_groups
+
+    try:
+        plan = feature_search.merge_plan(ds, dataset_hash=entry.get("dataset_hash"))
+        info = signal_groups.groups_of(ds, split_groups=plan["groups"])
+    except DomainError as exc:
+        notes.append(f"同じ信号の組を作れなかった（{exc.code}）: {exc.message}")
+        return None, []
+    sums = None
+    if info["groups"]:
+        try:
+            summed, summed_prep = signal_groups.summed_prepared(study, info["groups"], spec["preprocess"],
+                                                                base=prepared)
+            run = spec_v2.run_spec_v2(spec, summed, prepared=summed_prep)
+            summed = next(a["result"] for a in run["analyses"] if a.get("kind") == "compare")
+            sums = signal_groups.sum_rows(
+                info["groups"],
+                [(cid, [r for r in summed["rows"] if r["contrast_id"] == cid],
+                  [r for r in engine["rows"] if r["contrast_id"] == cid]) for cid in cids],
+                key="contrast_id")
+        except DomainError as exc:
+            notes.append(f"同じ信号の組の和で比べ直せなかった（{exc.code}）: {exc.message}")
+    meta = {"schema": signal_groups.SCHEMA, "rt_overlap_min": signal_groups.RT_OVERLAP_MIN}
+    tables = [stats_records.tsv_table("signal_groups", signal_groups.MEMBER_COLUMNS,
+                                      signal_groups.member_rows(ds, info["groups"]), meta=meta)] if info["groups"] else []
+    if sums is not None:
+        tables.append(stats_records.tsv_table("signal_group_sums", signal_groups.sum_columns("contrast_id"),
+                                              sums, meta=meta))
+    return {"block": signal_groups.block(ds, info, shown_ids, sums=sums, key="contrast_id"),
+            "of": info["of"]}, tables
+
+
+def _write_compare_record(holder, ds, entry, record, spec, summary, matrix_source: str,
+                          extra_tables=()) -> dict:
+    """比較の記録と全行の表（`rows` / `ftests` と、正規化の感度の `sensitivity`）を書く（親は行列の前処理の記録）。
+    書けないときは `{"written": False, "reason"}`。"""
     try:
         reports_dir = mcp_core._resolve_report_dir(holder)
         parents = [entry["record_id"]] if entry.get("record_id") else []
+        tables = [*compare_table.record_tables(ds, record["engine"], steps=entry["prepared"].steps),
+                  *extra_tables]
         written = stats_records.write_stats_record(
             reports_dir, "compare",
             inputs={"dataset_hash": entry["dataset_hash"], "matrix_id": record["matrix_id"],
@@ -639,12 +731,12 @@ def _write_compare_record(holder, entry, record, spec, summary, matrix_source: s
             parent_ids=parents,
             settings={"spec": spec, "log2fc_threshold": record["log2fc_threshold"],
                       "matrix_source": matrix_source},
-            summary=summary)
+            summary=summary, tables=tables)
     except DomainError as exc:
         return {"written": False, "reason": f"{exc.code}: {exc.message}"}
     except OSError as exc:
         return {"written": False, "reason": f"OSError: {exc}"}
-    return {"written": True, "record_id": written["record_id"], "path": written["path"]}
+    return stats_records.written_info(written)
 
 
 @mcp.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False,
@@ -671,7 +763,6 @@ def dataset_compare(
     group_levels: list[str] | None = None,
     group_factors: list[list[str]] | None = None,
     top_n: int = 10,
-    output_path: str | None = None,
     dataset_handle: str | None = None,
 ) -> str:
     """2 群・多群・2 因子の比較を統計エンジン（analysis-spec v2）で行い、要約を返す。
@@ -683,10 +774,24 @@ def dataset_compare(
     置き換える引数の dict）、組めなければ group 列で比べて notes に書く。
     判定（changed / unchanged / inconclusive）は q と CI で決まり、log2fc_threshold は判定に使わない（large_changes の数え方・図の
     色分け・書き出しの significant 列だけ）。全行は result_id でセッションに保持し、直近の結果（図・書き出しの既定）にもなる。
-    `reports/stats/` に記録を 1 件追記する（書けないときは record.written=false。比較は成功）。戻り値の先頭は `confounding`（群と
-    バッチの交絡。対比ごとの `by_contrast`）。戻り値と needs_input の選択肢は `docs_read(topic="dataset")` の 11.2。
+    どちらかの群で実検出（gap-fill を除く）の割合が半分に届かない特徴は量で比べない: log2fc・q を出さず（status=not_quantified、
+    verdict_reason=quantity_not_judgeable）、効果は検出の比較（detected_* / n_units_* と Fisher の presence_q。上位は presence_top）。
+    対比ごとの verdict_reasons が判定の理由ごとの件数。
+    `reports/stats/` に記録を 1 件追記し、その隣に全特徴 × 全対比の全列の表 `rows`（統計量・df・CI・SE・群ごとの n・検出と
+    埋め値の個体の数・補正の母集団に入ったか・同定の列。前提の行に正規化と補正の母集団）と、F 検定があれば `ftests` を書く
+    （`read_report(analysis_id=record.record_id, table="rows")` で読み戻す。書けないときは record.written=false。比較は成功）。
+    戻り値の先頭は `ruled_out_change`（対比ごとの「この比較で否定できる変化の大きさ」の分布。changed と判定しなかった検定した行の
+    rules_out_up_fc = 2^ci_high・rules_out_down_fc = 2^-ci_low の大きい方の分位点と、同等の幅を下回る行の数。changed の行は
+    n_changed に別に数える）。全行の表の行は個体の分離 `auc`（P(test > reference)
+    + 0.5·P(同じ)。量で比べた単純な対比の行だけ）も持つ。「差は見つからない」はその大きさまでしか
+    否定しない。次が `confounding`（群とバッチの交絡。対比ごとの `by_contrast`）、次が `internal_standards`（内部標準を見分けた数・
+    正規化の係数から除いた数・群で動いた行。動けば warning）。`normalization_sensitivity` は同じ前処理で正規化だけ替えた
+    （なし・tic・pqn のうち使わなかった方法）同じ対比の、changed の向きの件数と判定が入れ替わる特徴（全行は記録の表
+    `sensitivity`）。向きの多数派が入れ替わるか向きが逆になる特徴があれば warnings の `normalization_sensitive`。
+    戻り値と needs_input の選択肢は `docs_read(topic="dataset")` の 11.2。
 
-    covariates: 試料の表の列名。値がすべて数値なら numeric、さもなくば categorical。
+    covariates: 試料の表の列名。値がすべて数値なら numeric、さもなくば categorical。`injection_order`（注入順。反復注入を
+        個体にまとめた行列では注入の平均）も使える。注入順が MS-DIAL の既定（ファイルの順）かもしれないときは warnings に出る。
     block: "subject_id" だけ（個体の固定効果。同じ個体が複数の群・cell に出る対応のある計画で個体差を除く）。既定のまとめた行列
         （dataset_preprocess の collapse_replicates=True）でも効く。個体が群に入れ子（どの個体も 1 つの群にしか出ない）なら計画行列が
         階数不足になり DESIGN_RANK_DEFICIENT（入れ子の技術反復は block ではなく既定のまとめで扱う）。
@@ -698,22 +803,30 @@ def dataset_compare(
         group_factors は、試料を行列と同じ群に分けるなら notes に書いてそのまま比べ、違えば needs_input（patch の封筒。群の引数を
         外すか matrix_id を外すか）。
     method: "moderated_t"（既定）など（エンジンの検定）。welch / student / mannwhitney は 1 因子・共変量なし・ブロックなしだけで、
-        2 因子の主効果・交互作用の F は moderated_t のときだけ出る。effect_size: "log2_mean_difference"（既定）/
-        "arithmetic_mean_ratio"。log2fc は test − reference（正なら test が高い）。
-        割れたアライメントスポット（`dataset_alignment_qc`）はまとめずに比べるので、q はまとめる前の全スポットの母集団の値。
-        まとめた行列で比べるなら `dataset_analysis_run`（`features.merge_split` 既定 true）。
-    bh_population: 補正の母集団 "matrix"（既定）/ "annotated" / "reported"（reported_feature_ids の特徴だけ。ID が無ければ
+        2 因子の主効果・交互作用の F は moderated_t のときだけ出る。どの検定にも 95% CI: mannwhitney の log2fc は Hodges–Lehmann
+        の推定（対差の中央値）で CI は順位の区間（3 対 3 などで作れなければ null）。effect_size: "log2_mean_difference"（既定）/
+        "arithmetic_mean_ratio"（CI と SE はデルタ法）。log2fc は test − reference（正なら test が高い）。
+        行はスポットのまま（割れたスポットもまとめない。q はまとめる前の全スポットの母集団の値で、割れの組の 2 スポットも
+        2 つと数える: まとめると前処理の篩と正規化が変わり別の比較になるので、この比較の母集団は行列の行のまま。2 つと数えるのは
+        検定の数を増やす側＝q を大きくする側で、偽の発見を増やさない。まとめた行列で比べるなら `dataset_analysis_run` の
+        `features.merge_split` か `dataset_feature_search(merge_split=true)`）。top の行が入る**同じ信号の組**（較正の幅と RT 0.1 分で重なる
+        スポット・同じ組成式の異性体・割れの組）を `signal_groups` に添える: 組の中のスポット（信号の大きい順。先頭が支配的な
+        スポット）と、組の和で比べ直した log2fc・q・判定（足した後の全特徴の BH）を支配的なスポットの値と並べる。全組は記録の表
+        `signal_groups` / `signal_group_sums`。
+    bh_population: 補正の母集団 "matrix"（既定）/ "annotated" / "reported"（q の読み方 bh_population.q_interpretation は宣言の
+        名前でなく実際に補正した集合で決まる: データの全特徴より狭ければ＝dataset_exclude の特徴の除外・注釈の無い特徴がある
+        annotated・行列の一部だけの reported なら reproduction_only。母集団の数と ID も bh_population に）。
+        reported は reported_feature_ids の特徴だけ（ID が無ければ
         DATASET_BAD_REQUEST。reported 以外で渡した ID は使わず notes に書く）。
     p_adjust: 多重比較の補正 "bh"（既定。FDR）/ "bonferroni" / "holm"（FWER）/ "none"。q 列はこの方法の値で、戻り値と記録に
         p_adjust_method として残る。dataset_export_differential・dataset_export_evidence_bundle の q_value は方法によらず BH の q。
-    q_threshold / equivalence_fc: 判定の q の閾値（既定 0.05）と同等とみなす倍率（既定 1.2）。
+    q_threshold / equivalence_fc: 判定の q の閾値（既定 0.05）と同等とみなす倍率（既定 1.2。unchanged は「実用上同じ」の主張なので
+        広げない。否定できる大きさは ruled_out_change が示す。目的が別の幅を要するときだけ渡す）。
     allow_confounded: 既定 true（群とバッチが完全交絡でも比較し、confounding と対比の confounded に印を付ける）。false なら完全交絡
         （全体か、どれかの対比）で STATISTIC_CONFOUNDED にして止める。
     top_n: 対比ごとに changed の上位（q の小さい順）を top に載せる件数（既定 10。F 検定があれば効果ごとの上位を f_top に）。50 を
         超える値は断らず 50 に下げて notes に書き、50 行で切った対比・効果があれば top_truncated: true と top_n_more / f_top_n_more。
         整数でない・負の値は DATASET_BAD_REQUEST。
-    output_path: 全特徴 × 全対比の全列（統計量・df・CI・SE・群ごとの n と検出数・同定の列）を TSV で書く先。F 検定があれば
-        `<stem>.ftests<拡張子>` にも書く。dataset_export_differential の 15 列とは別物。書けなくても比較は成功し output.written=false。
     dataset_handle: `load_dataset` が返したハンドル。省略時は対話のセッションのデータセット。
     """
     holder = resolve_holder(dataset_handle)
@@ -731,12 +844,12 @@ def dataset_compare(
         top_capped = top_n > _TOP_N_MAX
         if top_capped:
             # 長いだけの指定は断らない: 上限に下げて比べ、全行の取り出し方を書く
-            notes.append(f"top_n={top_n} は上限の {_TOP_N_MAX} に下げた（戻り値を肥大させない）。全行は result_id・"
-                         "output_path（全列の TSV）・dataset_export_differential で取り出せる。")
+            notes.append(f"top_n={top_n} は上限の {_TOP_N_MAX} に下げた（戻り値を肥大させない）。全行は記録の表"
+                         "（read_report(analysis_id=record.record_id, table=\"rows\")）・result_id・"
+                         "dataset_export_differential で取り出せる。")
             top_n = _TOP_N_MAX
         if p_adjust not in P_ADJUST_METHODS:
             raise _bad_request(f"p_adjust は {list(P_ADJUST_METHODS)} のどれかです。", p_adjust=p_adjust)
-        out_path = _output_path(output_path)
         if (isinstance(log2fc_threshold, bool) or not isinstance(log2fc_threshold, (int, float))
                 or not math.isfinite(log2fc_threshold) or log2fc_threshold < 0):
             raise _bad_request("log2fc_threshold は 0 以上の有限の数です。",
@@ -797,12 +910,17 @@ def dataset_compare(
     engine = record["engine"]
     conf = engine["confounding"]
     q_thr = engine["verdict_rule"]["q_threshold"]
+    # 正規化の確かめ（r2 の 3）: 内部標準が群で動くか、ほかの正規化で同じ対比がどう変わるか
+    checked = normalization_summary.evaluate(ds, study, spec, prepared, engine["rows"])
     summary = {
-        # 交絡は先頭に置く（既定では止めないので、読み落とさせない）
+        # 先頭: この比較で否定できる変化の大きさ（r2 の 2。「差は見つからない」がどの大きさまでを否定するか）。
+        # 交絡と内部標準もその次に置く（既定では止めないので、読み落とさせない）
+        "ruled_out_change": engine["ruled_out_change"],
         "confounding": {"batch_status": conf.get("batch_status"),
                         "batch_table": conf.get("batch_table"),
                         "by_contrast": conf.get("by_contrast"),
                         "warnings": conf.get("warnings")},
+        "internal_standards": checked["internal_standards"],
         "result_id": record["result_id"],
         "matrix_id": record["matrix_id"],
         "matrix_source": matrix_source,
@@ -812,44 +930,48 @@ def dataset_compare(
         "effect_size_definition": {"name": engine["effect_size_definition"]["name"]},
         "ci_level": engine["ci_level"],
         "verdict_rule": engine["verdict_rule"],
-        "bh_population": engine["bh_population"],
+        "bh_population": bh_population_summary(engine["bh_population"]),
         "subject_source": engine["subject_source"],
         "group_n": engine["group_n"],
         "prior": engine["prior"],
         "contrasts": _contrast_summaries(engine, spec, record["log2fc_threshold"]),
+        "normalization_sensitivity": checked["sensitivity"],
         "omnibus": _omnibus_summary(engine),
         "factorial": factorial_summary(engine, q_thr),
-        "warnings": engine["warnings"],
+        "warnings": [*engine["warnings"], *([checked["warning"]] if checked["warning"] else [])],
     }
     summary = truncate_lists(json_safe(round_floats(summary)), _STEP_LIST_LIMIT,
                              keys=_WARNING_LIST_KEYS)
-    output = None
-    if out_path is not None:
-        try:
-            output = {"written": True, **compare_table.write_compare_tables(out_path, ds, record)}
-        except OSError as exc:
-            output = {"written": False, "path": str(out_path), "reason": f"OSError: {exc}"}
-    written = _write_compare_record(holder, entry, record, spec, summary, matrix_source)
+    cids = [c["id"] for c in spec["comparisons"]]
+    # 上位の行が入る同じ信号の組（組の中のスポットと組の和）。全組は記録の表
+    shown_ids = [r["feature_id"] for r in _top_rows(engine["rows"], cids, top_n)[0]]
+    groups, group_tables = _signal_groups(ds, study, spec, engine, entry, prepared, shown_ids, cids, notes)
+    written = _write_compare_record(holder, ds, entry, record, spec, summary, matrix_source,
+                                    extra_tables=[checked["table"], *group_tables])
     if preprocess_record is not None:
         written = {**written, "preprocess_record": preprocess_record}
-    cids = [c["id"] for c in spec["comparisons"]]
-    top, top_more = _top_table(ds, engine["rows"], cids, top_n)
+    top, top_more = _top_table(ds, engine["rows"], cids, top_n, group_of=(groups or {}).get("of"))
+    presence_top, presence_more = _presence_top_table(ds, engine["rows"], cids, top_n)
     f_top, f_top_more = _f_top_table(ds, engine, top_n)
     # 上限に下げた呼び出しで切った対比・効果があれば、切った印と行数（下げていなければ頼んだ件数どおり）
     cut = {} if not top_capped else {
-        **({"top_truncated": True} if top_more or f_top_more else {}),
+        **({"top_truncated": True} if top_more or f_top_more or presence_more else {}),
         **({"top_n_more": top_more} if top_more else {}),
+        **({"presence_top_n_more": presence_more} if presence_more else {}),
         **({"f_top_n_more": f_top_more} if f_top_more else {})}
     return json_payload(json_safe({
         "status": "success",
         **summary,
         "top": top,
+        # 量を判定できず（片方の群でほとんど検出されない）、検出の有無が群で違う特徴。倍率と q は持たない
+        **({"presence_top": presence_top} if presence_top else {}),
         **({"f_top": f_top} if f_top else {}),
         **cut,
-        **({"output": output} if output is not None else {}),
+        **({"signal_groups": groups["block"]} if groups is not None else {}),
         **({"notes": notes} if notes else {}),
         "record": written,
-        "next": ("全行は result_id で保持した（直近の結果として書き出し・図の既定になる）。対比が複数の結果は"
+        "next": ("全行は記録の表（read_report(analysis_id=record.record_id, table=\"rows\")）にあり、result_id でも保持した"
+                 "（直近の結果として書き出し・図の既定になる）。対比が複数の結果は"
                  "dataset_export_differential・dataset_export_evidence_bundle・dataset_plot(kind=volcano)・"
                  "dataset_feature_search には contrast_id を渡して対比を選ぶ（交互作用の対比は 2 群の形にならない）"),
     }))
@@ -857,8 +979,8 @@ def dataset_compare(
 
 # --- dataset_pca -------------------------------------------------------------------------
 
-def _write_pca_record(holder, entry, record, settings, summary) -> dict:
-    """PCA の記録を書く（親は行列の前処理の記録）。書けないときは `{"written": False, "reason"}`。"""
+def _write_pca_record(holder, ds, entry, record, result, labels, settings, summary) -> dict:
+    """PCA の記録とスコア・ローディングの表を書く（親は行列の前処理の記録）。書けないときは `{"written": False, "reason"}`。"""
     try:
         reports_dir = mcp_core._resolve_report_dir(holder)
         parents = [entry["record_id"]] if entry.get("record_id") else []
@@ -866,12 +988,13 @@ def _write_pca_record(holder, entry, record, settings, summary) -> dict:
             reports_dir, "pca",
             inputs={"dataset_hash": entry["dataset_hash"], "matrix_id": record["matrix_id"],
                     "result_id": record["result_id"]},
-            parent_ids=parents, settings=settings, summary=summary)
+            parent_ids=parents, settings=settings, summary=summary,
+            tables=record_tables.pca_tables(ds, result, labels))
     except DomainError as exc:
         return {"written": False, "reason": f"{exc.code}: {exc.message}"}
     except OSError as exc:
         return {"written": False, "reason": f"OSError: {exc}"}
-    return {"written": True, "record_id": written["record_id"], "path": written["path"]}
+    return stats_records.written_info(written)
 
 
 @mcp.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False,
@@ -890,7 +1013,8 @@ def dataset_pca(
 
     軸は生体の個体だけで決め、QC は同じ軸へ投影する。欠測は PCA のためだけに補う（行列は変えない）。値は log2 のまま。スコア・
     ローディングの全量は戻り値に載せず result_id でセッションに保持し、直近の PCA（図の既定）にもなる。`reports/stats/` に記録を
-    1 件追記する（書けないときは record.written=false。PCA は成功）。
+    1 件追記し、その隣にスコア `scores` とローディング `loadings` の全量の表を書く（`read_report(analysis_id=record.record_id,
+    table=...)` で読み戻す。書けないときは record.written=false。PCA は成功）。
 
     matrix_id: dataset_preprocess が返した行列 ID。省略時は、このハンドルで dataset_preprocess が最後に作った行列、無ければ既定の
         前処理で行列を作って登録する（drift=auto が補正を当てなかったら警告 drift_not_applied_by_default。補正するなら
@@ -953,7 +1077,7 @@ def dataset_pca(
         "groups": dict(sorted(groups.items())),
     })), _STEP_LIST_LIMIT)
     written = _write_pca_record(
-        holder, entry, record,
+        holder, ds, entry, record, result, labels,
         {"scaling": scaling, "n_components": n_components, "impute": impute,
          "group_labels": label_overrides, "matrix_source": matrix_source}, summary)
     if preprocess_record is not None:
@@ -965,7 +1089,8 @@ def dataset_pca(
         **summary,
         **({"warnings": held} if held else {}),
         "record": written,
-        "loadings_note": ("スコアとローディングの全量（特徴数 × 主成分数）は本要約に非同梱。result_id で"
-                          "セッションに保持しており、図は dataset_plot(kind=\"pca\" / \"loadings\") で出す。"
+        "loadings_note": ("スコアとローディングの全量（特徴数 × 主成分数）は本要約に非同梱。記録の表 scores / loadings"
+                          "（read_report）にあり、result_id でもセッションに保持している。図は dataset_plot(kind=\"pca\" / "
+                          "\"loadings\") で出す。"
                           "QC は軸の計算に使わず投影だけ（n_qc_projected）。"),
     }))

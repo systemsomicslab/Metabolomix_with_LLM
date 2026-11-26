@@ -23,6 +23,7 @@ ingest_review_queue ingest_stage knowledge_coverage list_reports log_search pai2
 pai2_parser paper_search plot_pca_loadings sample_search update_objective verify_peak_annotation
 dataset_differential dataset_statistic dataset_build_matrix
 console_plan console_run console_status console_prepare_input console_cleanup job_list
+server_update
 """.split()
 
 WORD = re.compile(r"(?<![A-Za-z0-9_])(" + "|".join(map(re.escape, REMOVED_TOOLS)) + r")(?![A-Za-z0-9_])")

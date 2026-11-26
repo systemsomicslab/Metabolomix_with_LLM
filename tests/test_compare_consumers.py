@@ -28,7 +28,11 @@ FLAT_OFF = dict(drift_mode="off", blank_min_ratio=None, detection_min_rate=None,
 V1_META_KEYS = {"contract_version", "exported_at", "source_mztab", "source_job", "id_space", "result_id",
                 "preprocess_id", "source_verification", "group_a", "n_a", "group_b", "n_b", "log2fc_sign",
                 "q_threshold", "log2fc_threshold", "log_transform", "preprocess", "n_features_total",
-                "n_with_inchikey", "n_unannotated"}
+                "n_with_inchikey", "n_unannotated",
+                # 書き出したサーバの版（起動の時に測った値。source の枠の末尾）
+                "code_version", "code_commit", "code_dirty",
+                # 検出状態の有無と、量を判定できなかった行の数（契約 v2。source の枠の末尾）
+                "detection_available", "n_quantity_not_judgeable", "quantity_not_judgeable_rule"}
 NEW_META_KEYS = {"test", "effect_size_definition", "ci_level", "verdict_q_threshold", "equivalence_fc",
                  "bh_population", "bh_n", "q_interpretation", "p_adjust_method", "unit", "n_units_a", "n_units_b",
                  "mean_definition", "matrix_id", "rule_hash", "contrast_id", "significant_rule",
@@ -113,7 +117,7 @@ def test_export_compare_result_keeps_15_columns_and_appends_meta_lines(ds, tmp_p
     assert values["matrix_id"] == out["matrix_id"] and values["rule_hash"] == out["rule_hash"]
     # n_a / n_b は注入の数（4 個体 × 技術反復 2）、単位の数は別に書く
     head, _ = _parse_meta(meta)
-    assert head["n_a"] == "8" and head["n_b"] == "8" and head["contract_version"] == "1"
+    assert head["n_a"] == "8" and head["n_b"] == "8" and head["contract_version"] == "2"
     assert head["log_transform"] == "true" and head["preprocess_id"] == out["matrix_id"]
     assert values["significant_rule"] == export_contract.SIGNIFICANT_RULE
     # significant は契約の規則（q ≤ しきい値 かつ |log2fc| ≥ log2fc_threshold）に、エンジンの判定が changed（R16）
@@ -256,13 +260,16 @@ def test_evidence_v3_from_compare_counts_match_samples_tsv(ds, tmp_path):
     manifest = json.loads((tmp_path / "b" / "manifest.json").read_text(encoding="utf-8"))
     comparison = manifest["comparison"]
     samples = _tsv(tmp_path / "b" / "samples.tsv")
-    assert manifest["contract_version"] == 3 and summary["contract_version"] == 3
+    assert manifest["contract_version"] == 4 and summary["contract_version"] == 4
     assert comparison["method"] == "moderated_t"
     assert comparison["n_a"] == sum(1 for r in samples if r["group"] == "a") == 8
     assert comparison["n_b"] == sum(1 for r in samples if r["group"] == "b") == 8
     two = stats_results.as_two_group(record)
     shown = {k: v for k, v in two["statistics"].items() if k != "p_adjust_method"}   # 補正は correction に出す
+    # 母集団の素性（r2 の 5）は statistics に重ねない（v3 の見本の形）。狭めていないので bh_population_narrowing も無い
+    shown["bh_population"] = {k: shown["bh_population"][k] for k in ("name", "n", "q_interpretation")}
     assert comparison["statistics"] == json.loads(json.dumps(shown))
+    assert "bh_population_narrowing" not in comparison
     assert comparison["correction"] == "BH"
     assert comparison["statistics"]["n_units_a"] == 4 and comparison["statistics"]["subject_source"] == "subject_id"
     assert comparison["group_a"] == "C" and comparison["group_b"] == "T"
@@ -312,7 +319,7 @@ def test_evidence_v3_multi_contrast_asks_for_contrast_id(tmp_path):
     assert not (tmp_path / "b").exists()
     ok = json.loads(DAT.dataset_export_evidence_bundle(str(tmp_path / "b"), out["result_id"],
                                                        contrast_id="U_vs_C"))
-    assert ok["contract_version"] == 3
+    assert ok["contract_version"] == 4
     manifest = json.loads((tmp_path / "b" / "manifest.json").read_text(encoding="utf-8"))
     assert manifest["comparison"]["group_b"] == "U" and manifest["comparison"]["contrast_id"] == "U_vs_C"
     # 比較に入らない群 T の注入は samples.tsv で群が空
@@ -437,7 +444,7 @@ def test_novel_candidates_reads_compare_result(tmp_path):
     ds = _novel_ready(tmp_path)
     out = _compare(reference_group="C", test_group="T")
     spec = {"statistics": {"result_id": out["result_id"], "merge_split": False},
-            "ppm": {"default": 5.0}, "q_max": 0.2}
+            "q_max": 0.2}
     parsed = json.loads(reanalysis_tools.dataset_novel_candidates(spec))
     assert parsed.get("status") == "success", parsed
     assert parsed["group_ref"] == "C" and parsed["group_test"] == "T"
@@ -454,7 +461,7 @@ def test_novel_candidates_reads_compare_result(tmp_path):
     ds2 = _novel_ready(tmp_path, groups=("C", "T", "U"))
     multi = _compare(groups=["C", "T", "U"])
     ambiguous = {"statistics": {"result_id": multi["result_id"], "merge_split": False},
-                 "ppm": {"default": 5.0}, "q_max": 0.2}
+                 "q_max": 0.2}
     # ID だけなら誤りでなく問い（spec の statistics.result_id に result_id#contrast_id を入れて呼び直す）
     asked = json.loads(reanalysis_tools.dataset_novel_candidates(ambiguous))
     assert "error" not in asked
@@ -466,11 +473,11 @@ def test_novel_candidates_reads_compare_result(tmp_path):
     assert all(o["label"] for o in body["options"])
     # 未知の対比の名指しは誤りのまま（候補つき）
     unknown = {"statistics": {"result_id": f"{multi['result_id']}#nope", "merge_split": False},
-               "ppm": {"default": 5.0}, "q_max": 0.2}
+               "q_max": 0.2}
     err = json.loads(reanalysis_tools.dataset_novel_candidates(unknown))["error"]
     assert err["code"] == "CONTRAST_REQUIRED" and err["details"]["two_group_contrast_ids"] == ["T_vs_C", "U_vs_C"]
     named = {"statistics": {"result_id": f"{multi['result_id']}#U_vs_C", "merge_split": False},
-             "ppm": {"default": 5.0}, "q_max": 0.2}
+             "q_max": 0.2}
     ok = json.loads(reanalysis_tools.dataset_novel_candidates(named))
     assert ok["status"] == "success" and ok["group_test"] == "U"
     assert ds2.last_differential["kind"] == "compare"
@@ -483,7 +490,7 @@ def test_novel_candidates_accepts_statistics_contrast_id(tmp_path):
     rid = _compare(groups=["C", "T", "U"])["result_id"]
 
     def spec(**statistics):
-        return {"statistics": {"merge_split": False, **statistics}, "ppm": {"default": 5.0}, "q_max": 0.2}
+        return {"statistics": {"merge_split": False, **statistics}, "q_max": 0.2}
 
     # 対比の欄で選んでも `#` の形と同じ規則・同じ rule_hash・同じ行
     by_key = json.loads(reanalysis_tools.dataset_novel_candidates(spec(result_id=rid, contrast_id="U_vs_C")))
@@ -599,7 +606,7 @@ def test_rid_hash_cid_accepted_by_export_evidence_and_volcano(tmp_path):
                                                      contrast_id="T_vs_C"))["error"]
     assert err["code"] == "DATASET_BAD_REQUEST"
     ev = json.loads(DAT.dataset_export_evidence_bundle(str(tmp_path / "b"), named))
-    assert ev["contract_version"] == 3
+    assert ev["contract_version"] == 4
     err = json.loads(DAT.dataset_export_evidence_bundle(str(tmp_path / "b2"), named,
                                                         contrast_id="T_vs_C"))["error"]
     assert err["code"] == "DATASET_BAD_REQUEST"
@@ -668,8 +675,8 @@ def test_meta_source_has_no_literal_tab_and_dataset_plot_signature():
 # --- 最終レビューの修正（R16: 判定できない行を有意にしない / 交絡の許可の痕跡） ---------------------
 
 def _not_judgeable(ds, feature="f0", group="T"):
-    """`feature` を `group` の注入で実検出なし（gap-fill の値だけ）にする。値は残るので量の q は小さいが、
-    検出の割合が足りず判定は inconclusive（quantity_not_judgeable）になる。"""
+    """`feature` を `group` の注入で実検出なし（gap-fill の値だけ）にする。値は残るが、検出の割合が足りず
+    量の比較として計算しない（log2fc と q は null、判定は inconclusive・quantity_not_judgeable）。"""
     row = ds.feature_ids.index(feature)
     for j, name in enumerate(ds.sample_names):
         if name.startswith(group):
@@ -688,7 +695,9 @@ def test_engine_not_judgeable_row_is_not_significant_anywhere(tmp_path):
     record = ds.last_differential
     f0 = next(r for r in record["engine"]["rows"] if r["feature_id"] == "f0")
     assert (f0["verdict"], f0["verdict_reason"]) == ("inconclusive", "quantity_not_judgeable")
-    assert f0["q"] < 1e-6 and abs(f0["log2fc"]) > 1.5           # q と |log2fc| だけなら有意に見える
+    # 埋め値に支えられた差は量の比較として計算しない（以前は q < 1e-6・|log2fc| > 1.5 が表に写っていた）
+    assert f0["status"] == "not_quantified" and f0["q"] is None and f0["log2fc"] is None
+    assert (f0["detected_reference"], f0["detected_test"]) == (4, 0)
     two = stats_results.as_two_group(record)
     flags = {r["feature"]: r["significant"] for r in two["results"]}
     assert flags["f0"] is False and flags["f1"] is True and flags["f2"] is True
@@ -699,6 +708,9 @@ def test_engine_not_judgeable_row_is_not_significant_anywhere(tmp_path):
     export_dataset_result(ds, record, path)
     cells = _body_cells(path)
     assert cells["f0"][14] == "false" and cells["f1"][14] == "true"
+    col = {name: i for i, name in enumerate(export_contract.EXPORT_COLUMNS)}
+    assert [cells["f0"][col[k]] for k in ("log2fc", "p_value", "q_value", "mean_a", "mean_b")] == [""] * 5
+    assert cells["f0"][col["quantity_judgeable"]] == "false" and cells["f1"][col["quantity_judgeable"]] == "true"
     assert sum(c[14] == "true" for c in cells.values()) == large
     meta, _ = _read(path)
     values, keys = _parse_meta(meta)
@@ -707,7 +719,9 @@ def test_engine_not_judgeable_row_is_not_significant_anywhere(tmp_path):
     # volcano: 色の印も同じ（新しい sig の種類は足さない）
     payload = json.loads(plot_tools.dataset_plot(kind="volcano", output="payload"))
     sig = {p["feature"]: p["sig"] for p in payload["points"]}
-    assert sig["f0"] == "ns" and sig["f1"] == "up"
+    # 量を判定できない行は点を持たない（量の比較をしていない）。そのことを注意書きで言う
+    assert "f0" not in sig and sig["f1"] == "up"
+    assert any("量を判定できない 1 件" in c for c in payload["caveats"])
     assert {p["sig"] for p in payload["points"]} <= {"up", "down", "ns"}
     assert payload["selection"]["significant_total"] == large
     # 根拠バンドル: features.tsv の significant も同じ
@@ -734,7 +748,7 @@ def test_novel_candidates_skip_engine_rows_that_are_not_changed(tmp_path):
     ds = _not_judgeable(_novel_ready(tmp_path))
     out = _compare(reference_group="C", test_group="T")
     spec = {"statistics": {"result_id": out["result_id"], "merge_split": False},
-            "ppm": {"default": 5.0}, "q_max": 0.2}
+            "q_max": 0.2}
     parsed = json.loads(reanalysis_tools.dataset_novel_candidates(spec))
     assert parsed.get("status") == "success", parsed
     header, *lines = parsed["rows"].splitlines()
@@ -992,3 +1006,61 @@ def test_volcano_caption_reads_test_vs_reference(ds):
     assert body[0].startswith("Volcano: T (n=8) vs C (n=8)")
     payload = json.loads(plot_tools.dataset_plot(kind="volcano", output="payload"))
     assert payload["title"] == "Volcano (T vs C)"
+
+
+def test_narrowed_population_reads_as_reproduction_everywhere(ds, tmp_path):
+    """r2 の 5: 除外で全特徴より狭めた比較の q は、要約・記録の表・書き出し・根拠バンドルのどれでも
+    reproduction_only と読み、母集団（数と除外した ID）を持ち歩く。"""
+    apply_exclusions(ds, samples=[], features=["f9"], mode="add", reason="claim subset")
+    out = _compare(reference_group="C", test_group="T")
+    bh = out["bh_population"]
+    assert bh["q_interpretation"] == "reproduction_only" and bh["narrowed_by"] == ["exclude_features"]
+    assert bh["excluded_feature_ids"] == ["f9"] and bh["n_features_matrix"] == 9
+    assert any(w["code"] == "bh_population_narrowed" for w in out["warnings"])
+    record = ds.results[out["result_id"]]
+    path = tmp_path / "narrowed.tsv"
+    export_dataset_result(ds, record, path)
+    values, _ = _export_cells(path)
+    assert values["q_interpretation"] == "reproduction_only"
+    assert values["bh_population_narrowed_by"] == "exclude_features"
+    assert values["excluded_feature_ids"] == "f9" and values["n_features_matrix"] == "9"
+    evidence_export.export_dataset_evidence(ds, record, tmp_path / "b")
+    manifest = json.loads((tmp_path / "b" / "manifest.json").read_text(encoding="utf-8"))
+    comparison = manifest["comparison"]
+    assert comparison["statistics"]["bh_population"]["q_interpretation"] == "reproduction_only"
+    assert comparison["bh_population_narrowing"]["narrowed_by"] == ["exclude_features"]
+    assert comparison["bh_population_narrowing"]["excluded_feature_ids"] == ["f9"]
+
+
+
+@pytest.mark.parametrize("excluded,narrowed,ids", [
+    (["f8"], [], []),
+    (["f9"], ["exclude_features"], ["f9"]),
+    (["f8", "f9"], ["exclude_features"], ["f9"]),
+])
+def test_exclusions_the_filters_drop_anyway_do_not_narrow(ds, excluded, narrowed, ids):
+    """PM レビューの 16: 品質の足切り（ここでは検出率）でどのみち落ちる特徴を除外しても、補正の母集団は狭まらない。
+    足切りを通る特徴の除外だけが狭める（`excluded_feature_ids` にも通るものだけ）。"""
+    ds.detected_mask[ds.feature_ids.index("f8"), :] = False      # f8 はどの注入でも検出されない
+    apply_exclusions(ds, samples=[], features=excluded, mode="add", reason="claim subset")
+    pre = json.loads(dataset_preprocess(**{**FLAT_OFF, "detection_min_rate": 0.5}))
+    bh = json.loads(dataset_compare(matrix_id=pre["matrix_id"], reference_group="C",
+                                    test_group="T"))["bh_population"]
+    assert bh["narrowed_by"] == narrowed and bh["excluded_feature_ids"] == ids
+    assert bh["q_interpretation"] == ("reproduction_only" if narrowed else "discovery_fdr")
+
+
+def test_a_selected_handle_narrows_the_population(ds):
+    """PM レビューの 16: 定量の選別で特徴を落とした派生のハンドル（`quant_state.n_dropped_by_select`）の比較は、母集団を
+    全特徴より狭いと読む（`select_features`）。落としていなければ狭めない。"""
+    from metabolomix.quant import derive as qd
+    ds.quant_state = qd.quant_state(normalized=False, method=None, unit=None, record_id="q_sel",
+                                    steps=["select"], skipped=["normalize"], n_dropped_by_select=3)
+    out = _compare(reference_group="C", test_group="T")
+    assert out["bh_population"]["narrowed_by"] == ["select_features"]
+    assert out["bh_population"]["q_interpretation"] == "reproduction_only"
+    warning = next(w for w in out["warnings"] if w["code"] == "bh_population_narrowed")
+    assert warning["n_dropped_by_select"] == 3 and "選別" in warning["message"]
+    ds.quant_state = qd.quant_state(normalized=False, method=None, unit=None, record_id="q_sel2",
+                                    steps=["select"], skipped=["normalize"], n_dropped_by_select=0)
+    assert _compare(reference_group="C", test_group="T")["bh_population"]["narrowed_by"] == []

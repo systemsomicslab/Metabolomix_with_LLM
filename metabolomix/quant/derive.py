@@ -20,7 +20,7 @@ import numpy as np
 from metabolomix.core import handles, session_state
 from metabolomix.mztab.polarity import dataset_polarity
 
-__all__ = ["QUANT_STATE_SCHEMA", "carry_exploratory", "check_capacity", "derive",
+__all__ = ["QUANT_STATE_SCHEMA", "carry_exploratory", "derive", "dropped_by_select",
            "exploratory_info", "quant_state", "register"]
 
 QUANT_STATE_SCHEMA = "lipidmix.quant-state.v1"
@@ -57,6 +57,15 @@ def exploratory_info(ds) -> dict:
         return {}
     return {"exploratory": {"exploratory_only": True,
                             "reason": getattr(ds, "exploratory_reason", None)}}
+
+
+def dropped_by_select(state: dict | None) -> int:
+    """`quant_state` の `n_dropped_by_select`（定量の選別が落とした特徴の数の足し合わせ。無ければ 0）。統計は 0 でなければ
+    補正の母集団を全特徴より狭いと読む（PM レビューの 16）。正規化・統合はこの数を引き継ぐ。"""
+    try:
+        return max(int((state or {}).get("n_dropped_by_select") or 0), 0)
+    except (TypeError, ValueError):
+        return 0
 
 
 def quant_state(*, normalized: bool, method: str | None, unit: str | None, record_id: str,
@@ -201,18 +210,11 @@ def derive(ds, *, matrix: np.ndarray, detected: np.ndarray,
     return new
 
 
-def check_capacity() -> None:
-    """記録を書く**前に**、新しいハンドルを 1 本足せるかを確かめる（上限なら
-    `DATASET_HANDLE_LIMIT`）。書いてから登録で断ると、どのハンドルにも繋がらない記録が残る。
-    上限の意味は登録簿のまま（`register` も同じ検査をもう一度する）。"""
-    handles.registry.check_capacity()
-
-
 def register(holder, ds, *, step: str, parent_handle_ids: list[str],
              polarity: str | None = None) -> str:
     """派生データセットを新しいハンドルとして登録し、直近にして handle_id を返す。
 
-    上限なら `DATASET_HANDLE_LIMIT`（古いハンドルは閉じず、直近も動かさない）。ライブラリは
+    派生のハンドルは上限に数えない（記録が無く追い出せないので。`DatasetHandle.counts_toward_limit`）。ライブラリは
     新しい LibraryState（親の store を 2 か所で閉じないため。必要なら呼び出し側が
     `library_load` し直す）。分光の参照先（.arf2 / .dcl）は親が 1 本のときだけ引き継ぐ。
     `polarity` は呼び出し側が決めた極性（引数・ハンドル・データセットの順に解いたもの）。

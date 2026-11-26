@@ -80,6 +80,7 @@ EIC 系列（`eic.samples[].points`）と対向スペクトル（`mirror.measure
 | `verdict` | `likely_wrong` / `suspect` / `ok`（次節） |
 | `reasons` | 立った理由コードをカンマ区切りで、強い → 弱い → 帯のみの順（次節の表の順）。相手のスポットを指すコードは `:<相手の spot_id>` が付く（`adduct_isomer_of:189`） |
 | `ppm` | 代表試料の m/z と参照 precursor m/z（引けなければ Formula からの理論値）の相対誤差 [ppm] |
+| `ppm_calibrated` | `ppm` からデータセットの質量のずれの較正の中心（そのスポットの極性・理論 m/z の帯。`reanalysis` トピック §8）を引いた値。質量の帯（`ppm_out` / `ppm_borderline`）はこれで見る（r2 の 4。系統的なずれで全部が `ppm_out` にならない） |
 | `dmz_mda` | `ppm` と同じ基準の差 [mDa] |
 | `drt` | 代表試料の RT と参照 RT の差 [分]。参照が引けない・参照に RT が無ければ空。情報 `rt_not_used_by_annotation` のときも値は出るが、判定には使わない |
 | `wdot` | MS-DIAL 自身が同定時に出した `squared_weighted_dot_product` の平方根（`library` トピック §14.1）。値が無い、または `-1`（比較不能）なら空（必須注意 4） |
@@ -105,12 +106,12 @@ EIC 系列（`eic.samples[].points`）と対向スペクトル（`mirror.measure
 | 強い | `dmz_out` | \|Δm/z\|（`dmz_mda`）が `dmz_fail_mda`（既定 10 mDa）以上。ppm は m/z に比例して緩むので絶対差で見る（Δppm の `ppm_out` は弱い） |
 | 強い | `class_rule_rejected` | MS/MS ありで、MS-DIAL の脂質クラス規則（診断イオン）が棄却した（`is_lipid_class_match=False` かつ `is_other_lipid_match=False`）。実測では全件 `low score:` なので `low_score` も立つ。脂質規則が走ったデータだけ（この節の末尾） |
 | 強い | `adduct_isomer_of:<spot>` | m/z が、同時に溶出する別物質のスポット `<spot>` の中性質量の別のアダクトで説明でき、`<spot>` の証拠の段階が上（下記「別アダクトの取り違え」）。単独の証拠では `ok` のスポットにも立つ |
-| 弱い | `ppm_out` | Δppm が `ppm_borderline`（既定 10）を超えた。アダクトによらない。mz 系統は `FAIL` になるが、単独では `suspect` 止まり |
+| 弱い | `ppm_out` | 較正の中心からの Δppm（`ppm_calibrated`）が `ppm_borderline`（既定 10）を超えた。アダクトによらない。mz 系統は `FAIL` になるが、単独では `suspect` 止まり |
 | 弱い | `low_score` | MS/MS はあるが MS-DIAL 自身の `is_reference_matched` が `False` |
 | 弱い | `drt_out` | ΔRT が `drt_borderline`（既定 1.0 分）を超えた |
 | 弱い | `eic_poor` | EIC 形状帯が `FAIL`（検出試料が 1 件以上で、`good_fraction` が `eic_borderline_frac` 未満）。検出試料が 0 件なら帯は `UNKNOWN` で、このコードは立たない |
 | 弱い | `adduct_isomer_minor_of:<spot>` | `adduct_isomer_of` と同じ条件で説明できるが、`<spot>` の証拠の段階は同じで、強度（`HeightAverage`）が `adduct_isomer_height_ratio`（既定 3）倍以上 |
-| 帯のみ | `ppm_borderline` | Δppm が `ppm_pass`〜`ppm_borderline`（既定 5〜10） |
+| 帯のみ | `ppm_borderline` | 較正の中心からの Δppm（`ppm_calibrated`）が `ppm_pass`〜`ppm_borderline`（既定 5〜10） |
 | 帯のみ | `drt_borderline` | ΔRT が `drt_pass`〜`drt_borderline`（既定 0.5〜1.0 分） |
 | 帯のみ | `eic_borderline` | EIC 形状帯が `BORDERLINE`（検出試料が 1 件以上で、`good_fraction` が `eic_borderline_frac`〜`eic_pass_frac`）。検出 0 件では立たない |
 | 帯のみ | `rt_scatter` | 検出試料間の EIC 頂点 RT の母標準偏差（検出 2 件以上のときだけ計算）が `eic_rt_scatter_sd`（既定 0.1 分）を超えた。EIC 帯が `PASS` なら、これだけで `BORDERLINE` に下げる |
@@ -338,7 +339,7 @@ MS-DIAL はアラインメントを保存するたびにメモリ上のタグで
 - `wrong`: 除外。`redundant`: 除外（`n_unannotated` に数える。「調べていない」行）。
 - `assign`: 行の `name`・`ontology`・`inchikey` を記録した値で置き換え、`name_source` と `inchikey_source` を `curation` にする。ARF 経路の `msi_level` は記録名から求め直す（mzTab 経路は空欄）。未注釈だったスポットも InChIKey を得て新しく出力に現れる。
 - 記録した InChIKey が空の `assign`（参照レコードに InChIKey が無かった候補。`RIKEN … from …` 名の未知スペクトルなど）は、その行を出力から落とす（MS-DIAL の InChIKey は残さない。`n_unannotated` に数える）。
-- 15 列と `CONTRACT_VERSION` は変わらない。
+- 契約の列と `CONTRACT_VERSION` は変わらない（契約 v2 の `id_evidence` は、置き換えた行で `curated`）。
 
 ### エクスポートの戻り値の `curation`
 

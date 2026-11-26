@@ -1,11 +1,11 @@
-"""時間のかかる呼び出しの受付（`load_dataset` の受付番号 `ld_…` と、長い道具の受付番号 `job_…`）と、その結果の控え。
+"""時間のかかる呼び出しの受付（`load_dataset` の受付番号 `ld_…` と、ほかの道具の受付番号 `job_…`）と、その結果の控え。
 
 Claude のデスクトップアプリの中継は MCP の呼び出しを 36〜60 秒ほどで打ち切る。読み込みがワーカー
-スレッドで回っていても（`handle_dispatch.ALWAYS_THREADED`）、応答が遅れれば中継が諦める。
-そこで `load_dataset` は読み込みをこの受付のスレッドで始め、期限（`wait_seconds`）の中で
+スレッドで回っていても、応答が遅れれば中継が諦める。
+そこで `load_dataset` は読み込みをこの受付のスレッドで始め、期限（`handle_dispatch.CALL_WAIT_SECONDS`）の中で
 終われば戻り値をそのまま返し、終わらなければ受付番号を返す。クライアントは
-`dataset_load_status(load_id)` で結果を引く。長くかかりうる道具（`handle_dispatch.LONG_RUNNING`。
-`pathway_project` / `dataset_homolog_check`）も同じ形で、受付番号（`job_…`）を `job_status(job_id)` で引く。
+`dataset_load_status(load_id)` で結果を引く。ほかの道具もすべて同じ形で（`handle_dispatch` の包み。r2 の 10）、
+受付番号（`job_…`）を `job_status(job_id)` で引く。引く側は終わるのを最長 `POLL_WAIT_SECONDS` 待つ。
 
 - 受付が持つのは呼び出しの戻り値だけ（`load_dataset` は JSON の文字列。成功の戻り値か誤りの封筒）。
   ハンドルの登録と直近の切り替えは、読み込み自身（`handle_tools._load_now` の `adopt_handle`）が終わる
@@ -21,7 +21,7 @@ Claude のデスクトップアプリの中継は MCP の呼び出しを 36〜60
   走っているものは捨てない。すべてが走っていれば `DATASET_LOAD_LIMIT` / `JOB_LIMIT` で受け付けない。
 - 受付番号を省いた問い合わせのために、まだ結果を渡していない受付（`unclaimed`）を並べられる。
   結果を渡した受付（`claim`）はそこから外れる。並ぶのは受付番号を呼び出し側へ渡した（`announce`）
-  受付だけ——受け付けた呼び出しがまだ自分の `wait_seconds` の中で待っている受付は、その呼び出しが結果を
+  受付だけ——受け付けた呼び出しがまだ自分の期限の中で待っている受付は、その呼び出しが結果を
   直に受け取るので並べない（省いた問い合わせが、別のエージェントの受付を横取りしないため）。
   受付簿はプロセスに 1 つで、クライアントを区別しない（HTTP 待受では別の接続の受付も並ぶ）。
 
@@ -41,61 +41,22 @@ from metabolomix.core.atomic_io import DomainError
 from metabolomix.core.mcp_errors import mztab_error
 from metabolomix.core.serialization import json_payload
 
-__all__ = ["MAX_ENTRIES", "MAX_WAIT_SECONDS", "TTL_SECONDS", "PendingCalls", "PendingJobs",
-           "PendingLoad", "PendingLoads", "clamp_wait", "current_entry", "failure_envelope", "jobs",
-           "registry", "with_fields", "with_wait_note"]
+__all__ = ["MAX_ENTRIES", "MAX_WAIT_SECONDS", "POLL_WAIT_SECONDS", "TTL_SECONDS", "PendingCalls", "PendingJobs",
+           "PendingLoad", "PendingLoads", "current_entry", "failure_envelope", "job_failure_envelope", "jobs",
+           "registry", "with_fields"]
 
 #: 終わった受付を覚えておく秒数（終わったときから数える）。
 TTL_SECONDS = 3600.0
 #: 覚えておく受付の件数の上限（走っているものを含む）。
 MAX_ENTRIES = 64
-#: `wait_seconds` の上限（秒）。デスクトップアプリの中継が呼び出しを打ち切る 36〜60 秒ほどより短く
-#: （試し走りで 36 秒の呼び出しが打ち切られた）。
+#: 呼び出しが結果を待つ秒数の上限（秒）。デスクトップアプリの中継が呼び出しを打ち切る 36〜60 秒ほどより短く
+#: （試し走りで 36 秒の呼び出しが打ち切られた）。`handle_dispatch.CALL_WAIT_SECONDS` と `POLL_WAIT_SECONDS` はこの内。
 MAX_WAIT_SECONDS = 30.0
+#: 受付を引く道具（`dataset_load_status` / `job_status`）が、終わるのを待つ秒数（終われば待たずに返す）。
+#: 待つ秒数の引数は無い（r2 の 10）。走っている間の問い合わせが、すぐ返って LLM が引き続けるのを抑える。
+POLL_WAIT_SECONDS = 20.0
 
 _logger = logging.getLogger(__name__)
-
-
-def clamp_wait(value, *, maximum: float = MAX_WAIT_SECONDS) -> tuple[float, str | None]:
-    """`wait_seconds` を 0〜`maximum` 秒に丸める。(使う秒数, 丸めたときの注記 or None)。
-
-    範囲の外の数（負・上限超え・±無限）は断らずに丸め、丸めたことを注記で返す。数でないもの
-    （bool・文字列・NaN）は丸めようがないので `DATASET_BAD_REQUEST`（DomainError）。MCP からの呼び出しでは
-    FastMCP の引数検査（`wait_seconds: float`）が先に効き、真偽値と数に読める文字列は数に変わって届き、数に
-    読めない値は届かないので、ここで断る数でない値は NaN だけ（関数を直に呼んだときは bool・文字列も断る）。
-    """
-    if (isinstance(value, bool) or not isinstance(value, (int, float))
-            or (isinstance(value, float) and math.isnan(value))):
-        raise DomainError("DATASET_BAD_REQUEST",
-                          f"wait_seconds は秒数（0〜{maximum:g}）です: {value!r}",
-                          {"field": "wait_seconds"})
-    try:
-        number = float(value)
-    except OverflowError:   # 浮動小数に収まらない巨大な整数（JSON の整数は桁数に上限が無い）
-        number = math.inf if value > 0 else -math.inf
-    used = min(max(number, 0.0), float(maximum))
-    if used == value:
-        return used, None
-    shown = ("-inf" if number < 0 else "inf") if math.isinf(number) else f"{number:g}"
-    return used, (f"wait_seconds={shown} は 0〜{maximum:g} 秒の外なので {used:g} 秒に丸めた"
-                  "（デスクトップアプリの中継が 36〜60 秒ほどで呼び出しを打ち切るため）。")
-
-
-def with_wait_note(payload, note: str | None):
-    """`clamp_wait` の注記を、JSON の dict の戻り値に `wait_seconds_note` として足す。
-
-    注記が無い・JSON の dict でない戻り値（画像を含む一覧など）はそのまま返す。
-    """
-    if not note or not isinstance(payload, str):
-        return payload
-    try:
-        value = json.loads(payload)
-    except ValueError:
-        return payload
-    if not isinstance(value, dict):
-        return payload
-    value["wait_seconds_note"] = note
-    return json_payload(value)
 
 
 def with_fields(payload, fields: dict):
@@ -154,7 +115,7 @@ class PendingLoad:
 
     @property
     def job_id(self) -> str:
-        """受付番号（`load_id` と同じ。長い道具の受付では `job_…`）。"""
+        """受付番号（`load_id` と同じ。道具の受付では `job_…`）。"""
         return self.load_id
 
     def wait(self, seconds: float):
@@ -399,7 +360,8 @@ class PendingLoads(PendingCalls):
 
 
 class PendingJobs(PendingCalls):
-    """長い道具（`handle_dispatch.LONG_RUNNING`）の受付簿（受付番号 `job_…`）。戻り値は道具のものをそのまま置く。"""
+    """道具の呼び出しの受付簿（受付番号 `job_…`。`handle_dispatch` がすべての道具をここで回す）。戻り値は道具のものを
+    そのまま置く。"""
 
     prefix = "job"
     thread_label = "job"
@@ -462,7 +424,7 @@ def failure_envelope(exc: BaseException) -> str:
 
 
 def job_failure_envelope(exc: BaseException) -> str:
-    """長い道具が `DomainError` 以外で止まったときの封筒（例外の文言は出さず、種類だけ）。"""
+    """道具が受付番号を返した後に `DomainError` 以外で止まったときの封筒（例外の文言は出さず、種類だけ）。"""
     return mztab_error(
         "JOB_FAILED",
         f"道具が予期しない誤り（{type(exc).__name__}）で止まりました。詳細はサーバのログに"

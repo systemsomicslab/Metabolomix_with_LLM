@@ -68,8 +68,10 @@ def loaded(tmp_path):
     write_arf(folder / f"{STEM}_PeakProperties.arf",
               [_group(h, gap=gap, msms=msms) for h, _n, _o, _a, msms, gap in SPOTS])
     arf2 = write_arf2(folder / f"{STEM}.arf2", [
+        # MS-DIAL は `no MS2:` の注釈を MS/MS で照合しない（代表の is_spectrum_match〔Key 16〕が偽）
         arf2_spot_raw(spot_id=i, name=name, ontology=onto, adduct=adduct, mz=700.0, rt=3.0,
-                      matches=[match_result()] if msms else [])
+                      matches=([match_result({16: False} if name.startswith("no MS2:") else None)]
+                               if msms else []))
         for i, (_h, name, onto, adduct, msms, _g) in enumerate(SPOTS)])
     body = json.loads(handle_tools.load_dataset(directory=str(folder)))
     assert body["status"] == "success", body
@@ -370,6 +372,8 @@ def test_require_msms_without_the_evidence_column_is_explained(loaded):
     ds = loaded["ds"]
     for meta in ds.feature_metadata.values():
         meta.pop("msms_assigned", None)
+    for annotation in ds.feature_annotations.values():      # MS-DIAL の判定の欄も無いデータセット
+        annotation["spectrum_matched"] = None
     err = _error(plot_tools.dataset_plot(kind="species", items=["PG"], groups=["ctrl"], require_msms=True))
     assert err["code"] == "DATASET_BAD_REQUEST" and "require_msms" in err["message"]
     assert _species(items=["PG"], groups=["ctrl"])["spots"]        # 要求しなければ描ける
@@ -949,3 +953,14 @@ def test_payload_values_are_rounded_to_significant_digits_but_stats_use_raw_valu
     heights = build_species_payload([{"spot_id": 7}], groups, rows, value="height", unit="nmol/mg")
     group = heights["spots"][0]["groups"][0]
     assert group["mean"] == round(float(np.mean(np.log10(raw))), 4)
+
+
+
+def test_class_sums_show_the_id_evidence_of_their_spots(loaded):
+    """PM レビューの 19: 群別強度の図は、スポットの id_evidence と候補の数を出し、クラスの和に候補が入れば注意に書く。"""
+    p = _gi(items=["PC"])
+    [item] = p["items"]
+    # `no MS2: PC 34:1`（MS/MS はあるが照合で一致しない＝MS-DIAL の判定の欄から msms_low_score）
+    assert [s["id_evidence"] for s in item["spots"]] == ["msms_low_score"]
+    assert item["n_spots_candidate"] == 1
+    assert any("候補" in c and "PC 1/1" in c for c in p["caveats"])

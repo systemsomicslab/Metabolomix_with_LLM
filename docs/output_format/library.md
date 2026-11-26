@@ -85,7 +85,7 @@ MS-DIAL との数値の一致のため、上流の次の 5 点をそのまま残
 
 **候補ごとの質量誤差**: `candidates_table` の各行に `delta_mz`（= 測定 − 参照、Da、符号付き）と `delta_ppm`（= `(測定 − 参照) / 参照 * 1e6`、測定が高いと正）が付く。`precursor_mz` 列は**参照**レコードの前駆体で、6 桁で出す。
 
-**前駆体の窓（MS-DIAL と同じ）**: `mz_tol`（明示 → `.dbs` の `Ms1Tolerance` → 既定 0.01 Da）は m/z 500 以下での Da の幅で、m/z 500 を超えたら同じ ppm に広げる（上流 `FixMassTolerance`。既定なら `max(0.01 Da, m/z × 20 ppm)`、m/z 760 で約 0.0152 Da）。実際に使った Da の幅は `query.mz_window`（`query.mz_tol` は広げる前の値）。低い m/z では 0.01 Da が数十 ppm に当たり +44 ppm の候補も残るので、受け入れる前に `delta_ppm` を見る。`mz_tol_ppm`（任意）は窓に重ねる追加の絞り込みで、`|delta_ppm|` がこれを超える候補を落とす（窓は広げない。`mz_tol_ppm=10` なら +44 ppm の候補は落ちる）。`query.mz_tol_ppm` に指定値（省略時 `null`）が残る。
+**前駆体の窓（MS-DIAL と同じ）**: `mz_tol`（明示 → `.dbs` の `Ms1Tolerance` → 既定 0.01 Da）は m/z 500 以下での Da の幅で、m/z 500 を超えたら同じ ppm に広げる（上流 `FixMassTolerance`。既定なら `max(0.01 Da, m/z × 20 ppm)`、m/z 760 で約 0.0152 Da）。実際に使った Da の幅は `query.mz_window`（`query.mz_tol` は広げる前の値）。低い m/z では 0.01 Da が数十 ppm に当たり +44 ppm の候補も残るので、受け入れる前に `delta_ppm` を見る。`mz_tol_ppm`（任意）は窓に重ねる追加の絞り込みで、`delta_ppm` がデータセットの質量のずれの較正の中心（`query.mz_center_ppm`。前駆体の極性・m/z の帯の中心、`reanalysis` トピック §8。データセットが無ければ 0）から `mz_tol_ppm` を超えて離れた候補を落とす（窓は広げない。中心 0 で `mz_tol_ppm=10` なら +44 ppm の候補は落ちる）。`query.mz_tol_ppm` に指定値（省略時 `null`）、`query.mz_center_ppm` に使った中心（`mz_tol_ppm` を省けば `null`）が残る。
 
 **InChIKey の列**: `formula` の後に `inchikey`（ライブラリの値のまま。無ければ空）と `inchikey_standard`（第 2 ブロックの 9 文字目が `S` なら `true`、`N` なら `false`、InChIKey の形でなければ空）。同じ名前の立体異性体を見分けるのに使う。外部（PubChem など）へは照会しない。
 

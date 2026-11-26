@@ -5,9 +5,11 @@
 正規化して呼び、戻り値を小さくするだけ。どのツールも `dataset_handle` を受け、省略時は
 対話のセッションのデータセットを読む（書き換えない）。
 
-大きな結果は `output_path` に JSON（キーの順を固定。長い辞書とリストは要素ごとに改行して、
+統計を出すツール（`dataset_analysis_run`・`dataset_novel_candidates`・`dataset_mass_accuracy`）は呼ぶたびに
+`reports/stats/` へ記録を 1 件書き、その隣に全行の表（と結果の全量の JSON `result`）を書く。戻り値の行が上限を
+超えるときは断らず、先頭の行と `truncated`・全件数を返す（全行は `read_report(analysis_id=<record_id>, table=...)`）。
+ほかのツールの大きな結果は `output_path` に JSON（キーの順を固定。長い辞書とリストは要素ごとに改行して、
 行の範囲で読める）で書き、要約だけを返す。同じ spec・同じ入力なら同じファイルになる。
-`output_path` を省いて行が上限を超えるときは断らず、先頭の行と `truncated`・全件数を返す。
 """
 from __future__ import annotations
 
@@ -29,16 +31,17 @@ __all__ = ["dataset_alignment_qc", "dataset_analysis_run", "dataset_claim_eviden
            "dataset_feature_relations", "dataset_homolog_check", "dataset_mass_accuracy",
            "dataset_novel_candidates", "dataset_sample_peaks", "library_msms_qualify"]
 
-#: output_path なしで戻り値に載せる行の上限（解析ごと）。超えれば先頭の行だけを載せ、`truncated` を立てる。
+#: 戻り値に載せる行の上限（解析ごと）。超えれば先頭の行だけを載せ、`truncated` を立てる（全行は記録の表）。
 MAX_INLINE_ROWS = 50
 
 ROW_COLUMNS = ("feature_id", "status", "reason", "group_ref", "group_test", "n_ref", "n_test",
                "mean_ref", "mean_test", "fc_test_over_ref", "log2fc_test_over_ref",
-               "statistic", "p", "q", "beta_log2", "direction", "meets_thresholds",
+               "statistic", "p", "q", "beta_log2", "effect", "ci_low", "ci_high", "ci_unavailable_reason",
+               "direction", "meets_thresholds",
                "merged_from", "detected_reference", "detected_test", "detection_fisher_p",
-               "detection_driven", "constant_in_group")
+               "detection_driven", "quantity_judgeable", "constant_in_group")
 _SIGNIFICANT = frozenset({"mean_ref", "mean_test", "statistic", "p", "q", "beta_log2",
-                          "detection_fisher_p"})
+                          "detection_fisher_p", "effect", "ci_low", "ci_high"})
 _DECIMAL4 = frozenset({"fc_test_over_ref", "log2fc_test_over_ref"})
 
 
@@ -134,6 +137,13 @@ def result_bytes(payload: dict) -> bytes:
     return (_json_lines(_finite(payload)) + "\n").encode("utf-8")
 
 
+def json_table(name: str, body: bytes):
+    """記録の隣に書く全量の JSON の表（`stats_records.json_table`）。"""
+    from metabolomix.analysis.stats_records import json_table as _json_table
+
+    return _json_table(name, body)
+
+
 def write_result(output_path: str, payload: dict) -> str:
     """結果の JSON を書く（`result_bytes`）。同じ中身なら同じバイト列になる。書いた絶対パスを返す。"""
     path = Path(output_path)
@@ -155,8 +165,7 @@ def _dataset_or_error(holder, needed: bool):
 @mcp.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False,
                                       idempotentHint=False),
           structured_output=False)
-def dataset_analysis_run(spec: dict, dataset_handle: str | None = None,
-                         output_path: str | None = None) -> str:
+def dataset_analysis_run(spec: dict, dataset_handle: str | None = None) -> str:
     """spec で行列を作って検定する。状態は変えず（ハンドルは読むだけ）、呼ぶたびに記録を 1 件書く。
 
     spec は論文の方法を写したものでも、自分で決めた群の分け直し（`group_overrides`・試料の表の列の `design.factors`）・
@@ -164,7 +173,10 @@ def dataset_analysis_run(spec: dict, dataset_handle: str | None = None,
     でもよい。記録が残るので、報告の数字を後から辿れる（試料ごとの値から自分で検定するより、こちらを使う）。
 
     記録は `reports/stats/<record_id>.json`（step `analysis_run`: 渡した spec と正規化した spec・`rule_hash`・ハンドルの身元・
-    戻り値・時刻）。戻り値の `record` がその場所（書けなければ `written: false` と理由。解析は成功）。
+    戻り値・時刻）。その隣に結果の全量の JSON（表 `result`）と、行を持つ解析ごとの全行の表（表の名前は解析 ID。v2 の compare は
+    `dataset_compare` の表と同じ列〔同定の水準・検出と埋め値の個体の数・補正の母集団〕、F 検定は `<解析 ID>.ftests`、composition は
+    `<解析 ID>.clr` / `.absolute`）を書く。戻り値の `record` がその場所と表の行数（書けなければ `written: false` と理由。解析は成功）。
+    全行は `read_report(analysis_id=record.record_id, table=...)` で読み戻す。
 
     `spec["schema"] == "analysis-spec.v2"` なら統計エンジン、それ以外は v1（analysis-spec.v1）。spec の形・既定・戻り値の欄は
     `docs_read(topic="reanalysis", section="統計の spec")`（v2 は 2.1）、v1 の `matrix` は `section="行列の recipe"`。
@@ -176,7 +188,8 @@ def dataset_analysis_run(spec: dict, dataset_handle: str | None = None,
     - 返すのは数字・向き（`direction`）・閾値を機械的に当てた `meets_thresholds` で、再現したかの判定は返さない。
       正規化した spec・`rule_hash`・`input_fingerprint` が入り、同じ spec・同じ入力なら同じ JSON。
     - spec だけで再現する: v2 の除外は `input.exclude_samples` / `exclude_features` と `group_overrides` だけで、
-      `dataset_exclude` の除外は読まない（spec に無い除外があれば注意 `dataset_exclusions_not_in_spec`）。割れたスポットの
+      `dataset_exclude` の除外は読まない（spec に無い除外があれば注意 `dataset_exclusions_not_in_spec`。v1 も読まず、除外が
+      あれば `notes` に書く）。割れたスポットの
       まとめ（`features.merge_split`、既定 true。外部の行列では何もしない）は `dataset_alignment_qc` がハンドルに持つ結果を使わない。
     - `aggregate` と `features.feature_ids` は併用できない（`ANALYSIS_SPEC_INVALID`。種ごとの行は aggregate の無い別の spec で回す）。
     - 効かない設定は誤りにせず `notes` に書く。v2 の `bh_population` が reported でない解析の `reported_feature_ids`・
@@ -188,13 +201,14 @@ def dataset_analysis_run(spec: dict, dataset_handle: str | None = None,
     - v2 の前処理は確認を求めない（`drift.mode="auto"` が補正を当てなかったら、前処理の段と warnings の
       `drift_not_applied_by_default` に理由と呼び直し方）。陽陰を統合したデータセットはドリフト補正と正規化を極性ごとに当てる
       （`dataset_preprocess` と同じ）。plsda の交差検証と並べ替え検定は同じ個体の単位（`design.block`、無ければ `subject_id`）を
-      まとめて分割・入れ替える。
-    - compare と composition の要約は交絡 `confounding`（`batch_status`・`by_contrast`）を持つ。
+      まとめて分割・入れ替える。札の並びが `n_permutations` 以下か 1,000 以下なら、すべて数え上げた正確な p
+      （`permutation.method: "exact"`）。p は `min_attainable_p` を下回らない。
+    - compare と composition の要約は交絡 `confounding`（`batch_status`・`by_contrast`）を持つ。compare の判定の件数は全対比の
+      合計で、対比が 2 つ以上なら対比ごとの件数 `by_contrast` も持つ。
 
-    output_path: 結果の全量の JSON をここへ書き、要約だけを返す。省略時は解析ごとに行を TSV で返し、50 行を超える解析は
-        p の小さい順の先頭 50 行だけを載せる（`truncated: true`・`n_rows` が全件・`rows_order`。断らない）。集約の要約
-        （`aggregate`）は output_path の有無によらず、`contributions`（`share_median` の大きい順）・`members`・`summed`・
-        `dropped`・`merged_from` を 50 件までにする（件数は `n_<名前>`、切ったかは `<名前>_truncated`）。
+    戻り値は解析ごとに行を TSV で返し、50 行を超える解析は p の小さい順の先頭 50 行だけを載せる（`truncated: true`・`n_rows` が
+    全件・`rows_order`。断らない）。集約の要約（`aggregate`）は `contributions`（`share_median` の大きい順）・`members`・`summed`・
+    `dropped`・`merged_from` を 50 件までにする（件数は `n_<名前>`、切ったかは `<名前>_truncated`。全量は表 `result`）。
     dataset_handle: ハンドルのデータセット。省略時は対話のセッション。
     """
     from metabolomix.analysis import analysis_spec
@@ -203,8 +217,8 @@ def dataset_analysis_run(spec: dict, dataset_handle: str | None = None,
     if isinstance(holder, str):
         return holder
     if isinstance(spec, dict) and spec.get("schema") == "analysis-spec.v2":
-        return _analysis_run_v2(spec, holder, output_path)
-    from metabolomix.analysis.stats_run_summary import first_by_p
+        return _analysis_run_v2(spec, holder)
+    from metabolomix.analysis.stats_run_summary import bh_population_summary, first_by_p
 
     notes: list[str] = []
     try:
@@ -215,9 +229,10 @@ def dataset_analysis_run(spec: dict, dataset_handle: str | None = None,
         if error:
             return error
         result = analysis_spec.run_spec(normalized, ds, notes=notes)
+        if normalized["input"]["source"] == "dataset":
+            notes.extend(_v1_exclusion_notes(ds))
         if notes:
             result["notes"] = list(notes)
-        written = write_result(output_path, result) if output_path else None
     except DomainError as exc:
         return mztab_error(exc.code, exc.message, exc.details or None)
 
@@ -229,8 +244,15 @@ def dataset_analysis_run(spec: dict, dataset_handle: str | None = None,
             "n_features_in": analysis["matrix"]["n_features_in"],
             "n_features_out": analysis["matrix"]["n_features_out"],
             "bh_population_n": analysis["bh_population_n"],
+            # q の読み方（行列の全特徴より狭い母集団なら reproduction_only。q を出さない解析は null）と母集団
+            "q_interpretation": analysis.get("q_interpretation"),
+            "bh_population": (bh_population_summary(analysis["bh_population"])
+                              if analysis.get("bh_population") else None),
             "n_rows": len(rows),
             "n_tested": sum(1 for r in rows if r["status"] == "tested"),
+            # 量を判定できず量の比較として出さなかった行（PM レビューの 12）と、その規則を当てたか
+            "n_not_judgeable": sum(1 for r in rows if r.get("quantity_judgeable") is False),
+            "quantity_rule": analysis.get("quantity_rule"),
             "n_meets_thresholds": sum(1 for r in rows if r["meets_thresholds"]),
             "detection_available": any(r["detected_reference"] is not None for r in rows),
             "n_detection_driven": sum(1 for r in rows if r["detection_driven"]),
@@ -242,19 +264,17 @@ def dataset_analysis_run(spec: dict, dataset_handle: str | None = None,
                 aggregate_cut[analysis["analysis_id"]] = cut
         if "covariate_excluded_samples" in analysis:
             item["covariate_excluded_samples"] = analysis["covariate_excluded_samples"]
-        if written is None:
-            shown = first_by_p(rows, MAX_INLINE_ROWS)
-            item["rows"] = rows_table(shown)
-            item["truncated"] = len(shown) < len(rows)
-            if item["truncated"]:
-                item["rows_order"] = "p_ascending"
-                truncated.append(analysis["analysis_id"])
+        shown = first_by_p(rows, MAX_INLINE_ROWS)
+        item["rows"] = rows_table(shown)
+        item["truncated"] = len(shown) < len(rows)
+        if item["truncated"]:
+            item["rows_order"] = "p_ascending"
+            truncated.append(analysis["analysis_id"])
         summary.append(item)
     if truncated:
-        notes.append(f"行が {MAX_INLINE_ROWS} を超える解析（{truncated}）は p の小さい順の先頭 "
-                     f"{MAX_INLINE_ROWS} 行だけを載せた。全行は output_path を指定して JSON に書く。")
+        notes.append(_truncated_note(truncated))
     if aggregate_cut:
-        notes.extend(_aggregate_cut_notes(aggregate_cut, written=written is not None))
+        notes.extend(_aggregate_cut_notes(aggregate_cut))
     payload = {
         "status": "success",
         "schema": result["schema"],
@@ -269,22 +289,49 @@ def dataset_analysis_run(spec: dict, dataset_handle: str | None = None,
         "comparison": result["comparison"],
         "group_ref": result["group_ref"],
         "group_test": result["group_test"],
-        **({"output_path": written} if written else {}),
         "analyses": summary,
-        **({"correlate": _correlate_summary(result["correlate"], inline=written is None)}
-           if "correlate" in result else {}),
+        **({"correlate": _correlate_summary(result["correlate"])} if "correlate" in result else {}),
     }
     tail = {**({"notes": notes} if notes else {}),
             "note": "判定（再現したか）は返さない。direction は group_test から見た向き。"}
-    record = _write_run_record(holder, spec, result, {**payload, **tail})
+    tables = [json_table("result", result_bytes(result)),
+              *(_v1_rows_table(ds, a) for a in result["analyses"])]
+    record = _write_run_record(holder, spec, result, {**payload, **tail}, tables)
     return json_payload({**payload, "record": record, **tail})
+
+
+def _v1_exclusion_notes(ds) -> list[str]:
+    """v1 は spec だけで再現するので `dataset_exclude` の除外を読まない。除外があれば、効いていないことを書く
+    （r2 の MTBLS6039: 除外した試料が v1 の検定に入った）。"""
+    n_samples = len(getattr(ds, "excluded_samples", None) or {})
+    n_features = len(getattr(ds, "excluded_features", None) or {})
+    if not (n_samples or n_features):
+        return []
+    return [f"dataset_exclude の除外（試料 {n_samples}・特徴 {n_features}）は v1 の spec に効いていない（spec だけで"
+            "再現するため）。試料を外すなら groups の TSV でその試料の群を空にするか、analysis-spec.v2 の "
+            "input.exclude_samples / exclude_features に書く。"]
+
+
+def _truncated_note(analysis_ids: list[str]) -> str:
+    return (f"行が {MAX_INLINE_ROWS} を超える解析（{analysis_ids}）は p の小さい順の先頭 {MAX_INLINE_ROWS} 行だけを載せた。"
+            "全行は記録の表（read_report(analysis_id=record.record_id, table=<解析 ID>)）にある。")
+
+
+def _v1_rows_table(ds, analysis: dict):
+    """analysis-spec.v1 の解析 1 つの全行の表（列は `ROW_COLUMNS` に同定の列を足したもの。外部の行列は同定が空欄）。"""
+    from metabolomix.analysis.record_tables import rows_with_identity
+    from metabolomix.analysis.stats_records import tsv_table
+
+    columns = ("feature_id", "name", "id_evidence", *ROW_COLUMNS[1:])
+    return tsv_table(analysis["analysis_id"], columns, rows_with_identity(ds, analysis["rows"]),
+                     meta={"schema_of_rows": "analysis-result.v1", "bh_population_n": analysis["bh_population_n"]})
 
 
 _CONTRIBUTION_COLUMNS = ("feature_id", "share_median", "share_median_ref", "share_median_test",
                          "share_max")
 _CORRELATE_COLUMNS = ("analysis_id", "feature_id", "external_id", "merged_into", "n", "rho", "p",
                       "p_method", "reason")
-#: 戻り値に名前を並べる試料の数の上限（全件は output_path の JSON）。
+#: 戻り値に名前を並べる試料の数の上限（全件は記録の表 `result`）。
 _NAME_LIST_LIMIT = 10
 
 
@@ -309,7 +356,7 @@ def _aggregate_summary(info: dict) -> tuple[dict, list[str]]:
     （和を支配するメンバー）の先頭 `MAX_INLINE_ROWS` 行にし（`contributions_order`）、超えなければ `summed`
     の順の全行のまま。`members`・`summed`・`dropped`・`merged_from` は `MAX_INLINE_ROWS` を超えたものだけ
     先頭 `MAX_INLINE_ROWS` 件を載せる（断らない。`members` だけが長く、和に入ったものが少ないこともある）。
-    件数はいつも `n_<名前>`、切ったかは `<名前>_truncated`。全量は `output_path` の JSON（結果と
+    件数はいつも `n_<名前>`、切ったかは `<名前>_truncated`。全量は記録の表 `result`（結果の JSON。結果と
     `rule_hash` は変えない。戻り値の要約だけを切る）。
     """
     out = {k: v for k, v in info.items() if k != "contributions" and k not in _AGGREGATE_LISTS}
@@ -338,13 +385,13 @@ def _aggregate_summary(info: dict) -> tuple[dict, list[str]]:
     return out, (["contributions"] if out["contributions_truncated"] else []) + cut_lists
 
 
-def _aggregate_cut_notes(cut_by_analysis: dict[str, list[str]], *, written: bool) -> list[str]:
+def _aggregate_cut_notes(cut_by_analysis: dict[str, list[str]]) -> list[str]:
     """集約の要約で切ったものだけを名指す `notes`（同じものを切った解析は 1 行にまとめる）。
 
     寄与の並べ替え（`share_median` の大きい順）は寄与そのものを切ったときだけ書く。メンバーの一覧
     だけを切った解析の寄与は `summed` の順の全行で、並べ替えていない。
     """
-    where = "output_path の JSON" if written else "output_path を指定して書く JSON"
+    where = "記録の全量の JSON（read_report(analysis_id=record.record_id, table=\"result\")）"
     grouped: dict[tuple[str, ...], list[str]] = {}
     for analysis_id, names in cut_by_analysis.items():
         grouped.setdefault(tuple(names), []).append(analysis_id)
@@ -361,8 +408,8 @@ def _aggregate_cut_notes(cut_by_analysis: dict[str, list[str]], *, written: bool
     return notes
 
 
-def _correlate_summary(block: dict, *, inline: bool) -> dict:
-    """`correlate` の要約。行（組ごとの ρ）は TSV で、`MAX_INLINE_ROWS` を超えれば先頭だけ。"""
+def _correlate_summary(block: dict) -> dict:
+    """`correlate` の要約。行（組ごとの ρ）は TSV で、`MAX_INLINE_ROWS` を超えれば先頭だけ（全行は記録の表 `result`）。"""
     rows = block["rows"]
     out = {"stage": block["stage"], "external": block["external"],
            "n_samples_matched": block["n_samples_matched"],
@@ -371,16 +418,15 @@ def _correlate_summary(block: dict, *, inline: bool) -> dict:
            "n_unmatched_external_samples": len(block["unmatched_external_samples"]),
            "unmatched_external_samples": block["unmatched_external_samples"][:_NAME_LIST_LIMIT],
            "n_rows": len(rows)}
-    if inline:
-        shown = rows[:MAX_INLINE_ROWS]
-        # p は `_cell` が有効 4 桁にする（小数 4 桁に丸めると 5e-5 未満の p が 0.0 に化ける）。ρ だけ小数 4 桁
-        out["rows"] = rows_table([{**r, "rho": None if r["rho"] is None else round(r["rho"], 4)}
-                                  for r in shown], _CORRELATE_COLUMNS)
-        out["truncated"] = len(shown) < len(rows)
+    shown = rows[:MAX_INLINE_ROWS]
+    # p は `_cell` が有効 4 桁にする（小数 4 桁に丸めると 5e-5 未満の p が 0.0 に化ける）。ρ だけ小数 4 桁
+    out["rows"] = rows_table([{**r, "rho": None if r["rho"] is None else round(r["rho"], 4)}
+                              for r in shown], _CORRELATE_COLUMNS)
+    out["truncated"] = len(shown) < len(rows)
     return out
 
 
-def _analysis_run_v2(spec: dict, holder, output_path: str | None) -> str:
+def _analysis_run_v2(spec: dict, holder) -> str:
     """analysis-spec.v2 を統計エンジンで実行する（状態を変えず、記録を 1 件書く）。"""
     from metabolomix.analysis import stats_results
     from metabolomix.analysis import stats_run_summary as S
@@ -396,7 +442,6 @@ def _analysis_run_v2(spec: dict, holder, output_path: str | None) -> str:
         normalized = normalize_spec_v2(spec, notes=notes)
         assay_kind = _assay_kind(holder)
         result = run_spec_v2(normalized, ds, assay_kind=assay_kind)
-        written = write_result(output_path, json_safe(result)) if output_path else None
     except DomainError as exc:
         details = truncate_lists(json_safe(exc.details), S.LIST_LIMIT,
                                  keys=tuple(_DETAIL_LIST_KEYS)) if exc.details else None
@@ -412,27 +457,44 @@ def _analysis_run_v2(spec: dict, holder, output_path: str | None) -> str:
     extra = ([{"code": "dataset_exclusions_not_in_spec", "n_samples": n_samples,
                "n_features": n_features}] if n_samples or n_features else [])
     summary = S.run_summary(result, extra_warnings=extra)
-    if written is None:
-        by_id = {e["analysis_id"]: e for e in result["analyses"]}
-        truncated = []
-        for item in summary["analyses"]:
-            if item["kind"] not in ("pca", "plsda"):     # 行の表を持たない解析には rows を付けない
-                entry = by_id[item["analysis_id"]]
-                item["rows"] = S.inline_rows(entry, rows_table, limit=MAX_INLINE_ROWS)
-                item["truncated"] = S.n_rows(entry) > MAX_INLINE_ROWS
-                if item["truncated"]:
-                    item["rows_order"] = "p_ascending"
-                    truncated.append(item["analysis_id"])
-        if truncated:
-            notes.append(f"行が {MAX_INLINE_ROWS} を超える解析（{truncated}）は p の小さい順の先頭 "
-                         f"{MAX_INLINE_ROWS} 行だけを載せた。全行は output_path を指定して JSON に書く。")
-    payload = json_safe(round_floats({
-        "status": "success", "assay_kind": assay_kind, **summary,
-        **({"output_path": written} if written else {})}))
+    by_id = {e["analysis_id"]: e for e in result["analyses"]}
+    truncated = []
+    for item in summary["analyses"]:
+        if item["kind"] not in ("pca", "plsda"):     # 行の表を持たない解析には rows を付けない
+            entry = by_id[item["analysis_id"]]
+            item["rows"] = S.inline_rows(entry, rows_table, limit=MAX_INLINE_ROWS)
+            item["truncated"] = S.n_rows(entry) > MAX_INLINE_ROWS
+            if item["truncated"]:
+                item["rows_order"] = "p_ascending"
+                truncated.append(item["analysis_id"])
+    if truncated:
+        notes.append(_truncated_note(truncated))
+    payload = json_safe(round_floats({"status": "success", "assay_kind": assay_kind, **summary}))
     tail = {**({"notes": notes} if notes else {}),
             "note": "判定（再現したか）は返さない。状態は変えていない（記録は record）。"}
-    record = _write_run_record(holder, spec, result, {**payload, **tail})
+    record = _write_run_record(holder, spec, result, {**payload, **tail}, _v2_tables(ds, result))
     return json_payload({**payload, "record": record, **tail})
+
+
+def _v2_tables(ds, result: dict) -> list:
+    """analysis-result.v2 の記録の表: 全量の JSON `result` と、compare（と F 検定）・composition の全行の表。"""
+    from metabolomix.analysis import compare_table
+    from metabolomix.analysis.stats_records import tsv_table
+    from metabolomix.core.serialization import json_safe
+
+    steps = (result.get("preprocess") or {}).get("steps")
+    tables = [json_table("result", result_bytes(json_safe(result)))]
+    for entry in result["analyses"]:
+        aid, res = entry["analysis_id"], entry["result"]
+        if entry["kind"] == "compare":
+            tables += compare_table.record_tables(ds, res, steps=steps, prefix=aid)
+        elif entry["kind"] == "composition":
+            for name in ("clr", "absolute"):
+                sub = res.get(name)
+                if sub is not None:
+                    tables.append(tsv_table(f"{aid}.{name}", ("contrast_id", "feature_id", *compare_table.STAT_COLUMNS),
+                                            sub["rows"], meta=compare_table.compare_meta(sub, steps)))
+    return tables
 
 
 #: エラーの details で切る一覧のキー（件数は `<key>_n_more` に残す）。
@@ -459,11 +521,12 @@ def _handle_identity(holder) -> dict:
             "assay_kind": _assay_kind(holder)}
 
 
-def _write_run_record(holder, spec, result: dict, returned: dict) -> dict:
+def _write_run_record(holder, spec, result: dict, returned: dict, tables=()) -> dict:
     """`reports/stats/` に step `analysis_run` の記録を 1 件書く（名前は時刻と乱数で、呼ぶたびに別のファイル）。
 
     `inputs` はハンドルの身元と `input_fingerprint`、`settings` は渡した spec・正規化した spec・`rule_hash`、
-    `summary` は戻り値（`record` を除く）。書き先が決まらない・書けないときは `{"written": False, "reason"}`。
+    `summary` は戻り値（`record` を除く）、`tables` は記録の隣に書く全行の表と全量の JSON。書き先が決まらない・
+    書けないときは `{"written": False, "reason"}`。
     """
     from metabolomix.analysis import stats_records
     from metabolomix.core import mcp_core
@@ -475,12 +538,32 @@ def _write_run_record(holder, spec, result: dict, returned: dict) -> dict:
             inputs={**_handle_identity(holder), "input_fingerprint": result["input_fingerprint"]},
             parent_ids=[],
             settings={"spec": spec, "normalized_spec": result["spec"], "rule_hash": result["rule_hash"]},
-            summary=returned)
+            summary=returned, tables=tables)
     except DomainError as exc:
         return {"written": False, "reason": f"{exc.code}: {exc.message}"}
     except OSError as exc:
         return {"written": False, "reason": f"OSError: {exc}"}
-    return {"written": True, "record_id": written["record_id"], "path": written["path"]}
+    return stats_records.written_info(written)
+
+
+def _write_tool_record(holder, ds, step: str, settings: dict, summary: dict, tables) -> dict:
+    """`dataset_mass_accuracy`・`dataset_novel_candidates` の記録（ハンドルの身元とデータの指紋・設定・戻り値と表）。"""
+    from metabolomix.analysis import stats_records
+    from metabolomix.analysis.result_state import dataset_fingerprint
+    from metabolomix.core import mcp_core
+    from metabolomix.core.serialization import json_safe
+
+    try:
+        reports_dir = mcp_core._resolve_report_dir(holder)
+        written = stats_records.write_stats_record(
+            reports_dir, step,
+            inputs={**_handle_identity(holder), "dataset_hash": dataset_fingerprint(ds)},
+            parent_ids=[], settings=json_safe(settings), summary=json_safe(summary), tables=tables)
+    except DomainError as exc:
+        return {"written": False, "reason": f"{exc.code}: {exc.message}"}
+    except OSError as exc:
+        return {"written": False, "reason": f"OSError: {exc}"}
+    return stats_records.written_info(written)
 
 
 def _assay_kind(holder) -> str:
@@ -524,7 +607,8 @@ def _bad_mz_tol_ppm(value) -> bool:
 
 # ---------- MS/MS の合否 ----------
 
-@mcp.tool(annotations=ToolAnnotations(readOnlyHint=True), structured_output=False)
+@mcp.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=True),
+          structured_output=False)
 def library_msms_qualify(rules: dict, spot_id: int | None = None,
                          precursor_mz: float | None = None, rt: float | None = None,
                          ion_mode: str | None = None, arf2_path: str | None = None,
@@ -542,6 +626,12 @@ def library_msms_qualify(rules: dict, spot_id: int | None = None,
     組成が前駆体の組成に含まれるか）は見ない。`rule_hash` は正規化した規則から作る。
     `target_rank` と `top1_is_target`（1 位が目標か）を返し、`spot_id` のスポットに MS-DIAL の注釈があれば `msdial_name`・
     `msdial_rank`・`top_differs_from_msdial` も返す。
+    `spot_id` で判定したとき、目標が今の同定（InChIKey の先頭ブロックか脂質の種）と同じなら、判定はデータセットの同定の
+    証拠の水準を MS-DIAL の判定より先に決める（`identity_update`、`changed: true`）: `qualified` → `msms_matched`、`not_qualified`
+    → `msms_low_score`。名前と InChIKey は MS-DIAL の同定のまま。別の物質を目標にした判定は同定も水準も変えない（`qualified` なら
+    `identity_update` は `changed: false` と `other_candidate_matched`。置き換えるのは `curation_submit` の assign だけ）。
+    概観・比較の top・検索・書き出しがこの水準を読む。
+    データセットを読み直すと消える（同じ規則で呼び直せば同じ水準になる）。
 
     mz_tol_ppm: 前駆体の窓（MS-DIAL と同じく m/z 500 を超えたら ppm で広がる）に重ねる ppm の絞り込み（任意、0 より大きい数）。
         使った窓は `query`（`mz_tol`・`mz_window`・`mz_tol_ppm`）に出る。
@@ -621,9 +711,12 @@ def library_msms_qualify(rules: dict, spot_id: int | None = None,
         columns.append("passes_dbs_cutoffs")
     if "lipid_species" in normalized["target"]:
         columns += ["lipid_species", "species_route"]
+    identity_update = _requalify_identity(holder, spot_id, outcome, normalized, matched["scored"],
+                                          base["rule_hash"])
     return json_payload(round_floats({
         "status": "success", **library_tools.identified_by_lbm(holder, spot_id),
         **outcome, **base,
+        **({"identity_update": identity_update} if identity_update else {}),
         **matching.msdial_agreement(matched["scored"], annotation),
         **({"dbs_cutoffs": cutoffs} if cutoffs else {}),
         "n_candidates": matched["n_candidates"],
@@ -631,11 +724,54 @@ def library_msms_qualify(rules: dict, spot_id: int | None = None,
     }))
 
 
+def _requalify_identity(holder, spot_id, outcome: dict, rules: dict, scored: list, rule_hash: str) -> dict | None:
+    """`spot_id` の特徴の同定の証拠の水準を、この判定で置き換える（r2 の 12）。
+
+    水準を変えるのは、目標が今の同定（InChIKey の先頭ブロックか脂質の種）と同じときだけ: `qualified` → `msms_matched`、
+    `not_qualified` → `msms_low_score`。名前と InChIKey は MS-DIAL の同定のまま（水準だけを変える）。変えたら
+    `{feature_id, id_evidence, name, rule_hash, changed: true}`。
+
+    別の物質を目標にした判定は今の同定を変えない（`not_qualified` は今の同定の確からしさを変えない。`qualified` でも、
+    低スコアの取り違えを別の物質の確かな同定に格上げしない）。`qualified` なら `{feature_id, id_evidence, name,
+    changed: false, other_candidate_matched: {name, inchikey, rank}}` で返す。同定を置き換えるのは `curation_submit` の
+    assign（`curated`）だけ。ほかは None。
+    """
+    from metabolomix.analysis import identity_evidence, msms_rules
+
+    ds = holder.dataset
+    fid = None if spot_id is None else str(spot_id)
+    if ds is None or fid is None or fid not in ds.feature_ids:
+        return None
+    verdict = outcome["verdict"]
+    if verdict == "not_evaluable":
+        return None
+    target = rules["target"]
+    current = identity_evidence.feature_evidence(ds, fid)
+    if "lipid_species" in target:
+        same = (current["name"] is not None
+                and msms_rules.record_lipid_species({"name": current["name"]})[0] == target["lipid_species"])
+    else:
+        key = identity_evidence.feature_inchikey(ds, fid)
+        same = bool(key) and key[:14].upper() == target["inchikey_block"]
+    if not same:
+        if verdict != "qualified":
+            return None
+        rank = outcome.get("target_rank")
+        record = scored[rank - 1][0] if rank else {}
+        return {"feature_id": fid, "id_evidence": current["level"], "name": current["name"], "changed": False,
+                "other_candidate_matched": {"name": record.get("name") or target.get("lipid_species"),
+                                            "inchikey": record.get("inchikey") or None, "rank": rank},
+                "note": "目標は今の同定と別の物質なので、同定と水準は変えていない（置き換えるなら curation_submit の assign）。"}
+    identity_evidence.record_requalification(ds, fid, verdict=verdict, rule_hash=rule_hash)
+    evidence = identity_evidence.feature_evidence(ds, fid)
+    return {"feature_id": fid, "id_evidence": evidence["level"], "name": evidence["name"], "rule_hash": rule_hash,
+            "changed": True}
+
+
 # ---------- 同族列 ----------
 
 @mcp.tool(annotations=ToolAnnotations(readOnlyHint=True), structured_output=False)
-def dataset_homolog_check(spec: dict, dataset_handle: str | None = None,
-                          wait_seconds: float = 20.0) -> str:
+def dataset_homolog_check(spec: dict, dataset_handle: str | None = None) -> str:
     """同族列の RT の単調性を検査する（homolog-check.v1）。
 
     spec は `members`（`feature_id`・`carbons`・`double_bonds` を手で並べる）か `auto`（`lipid_class` の SME rank 1 の名前を
@@ -648,8 +784,6 @@ def dataset_homolog_check(spec: dict, dataset_handle: str | None = None,
     `docs_read(topic="reanalysis", section="同族列")`。
 
     dataset_handle: ハンドルのデータセット。省略時は対話のセッション。
-    wait_seconds: 待つ秒数（既定 20。0〜30 秒）。超えたら仕事を続けたまま `status: "running"` と `job_id` を返す
-        （結果は `job_status(job_id=...)`）。
     """
     from metabolomix.analysis import homolog
 
@@ -922,7 +1056,7 @@ def _inline_candidates(bundle: dict, limit: int) -> list[dict]:
 
 
 @mcp.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False,
-                                      idempotentHint=True),
+                                      idempotentHint=False),
           structured_output=False)
 def dataset_claim_evidence(spec: dict, dataset_handle: str | None = None,
                            output_path: str | None = None) -> str:
@@ -932,13 +1066,17 @@ def dataset_claim_evidence(spec: dict, dataset_handle: str | None = None,
         代わりに `lipid_species`。同位体の標識のある内部標準の名前は `FEATURE_TARGET_INVALID`）・`scan`（`ppm` と `rt_tol_min` の
         水準のリスト、任意で `adduct_tiers`。全組で走査する）・`msms`（`{top_n, rules, mz_tol_ppm}`。`rules` は msms-rules.v1 で
         target は書かない。`mz_tol_ppm` は任意で、前駆体の窓に重ねる ppm の絞り込み）・`relations`（`rt_window` / `mz_tol` /
-        `min_r`）・`max_candidates`（既定 50）・`merge_split`（既定 true。割れたスポットの組を 1 つの候補と数え、MS/MS の合否は
-        どちらかのスポットが `qualified` なら合格と数える）・`ppm_offset` /
-        `rt_offset_min`（任意。質量・RT の窓の中心のずれ。`dataset_feature_search` と同じ意味で、既定の特徴と走査の全変種に効き、
-        幅は変えない）。各欄の規則と `rule_hash` への入り方は `docs_read(topic="reanalysis", section="証拠の束")`。
-    output_path: JSON をここへ書き、要約だけを返す。省略時は束を返し、候補が 10 を超えれば断らず先頭の 10 件だけを載せる
-        （並びは既定の特徴 → 既定の照合で見えた候補 → ほか。`truncated: true`・`n_candidates` が全件・`n_candidates_shown`・
-        `candidates_order`。`max_candidates` で打ち切った数は `max_candidates_truncated`）。
+        `min_r`）・`max_candidates`（既定 50）・`merge_split`（既定 true。割れの組〔`dataset_alignment_qc` の `merge_groups`。
+        較正の幅と RT で重なるだけのスポットは入れない〕を 1 つの候補と数え、MS/MS の合否はどれかのスポットが `qualified` なら合格と数える）・`rt_offset_min`（任意。RT の窓の中心のずれ。`dataset_feature_search`
+        と同じ意味で、既定の特徴と走査の全変種に効き、幅は変えない）。質量の窓は読み込んだデータの較正の中心と幅
+        （`dataset_feature_search` と同じ。`ppm_offset`・`target.ppm` は使わず `notes`）。`scan.ppm` を挙げれば、その幅で較正の
+        中心のまわりを走査する（省けば較正の幅だけ。`scans[].ppm` は `"calibrated"`）。各欄の規則と `rule_hash` への入り方は
+        `docs_read(topic="reanalysis", section="証拠の束")`。
+    output_path: JSON の写しをここへも書き、要約だけを返す。省略時は束を返し、候補が 10 を超えれば断らず先頭の 10 件だけを
+        載せる（並びは既定の特徴 → 既定の照合で見えた候補 → ほか。`truncated: true`・`n_candidates` が全件・`n_candidates_shown`・
+        `candidates_order`。`max_candidates` で打ち切った数は `max_candidates_truncated`）。どちらでも呼ぶたびに `reports/stats/` へ
+        記録（step `claim_evidence`）を書き、束の全量は記録の表 `bundle`（戻り値の `record`。`read_report(analysis_id=
+        record.record_id, table="bundle")`）。
     dataset_handle: ハンドルのデータセット・ライブラリ・`.arf2` / `.dcl`。省略時は対話のセッション。
 
     束は、規則で選んだ既定の特徴（`default_selection`。`dataset_feature_search` の目標照合と同じ規則で、決まらなければ
@@ -948,7 +1086,7 @@ def dataset_claim_evidence(spec: dict, dataset_handle: str | None = None,
     `msdial_name`・`msdial_rank`・`top_differs_from_msdial` も持つ（`library_msms_qualify` と同じ）。`rule_hash`・
     `input_fingerprint`（データの指紋・ライブラリの sha256）を含み、同じ spec・同じ入力なら同じ JSON になる。
     """
-    from metabolomix.analysis import claim_evidence
+    from metabolomix.analysis import claim_evidence, mass_calibration
     from metabolomix.library import tools as library_tools
 
     holder = resolve_holder(dataset_handle)
@@ -965,8 +1103,9 @@ def dataset_claim_evidence(spec: dict, dataset_handle: str | None = None,
     lbm_only = library_tools.lbm_only_not_evaluable(holder) if store is None else None
     notes: list[str] = []
     try:
-        normalized = claim_evidence.normalize_claim_spec(spec, dataset_polarity=polarity,
-                                                         notes=notes)
+        normalized = claim_evidence.normalize_claim_spec(
+            spec, dataset_polarity=polarity, notes=notes,
+            calibration=mass_calibration.calibration_of(ds))
         bundle = claim_evidence.build(ds, normalized, store=store,
                                       spot_query=spot_query,
                                       arf2_path=arf2_path, dcl_path=dcl_path,
@@ -982,40 +1121,51 @@ def dataset_claim_evidence(spec: dict, dataset_handle: str | None = None,
     n_candidates = len(bundle["candidates"])
     if written is None:
         if n_candidates <= MAX_INLINE_CANDIDATES:
-            return json_payload(round_floats({"status": "success", **bundle}))
-        # 候補が多いときは断らず、既定の特徴を先に、先頭の候補だけを載せる（全件は output_path の JSON）
-        shown = _inline_candidates(bundle, MAX_INLINE_CANDIDATES)
-        cut_notes = [f"候補が {MAX_INLINE_CANDIDATES} を超える（{n_candidates} 件）ので、既定の特徴 → 既定の"
-                     f"照合で見えた候補 → ほかの候補の順（同じ段の中は特徴の並び順）の先頭 {len(shown)} 件"
-                     "だけを載せた。全件は output_path を指定して JSON に書く。"]
-        if bundle["truncated"]:
-            cut_notes.append(f"max_candidates={normalized['max_candidates']} で {bundle['truncated']} 件を"
-                             "打ち切っている（output_path の JSON にも入らない。要るなら max_candidates を増やす）。")
-        partial = {k: v for k, v in bundle.items() if k not in ("candidates", "truncated", "notes")}
-        return json_payload(round_floats({
-            "status": "success", **partial, "candidates": shown,
-            "truncated": True, "n_candidates": n_candidates, "n_candidates_shown": len(shown),
-            "candidates_order": CANDIDATES_ORDER, "max_candidates_truncated": bundle["truncated"],
-            "notes": notes + cut_notes,
-        }))
-    return json_payload(round_floats({
-        "status": "success", "output_path": written, "claim_id": bundle["claim_id"],
-        "rule_hash": bundle["rule_hash"], "input_fingerprint": bundle["input_fingerprint"],
-        "default_selection": bundle["default_selection"],
-        "n_candidates": n_candidates, "truncated": bundle["truncated"],
-        "scans": [{k: s[k] for k in ("ppm", "rt_tol_min", "status", "selected_feature_id")}
-                  for s in bundle["scans"]],
-        **({"notes": notes} if notes else {}),
-    }))
+            out = round_floats({"status": "success", **bundle})
+        else:
+            # 候補が多いときは断らず、既定の特徴を先に、先頭の候補だけを載せる（全件は記録の表 bundle）
+            shown = _inline_candidates(bundle, MAX_INLINE_CANDIDATES)
+            cut_notes = [f"候補が {MAX_INLINE_CANDIDATES} を超える（{n_candidates} 件）ので、既定の特徴 → 既定の"
+                         f"照合で見えた候補 → ほかの候補の順（同じ段の中は特徴の並び順）の先頭 {len(shown)} 件"
+                         "だけを載せた。全件は記録の表 bundle（read_report(analysis_id=record.record_id, "
+                         "table=\"bundle\")）にある。"]
+            if bundle["truncated"]:
+                cut_notes.append(f"max_candidates={normalized['max_candidates']} で {bundle['truncated']} 件を"
+                                 "打ち切っている（記録の表にも入らない。要るなら max_candidates を増やす）。")
+            partial = {k: v for k, v in bundle.items() if k not in ("candidates", "truncated", "notes")}
+            out = round_floats({
+                "status": "success", **partial, "candidates": shown,
+                "truncated": True, "n_candidates": n_candidates, "n_candidates_shown": len(shown),
+                "candidates_order": CANDIDATES_ORDER, "max_candidates_truncated": bundle["truncated"],
+                "notes": notes + cut_notes,
+            })
+    else:
+        out = round_floats({
+            "status": "success", "output_path": written, "claim_id": bundle["claim_id"],
+            "rule_hash": bundle["rule_hash"], "input_fingerprint": bundle["input_fingerprint"],
+            "default_selection": bundle["default_selection"],
+            "n_candidates": n_candidates, "truncated": bundle["truncated"],
+            "scans": [{k: s[k] for k in ("ppm", "rt_tol_min", "status", "selected_feature_id")}
+                      for s in bundle["scans"]],
+            **({"notes": notes} if notes else {}),
+        })
+    # 統計の記録（束の全量は表 bundle。戻り値の要約は候補を除く。PM レビューの 19）
+    summary = {k: v for k, v in out.items() if k != "candidates"}
+    record = _write_tool_record(holder, ds, "claim_evidence",
+                                {"spec": spec, "normalized_spec": normalized, "rule_hash": bundle["rule_hash"]},
+                                summary, [json_table("bundle", result_bytes(bundle))])
+    return json_payload({**out, "record": record})
 
 
 # ---------- 質量精度・新しい知見の候補 ----------
 
-@mcp.tool(annotations=ToolAnnotations(readOnlyHint=True), structured_output=False)
+@mcp.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False,
+                                      idempotentHint=False),
+          structured_output=False)
 def dataset_mass_accuracy(band_edges: list[float] | None = None, rank: int = 1,
                           subset: Literal["rank1", "msms_matched"] = "rank1",
                           dataset_handle: str | None = None) -> str:
-    """SME（MS/MS の照合で付いた同定）の質量誤差（ppm）の分布を m/z 帯ごとに返す。勧める許容幅を添えるが、当てはしない。
+    """SME（MS/MS の照合で付いた同定）の質量誤差（ppm）の分布を m/z 帯ごとに返し、照合に当てている較正を並べる。
 
     band_edges: 帯の境界（理論 m/z。既定 [200] → `<200` と `≥200`）。
     rank: 見る SME 候補の順位（既定 1）。
@@ -1026,16 +1176,19 @@ def dataset_mass_accuracy(band_edges: list[float] | None = None, rank: int = 1,
 
     帯ごとに `n median q1 q3 within_5ppm within_10ppm` と勧める許容幅 `recommended_mz_tol_ppm`、全体の勧めは
     `recommended_tolerance`（`n` `mz_tol_ppm` `median_ppm` `mad_ppm` `basis`）。勧める幅は `ceil(|中央値| + 3 × MAD)` で、
-    同定が 10 件未満なら null（`reason: too_few`）。目標照合（`dataset_feature_search` / `dataset_claim_evidence`）の `ppm` や
-    `library_match_feature` の `mz_tol_ppm` にそのまま渡すか、中央値を `ppm_offset` に・`3 × MAD` を幅に分けて渡すかは
-    再解析の規則で決める（そのまま渡すと、系統的なずれの分だけ窓が両側に広がり、ずれと逆の側の偶然の一致も増える。分けて渡せば
-    幅は `3 × MAD` のまま）。`subset` の既定 `rank1` は、特徴の MS/MS が参照スペクトルに照合されていない同定も含む（絞るなら
-    `msms_matched`）。理論 m/z の出所 `theoretical_mz_source`（`mztab` / `formula_adduct` / `mixed`）と、試料ごとの誤差と
+    同定が 10 件未満なら null（`reason: too_few`）。
+    `calibration`（mass-calibration.v1）は読み込みの後に 1 度測った質量のずれの較正で、極性ごと・m/z の帯ごとの中心（中央値）と
+    幅（3 × 1.4826 × MAD を切り上げ、3 ppm 以上）を持つ。目標照合（`dataset_feature_search` / `dataset_claim_evidence`）・
+    新しい知見の候補・キュレーションの質量の帯・`library_match_feature` の `mz_tol_ppm` の絞り込みの中心は、これが自動で当たる
+    （引数で渡さない。r2 の 4）。この道具の帯（`band_edges`）と `subset` は見るための切り方で、較正を変えない。`subset` の既定
+    `rank1` は、特徴の MS/MS が参照スペクトルに照合されていない同定も含む（絞るなら `msms_matched`）。理論 m/z の出所 `theoretical_mz_source`（`mztab` / `formula_adduct` / `mixed`）と、試料ごとの誤差と
     注入順の関係 `injection_trend`（`per_injection`・`spearman_rho`・`rho_unavailable_reason`・`n_samples`・
     `injection_order_source`・`warnings`。試料ごとの実測 m/z が無ければ `{"status": "unavailable"}`）の意味は
     `docs_read(topic="reanalysis", section="質量精度")`。
+    呼ぶたびに `reports/stats/` へ記録（step `mass_accuracy`）を 1 件書き、その隣に同定ごとの誤差の表 `rows`（特徴・理論と実測の
+    m/z・ppm・名前と同定の水準）を書く（`read_report(analysis_id=record.record_id, table="rows")`）。
     """
-    from metabolomix.analysis import mass_accuracy
+    from metabolomix.analysis import mass_accuracy, mass_calibration
 
     holder = resolve_holder(dataset_handle)
     if isinstance(holder, str):
@@ -1064,13 +1217,30 @@ def dataset_mass_accuracy(band_edges: list[float] | None = None, rank: int = 1,
         "subset_available": False,
         "note": "この mzTab の SML に opt_global_spectrum_matched が無く、MS/MS で照合された同定を"
                 "選べない（n=0）。subset=rank1 を使う"}
-    return json_payload(round_floats({"status": "success", "rank": rank, "subset": subset,
-                                      **extra,
-                                      "theoretical_mz_source": _theoretical_mz_source(ds),
-                                      "band_edges": sorted(float(e) for e in edges),
-                                      **summary,
-                                      "injection_trend": mass_accuracy.injection_trend(ds, rows)},
-                                     digits=4))
+    payload = round_floats({"status": "success", "rank": rank, "subset": subset,
+                            **extra,
+                            "theoretical_mz_source": _theoretical_mz_source(ds),
+                            "band_edges": sorted(float(e) for e in edges),
+                            **summary,
+                            "injection_trend": mass_accuracy.injection_trend(ds, rows),
+                            "calibration": mass_calibration.calibration_of(ds)},
+                           digits=4)
+    record = _write_tool_record(holder, ds, "mass_accuracy",
+                                {"band_edges": payload["band_edges"], "rank": rank, "subset": subset},
+                                payload, [_mass_rows_table(ds, rows)])
+    return json_payload({**payload, "record": record})
+
+
+_MASS_COLUMNS = ("feature_id", "name", "id_evidence", "inchikey", "adduct", "theoretical_mz", "mz", "ppm")
+
+
+def _mass_rows_table(ds, rows: list[dict]):
+    """質量精度の記録の表: 同定ごとの理論と実測の m/z と誤差（ppm）。`name` は SME の候補の名前、`id_evidence` は特徴の水準。"""
+    from metabolomix.analysis import identity_evidence
+    from metabolomix.analysis.stats_records import tsv_table
+
+    out = [{**r, "id_evidence": identity_evidence.id_evidence(ds, r["feature_id"])} for r in rows]
+    return tsv_table("rows", _MASS_COLUMNS, out, meta={"theoretical_mz_source": _theoretical_mz_source(ds)})
 
 
 def _theoretical_mz_source(ds) -> str:
@@ -1110,13 +1280,13 @@ def _novel_result_stats(ds, result: dict, source: dict, *,
 
 
 @mcp.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False,
-                                      idempotentHint=True),
+                                      idempotentHint=False),
           structured_output=False)
-def dataset_novel_candidates(spec: dict, dataset_handle: str | None = None,
-                             output_path: str | None = None) -> str:
+def dataset_novel_candidates(spec: dict, dataset_handle: str | None = None) -> str:
     """新しい知見の候補の一覧（novel-candidates.v1）。論文の同定リストとの突き合わせはしない。
 
-    SME（rank 1）の同定があり、質量誤差が m/z 帯ごとの許容幅（spec の `ppm.default` と `ppm.bands: [{max_mz, ppm}]`）に入り、
+    SME（rank 1）の同定があり、質量誤差が読み込んだデータの較正の窓（極性・m/z の帯ごとの中心と幅。`dataset_mass_accuracy` の
+    `calibration`。規則の `mass_calibration` として `rule_hash` に入る）に入り、
     q が `q_max` 未満の特徴から、`exclude`（`feature_ids`・`inchikey_blocks`）を除いた一覧を q の昇順で返す（`rule_hash` つき）。
     spec の `statistics` は次のどちらか:
     - `{"result_id"}`（`dataset_compare` の 2 群比較。q に加えて判定が `changed` の行だけ）。対比が複数の結果は
@@ -1126,16 +1296,18 @@ def dataset_novel_candidates(spec: dict, dataset_handle: str | None = None,
       変わっていなければ〕、無ければその場で探す）。
     - `{"analysis_spec", "analysis_id"}`（analysis-spec.v1 だけ。v2 の結果は `dataset_compare` の `result_id` で渡す）。割れの
       まとめは spec の `features.merge_split` が決め、ハンドルの最後の結果は使わない。
-    割れたアライメントスポットの組は 1 候補に数え、統計はまとめた行列で検定し直した値。効かない設定は誤りにせず `notes` に書く
+    割れの組（`dataset_alignment_qc` の `merge_groups`）は 1 候補に数え、統計はまとめた行列で検定し直した値。効かない設定は誤りにせず `notes` に書く
     （analysis_spec で選んだ解析が `correction=none` なら、q が無いので候補が出ないことも）。任意の `labels`（外部の印の TSV。
-    列と件数を足すだけで、並び・件数・除外・`rule_hash` は変えない）と `ppm_offset`（質量の窓の中心のずれ。形の誤りは
-    `NOVEL_SPEC_INVALID`）の形、行の欄、`theoretical_mz_source` の意味は `docs_read(topic="reanalysis", section="質量精度")`。
+    列と件数を足すだけで、並び・件数・除外・`rule_hash` は変えない）の形、行の欄（`ppm_calibrated` は較正の中心を引いた誤差）、
+    `theoretical_mz_source` の意味は `docs_read(topic="reanalysis", section="質量精度")`。spec の `ppm`・`ppm_offset` は使わない
+    （`notes`）。
 
-    output_path: JSON をここへ書き、要約だけを返す。省略時は行を TSV で返し、50 を超えれば q の昇順の先頭 50 行だけを載せる
-        （`truncated: true`・`n_rows` が全件。断らない）。
+    行は TSV で返し、50 を超えれば q の昇順の先頭 50 行だけを載せる（`truncated: true`・`n_rows` が全件。断らない）。呼ぶたびに
+    `reports/stats/` へ記録（step `novel_candidates`。正規化した規則と `rule_hash`）を 1 件書き、その隣に全行の表 `rows`（同定の
+    水準 `id_evidence` つき）と結果の全量の JSON `result` を書く（`read_report(analysis_id=record.record_id, table="rows")`）。
     dataset_handle: ハンドルのデータセット。省略時は対話のセッション。
     """
-    from metabolomix.analysis import analysis_spec, mass_accuracy
+    from metabolomix.analysis import analysis_spec, mass_accuracy, mass_calibration
     from metabolomix.analysis.feature_search import select_results
     from metabolomix.analysis.result_state import dataset_fingerprint
 
@@ -1148,7 +1320,8 @@ def dataset_novel_candidates(spec: dict, dataset_handle: str | None = None,
     notes: list[str] = []
     try:
         spec = _drop_ineffective_novel_settings(spec, notes)
-        normalized = mass_accuracy.normalize_novel_spec(spec)
+        spec = _drop_retired_novel_settings(spec, notes)
+        normalized = mass_accuracy.normalize_novel_spec(spec, calibration=mass_calibration.calibration_of(ds))
         source = normalized["statistics"]
         if "result_id" in source:
             # データの指紋は 1 回だけ計算し、結果の照合と割れの照合で使い回す
@@ -1211,29 +1384,32 @@ def dataset_novel_candidates(spec: dict, dataset_handle: str | None = None,
                           "rows": rows}
         if notes:
             result_payload["notes"] = list(notes)
-        written = write_result(output_path, result_payload) if output_path else None
     except DomainError as exc:
         from metabolomix.tools._contrast_choice import contrast_envelope
 
         # 対比が複数の結果を ID だけで渡したときは誤りでなく問い（spec の statistics.result_id で選ぶ）
         return contrast_envelope(exc, "dataset_novel_candidates", spec_field="statistics.result_id")
-    columns = ("feature_id", "name", "inchikey", "adduct", "mz", "rt", "ppm", "group_ref",
+    columns = ("feature_id", "name", "inchikey", "adduct", "mz", "rt", "ppm", "ppm_calibrated", "group_ref",
                "group_test", "log2fc_test_over_ref", "p", "q", "direction")
     if merge_info:
         columns += ("merged_from",)
     if labels_info:
         columns += (f"labels.{labels_info['name']}",)
-    inline = {}
-    if not written:
-        # 行は q の昇順。超える分は切って、全件の数と打ち切りの印を返す（断らない）
-        shown = rows[:MAX_INLINE_ROWS]
-        inline = {"truncated": len(shown) < len(rows),
-                  "rows": rows_table([{**r, "mz": round(r["mz"], 4), "ppm": round(r["ppm"], 2),
-                                       "rt": None if r["rt"] is None else round(r["rt"], 3)}
-                                      for r in shown], columns)}
-        if inline["truncated"]:
-            notes.append(f"行が {MAX_INLINE_ROWS} を超える（{len(rows)} 件）ので、q の昇順の先頭 "
-                         f"{MAX_INLINE_ROWS} 行だけを載せた。全行は output_path を指定して JSON に書く。")
+    # 行は q の昇順。超える分は切って、全件の数と打ち切りの印を返す（断らない。全行は記録の表）
+    shown = rows[:MAX_INLINE_ROWS]
+    inline = {"truncated": len(shown) < len(rows),
+              "rows": rows_table([{**r, "mz": round(r["mz"], 4), "ppm": round(r["ppm"], 2),
+                                   "ppm_calibrated": round(r["ppm_calibrated"], 2),
+                                   "rt": None if r["rt"] is None else round(r["rt"], 3)}
+                                  for r in shown], columns)}
+    if inline["truncated"]:
+        notes.append(f"行が {MAX_INLINE_ROWS} を超える（{len(rows)} 件）ので、q の昇順の先頭 {MAX_INLINE_ROWS} 行だけを"
+                     "載せた。全行は記録の表（read_report(analysis_id=record.record_id, table=\"rows\")）にある。")
+    record = _write_tool_record(holder, ds, "novel_candidates",
+                                {"spec": spec, "rule": result_payload["rule"],
+                                 "rule_hash": result_payload["rule_hash"]},
+                                {"n_rows": len(rows), "group_ref": group_ref, "group_test": group_test},
+                                _novel_tables(ds, rows, columns, result_payload))
     return json_payload({
         "status": "success",
         "rule_hash": result_payload["rule_hash"],
@@ -1242,9 +1418,36 @@ def dataset_novel_candidates(spec: dict, dataset_handle: str | None = None,
         **({"merge_split": merge_info} if merge_info else {}),
         **({"labels": labels_info} if labels_info else {}),
         "n_rows": len(rows),
-        **({"output_path": written} if written else inline),
+        **inline,
         **({"notes": notes} if notes else {}),
+        "record": record,
     })
+
+
+def _novel_tables(ds, rows: list[dict], columns, payload: dict) -> list:
+    """新しい知見の候補の記録の表: 全行（同定の水準つき）と結果の全量の JSON。"""
+    from metabolomix.analysis import identity_evidence
+    from metabolomix.analysis.stats_records import tsv_table
+
+    full = [{**r, "id_evidence": identity_evidence.id_evidence(ds, r["feature_id"])} for r in rows]
+    table_columns = (columns[0], columns[1], "id_evidence", *columns[2:])
+    return [tsv_table("rows", table_columns, full, meta={"rule_hash": payload["rule_hash"]}),
+            json_table("result", result_bytes(payload))]
+
+
+def _drop_retired_novel_settings(spec, notes: list[str]):
+    """novel-candidates の spec から、廃止した質量の窓の設定（`ppm`・`ppm_offset`）を除いた写し（理由は `notes`）。
+
+    質量の窓は読み込んだデータの較正で決まる（r2 の 4）。誤りにはしない。
+    """
+    if not isinstance(spec, dict):
+        return spec
+    dropped = [key for key in ("ppm", "ppm_offset") if key in spec]
+    if not dropped:
+        return spec
+    notes.append(", ".join(dropped) + " は使っていない（質量の窓の中心と幅は、読み込んだデータの質量のずれの較正で決まる。"
+                 "規則の mass_calibration。r2 の 4）。")
+    return {k: v for k, v in spec.items() if k not in dropped}
 
 
 #: `statistics.result_id` の経路だけの設定と、analysis_spec の隣では効かない理由（notes に書く）

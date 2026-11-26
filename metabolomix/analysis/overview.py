@@ -15,6 +15,7 @@ from __future__ import annotations
 import json
 import math
 
+from metabolomix.analysis import identity_evidence
 from metabolomix.analysis.result_state import dataset_fingerprint
 from metabolomix.analysis.stats.data import SAMPLE_TABLE_POLARITY
 from metabolomix.analysis.stats.preprocess import REMERGE_LOSS, runs_remedy
@@ -23,7 +24,7 @@ from metabolomix.analysis.stats_results import contrast_id_for, sample_ids_by_na
 from metabolomix.core.atomic_io import canonical_hash
 
 __all__ = ["OVERVIEW_SCHEMA", "MAX_PAIRWISE_GROUPS", "group_plan", "group_comparisons", "chain_state",
-           "id_level", "quality_facts", "global_facts", "class_facts", "species_facts",
+           "quality_facts", "global_facts", "class_facts", "species_facts",
            "overview_id", "register_overview"]
 
 OVERVIEW_SCHEMA = "lipidmix.overview.v1"
@@ -123,17 +124,10 @@ def chain_state(ds, *, curation_judgments: int | None) -> dict:
     return state
 
 
-def id_level(ds, fid: str) -> str:
-    """同定の証拠の水準: `msms`（MS/MS の候補あり）/ `ms1`（MS1 注釈のみ）/ `none`（load_dataset の要約と同じ 3 分類）。"""
-    if (getattr(ds, "feature_candidates", None) or {}).get(fid):
-        return "msms"
-    if ((getattr(ds, "feature_annotations", None) or {}).get(fid) or {}).get("name"):
-        return "ms1"
-    return "none"
-
-
 def _name(ds, fid: str) -> str:
-    return str(((getattr(ds, "feature_metadata", None) or {}).get(fid) or {}).get("name") or "")
+    """表に出す名前。MS/MS がライブラリと一致した同定は名前そのもの、それに届かない名前は
+    `m/z@RT（候補 X、MS1 のみ）` の形（`identity_evidence.display_name`）。"""
+    return identity_evidence.display_name(ds, fid)
 
 
 # --- 品質 ----------------------------------------------------------------------------------
@@ -228,7 +222,7 @@ def _replicate_block_fact(found: dict) -> str:
 def quality_facts(*, rsd: dict, failed: dict, detection: dict, drift: list[dict], confounding: dict,
                   replicate_warnings: list, verdict: str, reasons: list[str], n_qc: int, n_blank: int,
                   drift_note: str | None, pca_id: str | None, drift_rerunnable: bool = True,
-                  replicate_blocks: dict | None = None) -> dict:
+                  replicate_blocks: dict | None = None, normalization: dict | None = None) -> dict:
     """品質の段。判定（ok / caution / poor / not_evaluable）と理由のコードを最初の事実に置く。
 
     `drift_rerunnable` は drift_note の補正を dataset_preprocess(drift_mode="on") で当てられるか（統合した
@@ -243,7 +237,10 @@ def quality_facts(*, rsd: dict, failed: dict, detection: dict, drift: list[dict]
     統合し直してできたハンドルに当たる。
 
     `replicate_blocks`（`quality.replicate_blocks` の戻り値）が `found` なら、群ごとのまとまりの候補を挙げた事実を足し
-    （データに戻り値そのもの）、`next` に subject_id の入れ方を足す（名前からの反復の注意と同じ 1 つ。subject_id は入れない）。"""
+    （データに戻り値そのもの）、`next` に subject_id の入れ方を足す（名前からの反復の注意と同じ 1 つ。subject_id は入れない）。
+
+    `normalization`（比較を回したときの `normalization_summary.evaluate` の戻り値）があれば、最後に内部標準の事実と、正規化を
+    替えた同じ対比の向きの事実を足す（r2 の 3）。"""
     f = _Facts("Q")
     f.add(f"判定 {verdict}" + (f"（{', '.join(reasons)}）" if reasons else "")
           + f"。QC {n_qc} 本・ブランク {n_blank} 本"
@@ -302,6 +299,8 @@ def quality_facts(*, rsd: dict, failed: dict, detection: dict, drift: list[dict]
         f.add(_replicate_block_fact(replicate_blocks), replicate_blocks=replicate_blocks)
     if drift_note:
         f.add(drift_note, drift="off_undecided")
+    if normalization is not None:
+        _normalization_facts(f, normalization)
     nxt = [f'dataset_plot(kind="pca", result_id="{pca_id}", color_by="batch")'] if pca_id else []
     order_next = _order_next(drift, drift_unsure=bool(drift_unsure), sheet_order_biased=may_file and inj == "biased")
     remerge = [x for x in order_next if "dataset_merge_polarities" in x]
@@ -314,6 +313,35 @@ def quality_facts(*, rsd: dict, failed: dict, detection: dict, drift: list[dict]
     if replicate_warnings or blocks_found:
         nxt.append("dataset_set_sample_metadata（subject_id を入れて反復をまとめる）")
     return {"verdict": verdict, "facts": f.items, "next": " / ".join(nxt) or "なし"}
+
+
+def _normalization_facts(f: "_Facts", checked: dict) -> None:
+    """内部標準の事実と、正規化を替えた同じ対比の changed の向きの事実（`normalization_summary.evaluate` から）。"""
+    std = checked["internal_standards"]
+    if not std.get("n_identified"):
+        f.add(std["note"], internal_standards=std)
+    else:
+        basis = ", ".join(f"{k} {v}" for k, v in std["by_basis"].items())
+        text = (f"内部標準 {std['n_identified']} 件（{basis}）・行列に {std['n_in_matrix']} 件・正規化の係数から"
+                f"除いた {std['excluded_from_normalization_factors']} 件")
+        if std.get("n_moved"):
+            candidates = std.get("n_moved_candidates") or 0
+            text += (f"。群で動いた内部標準の行 {std['n_moved']}（正規化・抽出・注入のどれかが群で偏った疑い"
+                     + (f"。うち {candidates} 行は名前の標識だけの候補で、同定が違えば生体の差もありうる" if candidates
+                        else "") + "）")
+        elif std["n_in_matrix"]:
+            text += "。群で動いた内部標準は無い"
+        f.add(text, internal_standards=std)
+    sens = checked["sensitivity"]
+    parts = [f"{cid}: " + "・".join(f"{m} ↑{c['n_up']}/↓{c['n_down']}" for m, c in entry.items())
+             for cid, entry in sens["by_contrast"].items()]
+    text = f"正規化を替えた同じ対比の changed の向き（使ったのは {sens['used']}）: " + "; ".join(parts[:6])
+    if len(parts) > 6:
+        text += f" ほか {len(parts) - 6} 対"
+    warning = checked["warning"]
+    if warning:
+        text += f"。正規化しだいで向きが揺れる対比: {', '.join(warning['contrasts'][:6])}"
+    f.add(text, normalization_sensitivity=sens, **({"warning": warning} if warning else {}))
 
 
 # --- 全体 ----------------------------------------------------------------------------------
@@ -546,8 +574,9 @@ def species_facts(ds, *, record: dict | None, plan: dict, top_n: int, pairs_omit
         ranked = sorted((r for r in rows if r["verdict"] == "changed" and r["q"] is not None),
                         key=lambda r: (r["q"], r["feature_id"]))
         top = ranked[:top_n]
-        table = _tsv(["contrast_id", "feature_id", "name", "id_level", "log2fc", "ci_low", "ci_high", "q"],
-                     [[r["contrast_id"], r["feature_id"], _name(ds, r["feature_id"]), id_level(ds, r["feature_id"]),
+        table = _tsv(["contrast_id", "feature_id", "name", "id_evidence", "log2fc", "ci_low", "ci_high", "q"],
+                     [[r["contrast_id"], r["feature_id"], _name(ds, r["feature_id"]),
+                       identity_evidence.id_evidence(ds, r["feature_id"]),
                        _g(r["log2fc"]), _g(r["ci_low"]), _g(r["ci_high"]), _g(r["q"])] for r in top])
         ids = [r["feature_id"] for r in top]
         nxt = (f'dataset_plot(kind="volcano", result_id="{rid}", contrast_id="{cid}")'
@@ -571,15 +600,37 @@ def species_facts(ds, *, record: dict | None, plan: dict, top_n: int, pairs_omit
     f.add("F で差のある特徴について、対ごとの changed の件数は pairs の表"
           + ("（群が 7 つ以上なので基準との対比だけ。全対は dataset_compare で）" if pairs_omitted else ""),
           pairs={row[0]: row[1:] for row in pair_rows}, pairs_omitted=pairs_omitted)
+    # 出方（検出の有無）だけが違う特徴（どれかの対で。2 群と同じ規則。PM レビューの 19）
+    if det:
+        pres = list(dict.fromkeys(r["feature_id"] for r in rows if r.get("presence_q") is not None
+                                  and r["presence_q"] <= q_thr and r["verdict"] == "inconclusive"))
+        f.add(f"出方（検出の有無）だけが違う特徴 {len(pres)}（どれかの対で。量は判定できない）", n=len(pres),
+              feature_ids=pres[:50])
+    else:
+        f.add("出方（検出の有無）の違いは評価できない（検出の別が無い）", n=None)
     ranked = sorted(sig.values(), key=lambda o: (o["f_q"], o["feature_id"]))
     top = ranked[:top_n]
-    table = _tsv(["feature_id", "name", "id_level", "f_q"],
-                 [[o["feature_id"], _name(ds, o["feature_id"]), id_level(ds, o["feature_id"]), _g(o["f_q"])]
+    detected = _detected_by_group(rows) if det else {}
+    table = _tsv(["feature_id", "name", "id_evidence", "f_q", "detected"],
+                 [[o["feature_id"], _name(ds, o["feature_id"]), identity_evidence.id_evidence(ds, o["feature_id"]),
+                   _g(o["f_q"]), detected.get(o["feature_id"], "")]
                   for o in top])
     ids = [o["feature_id"] for o in top]
     nxt = (f'dataset_feature_search(result_ids=["{rid}"], feature_ids={_j(ids[:5])})' if ids
            else f"dataset_compare(groups={_j(plan['levels'])})")
     return {"facts": f.items, "top": table, "pairs": pairs, "next": nxt, **_cut(len(ranked), top_n, report_cut)}
+
+
+def _detected_by_group(rows) -> dict[str, str]:
+    """特徴 → 群ごとの検出の数（`群 検出/個体`。対比の行の reference / test から、群の初出の順に `; ` でつなぐ）。"""
+    seen: dict[str, dict[str, str]] = {}
+    for r in rows:
+        cell = seen.setdefault(r["feature_id"], {})
+        for side in ("reference", "test"):
+            group, d, n = r.get(side), r.get(f"detected_{side}"), r.get(f"n_units_{side}")
+            if group is not None and d is not None and n is not None:
+                cell.setdefault(str(group), f"{group} {d}/{n}")
+    return {fid: "; ".join(cell.values()) for fid, cell in seen.items()}
 
 
 def _cut(n_ranked: int, top_n: int, report: bool) -> dict:

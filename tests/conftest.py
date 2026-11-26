@@ -56,6 +56,15 @@ def _isolate_external_asset_settings(monkeypatch, tmp_path_factory):
 
 
 @pytest.fixture(autouse=True)
+def _poll_returns_at_once(monkeypatch):
+    """受付を引く道具（`dataset_load_status` / `job_status`）は、本番では終わるのを最長 20 秒待つ（r2 の 10）。
+    テストでは既定で待たずに今の状態を返す（待つテストは `tests.wait_helpers._waited` で秒数を渡す）。"""
+    from metabolomix.core import pending_loads
+
+    monkeypatch.setattr(pending_loads, "POLL_WAIT_SECONDS", 0.0)
+
+
+@pytest.fixture(autouse=True)
 def _fresh_handle_registry(monkeypatch):
     """テストごとに新しいハンドルの登録簿にする。
 

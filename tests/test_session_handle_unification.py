@@ -90,9 +90,11 @@ def test_closing_current_handle_does_not_fall_back(tmp_path):  # Review Focus 3
     assert json.loads(handle_tools.dataset_close(first))["status"] == "success"
     assert session_state.session.dataset is None
     assert '"missing_state"' in mztab_tools.dataset_status()
-    # mcp 経由（包みを通る）でも、開いている別のハンドルへは落ちない。
-    via_mcp = _text(asyncio.run(server.mcp.call_tool("dataset_status", {})))
-    assert '"missing_state"' in via_mcp
+    # mcp 経由（包みを通る）でも、開いている別のハンドルへは落ちない（直近でないただ 1 つのハンドルは、
+    # 黙って使わずに尋ねる。r2 の 8）。
+    via_mcp = json.loads(_text(asyncio.run(server.mcp.call_tool("dataset_status", {}))))
+    asked = via_mcp["needs_input"]
+    assert asked["argument"] == "dataset_handle" and [o["value"] for o in asked["options"]] == [other]
     assert handles.registry.peek(other) is not None
     assert _current() is None
 
@@ -114,19 +116,25 @@ def test_library_follows_current_handle(tmp_path):
     assert sess.library is standalone and handle.library is replacement
 
 
-def test_handle_limit_refuses_instead_of_evicting(monkeypatch, tmp_path):
+def test_handle_limit_evicts_the_least_recently_used(monkeypatch, tmp_path):
+    """上限はメモリに置くデータセットの数で、超えたら古く使ったものを黙って追い出し、使うときに読み直す（r2 の 8）。
+    ハンドルは閉じない（ID はそのまま使える）。"""
     use_config(monkeypatch, tmp_path, {"server.max_dataset_handles": 2})
     paths = [write_mztab(tmp_path / str(i) / "AlignResult-1.mzTab") for i in range(3)]
     handle_tools.load_dataset(mztab_path=str(paths[0]))
     first = _current()
     handle_tools.load_dataset(mztab_path=str(paths[1]))
     second = _current()
-    err = json.loads(handle_tools.load_dataset(mztab_path=str(paths[2])))["error"]
-    assert err["code"] == "DATASET_HANDLE_LIMIT"
-    assert {h.handle_id for h in handles.registry.list()} == {first, second}
-    # 失敗した読み込みは直近のデータセットを動かさない。
-    assert _current() == second
-    assert session_state.session.dataset is handles.registry.peek(second).dataset
+    handle_tools.load_dataset(mztab_path=str(paths[2]))
+    third = _current()
+    assert {h.handle_id for h in handles.registry.list()} == {first, second, third}
+    assert handles.registry.peek(first).loaded_dataset is None
+    assert session_state.session.dataset is handles.registry.peek(third).dataset
+    # 追い出したハンドルを使うと読み直し、そのとき一番古く使った second を追い出す
+    status = json.loads(mztab_tools.dataset_status(dataset_handle=first))
+    assert status.get("status", "success") != "error" and "error" not in status
+    assert handles.registry.peek(first).loaded_dataset is not None
+    assert handles.registry.peek(second).loaded_dataset is None
 
 
 def test_interactive_call_waits_for_agent_call_on_same_handle(tmp_path):
@@ -429,7 +437,9 @@ def test_refused_dataset_assignment_keeps_the_library_in_the_session(tmp_path, m
 
     use_config(monkeypatch, tmp_path, {"server.max_dataset_handles": 1})
     use_config(monkeypatch, tmp_path, {"paths.library_cache": tmp_path / "cache"})
-    _open(mztab_path=str(write_mztab(tmp_path / "AlignResult-1.mzTab")))  # 上限を埋める（直近にならない）
+    # 上限を、追い出せない（記録の無い）ハンドルで埋める（直近にならない）
+    handles.registry.add(handles.DatasetHandle(DatasetState(), polarity=None, polarity_source=None,
+                                               source={"kind": "session"}))
     library_tools.library_load(file_path=str(_msp(tmp_path / "lab" / "pos.msp")))
     store = session_state.session.library.store
     assert store is not None
@@ -507,7 +517,9 @@ def test_dataset_load_refuses_at_the_limit_before_loading(monkeypatch, tmp_path)
     from metabolomix.dataset import opening
 
     use_config(monkeypatch, tmp_path, {"server.max_dataset_handles": 1})
-    handle_tools.load_dataset(mztab_path=str(write_mztab(tmp_path / "a" / "AlignResult-1.mzTab")))
+    # 追い出せない（記録の無い）ハンドルで上限を埋める（読み込みで開いたハンドルなら追い出して開く）
+    handles.registry.add(handles.DatasetHandle(DatasetState(), polarity=None, polarity_source=None,
+                                               source={"kind": "session"}))
     calls = []
     real = opening.open_dataset
 

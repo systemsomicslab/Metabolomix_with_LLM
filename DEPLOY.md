@@ -3,7 +3,8 @@
 Each member runs the MCP server on their own machine:
 
 - Source code: each member keeps a local clone.
-- MCP server: each member runs the local `server.py` through stdio.
+- MCP server: each member runs `server.py` from a deployed copy of the clone through stdio
+  (see "Run the server from a deployed copy").
 - Objectives and reports: written to `reports/` inside the analysis folder,
   next to the raw data and MS-DIAL output (never under the clone).
 - The `LIPIDMIX_*_DIR` environment variables only override these locations;
@@ -63,81 +64,108 @@ its `LIPIDMIX_CONFIG` at the same settings file to share the lock.
 Do not set `LIPIDMIX_TRANSPORT=streamable-http` for this mode. The default
 transport is `stdio`.
 
-## MCP Client Example
+## Run the server from a deployed copy
+
+Do not point the MCP client at the development checkout. A server started from the
+checkout you edit picks up commits and half-written files through its lazy imports, so
+one process can run two versions of the code, and a `git checkout` during a reanalysis
+changes the tools under a running analysis (this happened on 2026-11-25). Run the server
+from a **deployed copy**: a separate `git worktree` with a detached HEAD at a commit you
+chose, with its own `.venv`, reading the development checkout's settings file.
+
+```powershell
+# From the development checkout (any folder inside it):
+powershell -ExecutionPolicy Bypass -File scripts\deploy.ps1                  # create or move it to local main
+powershell -ExecutionPolicy Bypass -File scripts\deploy.ps1 -Commit aa1956f  # a chosen commit
+powershell -ExecutionPolicy Bypass -File scripts\deploy.ps1 -Status          # show its commit; change nothing
+```
+
+The script:
+
+- creates the copy at `..\ms-data-parser-deploy` (next to the checkout; `-Path` to choose)
+  with `git worktree add --detach`, or moves an existing copy with `git checkout --detach`.
+  It refuses when the copy has uncommitted changes (never edit the copy) or when a process
+  started from the copy is still running (the server or a pipeline worker; `-Force` overrides,
+  but then the running analysis mixes versions);
+- runs `setup.ps1 -ConfigPath <settings file>` inside the copy when the copy is new or the
+  dependency locks (`uv.lock`, `requirements.lock.txt`, `pyproject.toml`) changed, so the copy
+  has its own `.venv` that matches its own lock. When `r/renv.lock` changed it tells you to run
+  `Rscript r/setup.R` in the copy (only needed for local-R pathway projection);
+- points the copy at the development checkout's `lipidmix.local.toml` through `LIPIDMIX_CONFIG`
+  (`-Config` to choose). The MS-DIAL Console lock (`data/.msdial-console.lock`) and the reference
+  library cache live next to the settings file, so the checkout, its worktrees, the deployed
+  server and its pipeline workers share one Console lock and one cache;
+- appends `{at, path, from, to}` to `data/deploy-history.jsonl` next to the settings file, and
+  prints the block for Claude Desktop.
+
+### Switch Claude Desktop to the copy (once)
+
+Replace the `ms-data-parser` entry in `claude_desktop_config.json` with the block the script
+prints, then restart Claude Desktop. Replacing the entry replaces its `env` too: the printed block
+sets only `PYTHONIOENCODING` and `LIPIDMIX_CONFIG`, so copy over any other variable the old entry
+had (for example `LIPIDMIX_PLOT_OUTPUT`) before you save:
 
 ```json
 {
   "mcpServers": {
     "ms-data-parser": {
-      "command": "C:\\Users\\<name>\\Lipidmix_with_LLM\\.venv\\Scripts\\python.exe",
-      "args": ["C:\\Users\\<name>\\Lipidmix_with_LLM\\server.py"]
+      "command": "C:/Users/<name>/ms-data-parser-deploy/.venv/Scripts/python.exe",
+      "args": ["-u", "C:/Users/<name>/ms-data-parser-deploy/server.py"],
+      "env": {
+        "PYTHONIOENCODING": "utf-8",
+        "LIPIDMIX_CONFIG": "C:/Users/<name>/Metabolomix_with_LLM/lipidmix.local.toml"
+      }
     }
   }
 }
 ```
 
+Claude Code sessions inside the development checkout keep using the checkout's `.mcp.json`
+(and worktrees their own, from `scripts/new-worktree.sh`) — that is the server you develop
+against, not the one you analyse with.
+
+On mac / Linux, the same steps by hand: `git worktree add --detach ../ms-data-parser-deploy main`,
+then `sh setup.sh` inside the copy, and set `LIPIDMIX_CONFIG` in the client entry to the
+checkout's `lipidmix.local.toml`.
+
+## Which version ran
+
+The server measures its version **once, at start**: the commit, whether the tree had
+uncommitted changes, and the folder name of the checkout (`metabolomix/core/version.py`).
+Every record carries that value, so a result can be traced to the code that computed it even
+when the copy is moved later:
+
+| Where | Field |
+|---|---|
+| `dataset_status` | `server_version` (`0.1.0+<sha>`, `.dirty` when the tree had changes), `server_build` |
+| statistics records (`reports/stats/*.json`) | `server` |
+| reports (`write_report`, frontmatter) | `server` |
+| pipeline run (`pipeline-run.json`) | `identity.created_by` (the server that created the run), `worker.code_version` (the worker that ran the stages) |
+| pipeline receipt (`results/receipt.json`) | `code_version` |
+| differential export (`dataset_export_differential`) | meta line `# code_version = ...` |
+| evidence bundle (`manifest.json`) | `exporter.code_version` |
+
 ## Receiving Updates
 
-Each member's clone is checked against `origin/main` once per server start. The
-check runs in a background thread, so it never delays a tool call, and it only
-fetches — **the server never pulls on its own**. A running MCP server keeps its
-already-imported modules in memory, so swapping code underneath a live process
-leaves it half-old and half-new; applying an update is therefore an explicit
-user action.
+Updates are applied **between runs**, never from a chat: there is no MCP tool that moves the
+server's code. The server checks once per start whether it is behind and, if so, adds an
+`update_available` key to `load_dataset` and `dataset_status`:
 
-When the clone is behind, the notice appears in the `load_dataset` and `dataset_status`
-payloads (as an `update_available` key). Up to date, nothing is added.
+- a deployed copy (detached HEAD) is compared with the local `main`, without the network;
+- a checkout on `main` is compared with `origin/main` after one background `git fetch`.
 
-To apply an update, ask Claude to run the `server_update` tool (say "update the
-server"). It fast-forwards the clone to `origin/main` and, only when
-`uv.lock` or `requirements.lock.txt` changed in that range, reinstalls the locked dependencies into the same
-Python that runs the server (with pip, or with `uv pip` in a uv-made `.venv`, which has no pip). When `r/renv.lock` changed, it tells you to re-run
-`Rscript r/setup.R` (R is not run automatically — it takes minutes and goes to the
-network); until then `pathway_*` stops with `MSLM_R_PACKAGES_MISSING`.
-
-`server_update` **does not touch any process**. Restarting is the member's job:
-
-> Apply the update, then **restart Claude Desktop**. `git pull` alone leaves the
-> old server process running, which is why the notice says so.
-
-There is no `/update-ms-data-parser` slash command on purpose. Claude Desktop
-cannot currently attach prompts from *local stdio* MCP servers — tools work,
-prompts fail with "Failed to attach prompt" (anthropics/claude-code#82045, open
-since 2026-07-28). The tool name is written into the update notice instead, so
-the notice itself is the entry point.
-
-`server_update` refuses, without changing anything, when:
-
-| `reason` | Meaning |
-|---|---|
-| `dirty_worktree` | Uncommitted changes would be swept into the pull. Commit or discard them first. |
-| `not_on_main` | The clone is on a feature branch — a developer's tree, not a distribution. |
-| `not_fast_forward` | The clone has its own commits. No merge or rebase is attempted. |
-| `fetch_failed` | Offline or no credentials. Stale refs are never reported as "up to date". |
-| `git_unavailable` | No `git`, or the server was unpacked rather than cloned. |
-
-`status="updated_with_warning"` means the code moved but `pip install` failed:
-re-run `powershell -ExecutionPolicy Bypass -File setup.ps1` (mac / Linux: `sh setup.sh`) **before** restarting, or the
-server may not start.
-
-The equivalent by hand stays available:
+To update, when no analysis is running:
 
 ```powershell
-git pull
-powershell -ExecutionPolicy Bypass -File setup.ps1
+git pull                                                     # in the development checkout, if you track origin
+powershell -ExecutionPolicy Bypass -File scripts\deploy.ps1   # moves the copy, re-runs setup if the locks changed
 ```
 
-The check stays silent whenever it cannot be sure: no network, no credentials,
-no `git` on PATH, or a checkout that is not on `main`. Silence means "no news",
-not "up to date".
+then restart Claude Desktop. Pipeline runs that are still working keep the worker they
+started with; the script refuses while such a worker (started from the copy) is alive.
 
-### Moving an existing clone to `.venv`
-
-Clones set up before `.venv` existed run the server with a global Python. To move:
-run `powershell -ExecutionPolicy Bypass -File setup.ps1` once, then change `command` in your MCP client configuration
-(Claude Desktop's `claude_desktop_config.json`, or `.mcp.json`) to the `.venv` Python
-the script prints. Keep any `env` entries you added. Until you switch, `server_update`
-keeps working against the global Python.
+The check stays silent whenever it cannot be sure: no network, no `git` on PATH, or a
+checkout on a feature branch. Silence means "no news", not "up to date".
 
 ## Operational Notes
 

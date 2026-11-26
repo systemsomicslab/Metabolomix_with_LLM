@@ -12,15 +12,51 @@ from metabolomix.core import handles
 from metabolomix.core.atomic_io import DomainError
 from metabolomix.core.mcp_errors import missing_state, mztab_error
 
-__all__ = ["resolve_holder"]
+__all__ = ["resolve_holder", "identity", "identity_caption"]
 
 
 def resolve_holder(dataset_handle: str | None):
-    """`.dataset` / `.library` を持つもの、または封筒（str）。"""
+    """`.dataset` / `.library` を持つもの、または封筒（str）。
+
+    追い出したハンドルはここで読み直す（読み直せなければ `DATASET_HANDLE_STALE` などの封筒。ツールの中で
+    例外にしない）。"""
     try:
-        return handles.holder_for(dataset_handle)
+        holder = handles.holder_for(dataset_handle)
+        if getattr(holder, "evicted", False):
+            holder.dataset
+        return holder
     except DomainError as exc:
         return mztab_error(exc.code, exc.message, exc.details or None)
+
+
+def _handle_of(holder):
+    """`holder` が指すハンドル（ハンドルそのもの・固定中・直近。無ければ None）。読み直さない。"""
+    from metabolomix.core import session_state
+
+    if getattr(holder, "handle_id", None):
+        return holder
+    handle_id = session_state.pinned_handle_id() or getattr(holder, "current_handle_id", None)
+    return handles.registry.peek(handle_id) if handle_id else None
+
+
+def identity(holder) -> dict:
+    """記録（報告・目的）と図の見出しに書くハンドルの身元: `{dataset_handle, input, polarity}`（パスは書かない。
+    無い欄は省く。ハンドルが無ければ空）。r2 の 8: 陽の報告が陰のフォルダに入っても、見出しで気づけるように。"""
+    handle = _handle_of(holder)
+    if handle is None:
+        return {}
+    return {key: value for key, value in (("dataset_handle", handle.handle_id), ("input", handle.input_name),
+                                          ("polarity", handle.polarity)) if value}
+
+
+def identity_caption(holder) -> str | None:
+    """図の見出しの 1 行（`<入力> (<極性>) · <ハンドル>`。ハンドルが無ければ None）。"""
+    ident = identity(holder)
+    if not ident:
+        return None
+    name = ident.get("input") or ""
+    name = f"{name} ({ident['polarity']})" if ident.get("polarity") else name
+    return " · ".join(part for part in (name, ident.get("dataset_handle")) if part)
 
 
 def alignment_paths(holder, dataset_handle: str | None, arf2_path: str | None,

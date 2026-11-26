@@ -1,6 +1,6 @@
-"""根拠バンドル v3（試料ごとの値と検出・付加体・極性。spec 2026-11-04）。
+"""根拠バンドル v3 以降（試料ごとの値と検出・付加体・極性。spec 2026-11-04。v4 は検出の数と同定の水準を足した）。
 
-dataset 経路は常に v3、`samples` と `intensities` を渡さない ARF 経路は v2 のまま。
+dataset 経路は常に v4、`samples` と `intensities` を渡さない ARF 経路は v2 のまま。
 """
 from __future__ import annotations
 
@@ -66,8 +66,10 @@ def test_v3_manifest_and_roles(tmp_path):
     ds, result = _bundle_inputs(tmp_path, detected=True)
     out = export_dataset_evidence(ds, result, tmp_path / "b", polarity="positive")
     manifest = json.loads((tmp_path / "b" / "manifest.json").read_text(encoding="utf-8"))
-    assert out["contract_version"] == 3 and manifest["contract_version"] == 3
-    assert manifest["exporter"] == {"name": "ms-data-parser", "version": "evidence-v3"}
+    assert out["contract_version"] == 4 and manifest["contract_version"] == 4
+    from metabolomix.core.version import build_stamp
+    assert manifest["exporter"] == {"name": "ms-data-parser", "version": "evidence-v4",
+                                    "code_version": build_stamp()}
     assert manifest["comparison"]["polarity"] == "positive"
     assert manifest["intensities_stage"] == "pre_imputation"
     assert {f["role"] for f in manifest["files"]} >= {"features", "annotations", "spectrum_links",
@@ -222,8 +224,8 @@ def test_writer_without_samples_stays_v2(tmp_path):     # ARF 経路
     assert "adduct" not in _tsv(tmp_path / "o" / "features.tsv")[0]
 
 
-def test_tool_description_names_v3_and_domain_error_is_envelope(tmp_path):
-    assert "v3" in T.dataset_export_evidence_bundle.__doc__
+def test_tool_description_names_v4_and_domain_error_is_envelope(tmp_path):
+    assert "v4" in T.dataset_export_evidence_bundle.__doc__
     handle, result_id = _handle_with_result(tmp_path)        # ハンドルで preprocess → differential
     # 結果が見つからない DomainError が TypeError（exc.details()）にならず封筒で返る
     out = json.loads(T.dataset_export_evidence_bundle(str(tmp_path / "b"), result_id + "#nope",
@@ -243,19 +245,19 @@ def test_exploratory_dataset_is_exported_with_the_mark_in_the_manifest(tmp_path)
     ds.exploratory_only = True
     ds.exploratory_reason = "解析ジョブが完了していない（status partial）"
     out = json.loads(T.dataset_export_evidence_bundle(str(tmp_path / "b"), result_id, dataset_handle=handle))
-    assert out["contract_version"] == 3
+    assert out["contract_version"] == 4
     assert out["exploratory"] == {"exploratory_only": True, "reason": ds.exploratory_reason}
     manifest = json.loads((tmp_path / "b" / "manifest.json").read_text(encoding="utf-8"))
     assert manifest["exploratory"] == out["exploratory"]
     # comparison にも同じ印（受け手が comparison をそのまま見せる経路〔get_comparison_evidence の facts〕でも届く）
     assert manifest["comparison"]["exploratory"] == out["exploratory"]
-    assert manifest["contract_version"] == 3 and manifest["comparison"]["correction"] == "BH"
+    assert manifest["contract_version"] == 4 and manifest["comparison"]["correction"] == "BH"
 
 
 def test_bundle_result_id_defaults_to_the_latest_comparison(tmp_path):
     handle, result_id = _handle_with_result(tmp_path)
     out = json.loads(T.dataset_export_evidence_bundle(str(tmp_path / "b"), dataset_handle=handle))
-    assert out["contract_version"] == 3
+    assert out["contract_version"] == 4
     manifest = json.loads((tmp_path / "b" / "manifest.json").read_text(encoding="utf-8"))
     assert manifest["source_analysis_id"] == result_id
 
@@ -290,6 +292,6 @@ def test_tool_passes_handle_polarity(tmp_path):
     handle, result_id = _handle_with_result(tmp_path)
     out = json.loads(T.dataset_export_evidence_bundle(str(tmp_path / "b"), result_id,
                                                       dataset_handle=handle))
-    assert out["contract_version"] == 3
+    assert out["contract_version"] == 4
     manifest = json.loads((tmp_path / "b" / "manifest.json").read_text(encoding="utf-8"))
     assert manifest["comparison"]["polarity"] == handles.registry.get(handle).polarity == "positive"

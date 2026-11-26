@@ -60,7 +60,7 @@ from metabolomix.console import job_manager
 from metabolomix.console import method_file as method_file_mod
 from metabolomix.core.atomic_io import DomainError, atomic_write_json, canonical_hash
 from metabolomix.core.process_control import same_process
-from metabolomix.pipeline import engine
+from metabolomix.pipeline import alignment_check, engine
 from metabolomix.pipeline import inputs as inputs_mod
 from metabolomix.pipeline import receipt as receipt_mod
 from metabolomix.pipeline import request as request_mod
@@ -180,11 +180,15 @@ def _receipt_summary(pipeline_root: Path, record: dict) -> dict | None:
                                                 unit.get("inputs") or {}, unit.get("upstream"))
         if params is not None:
             method_params[polarity] = params
+    checks = {p: alignment_check.compact(units[p]["alignment_check"]) for p in validated
+              if units[p].get("alignment_check") is not None}
     return {
         "relative_path": receipt_mod.RECEIPT_RELATIVE_PATH,
         "analysis_dirs": {p: str(pipeline_root / units[p]["analysis_dir"]) for p in validated},
         "alignment": {p: units[p].get("alignment") for p in validated},
         **({"method_params": method_params} if method_params else {}),
+        # 完了の点検（割れの組・内部標準の検出・処理し直しなら元の run との比べ。r2 の 11）。
+        **({"alignment_check": checks} if checks else {}),
         "warnings": [w.get("code") for w in data.get("warnings") or []],
         "next": next_call,
     }
@@ -216,6 +220,10 @@ def read_status(path: Path, *, include_details: bool = False) -> dict:
         "stage_statuses": _stage_statuses(record),
         "units": {p: store.unit_status(record, p) for p in store.run_units(record)},
     }
+    derived = (record.get("identity") or {}).get("derived_from")
+    if derived:
+        # 処理し直しの run は元の run を指す（r2 の 11）。
+        result["derived_from"] = dict(derived)
     waiting = {stage_id: stage["waiting"]
                for stage_id, stage in (record.get("stages") or {}).items()
                if isinstance(stage, dict) and stage.get("status") == "running"
@@ -454,15 +462,73 @@ def _manifest_content_changed(pipeline_root: Path, record: dict, request: dict) 
         return False
     dataset_root = Path(record["identity"]["source_root"])
     for index, unit in enumerate(request.get("units") or []):
-        recorded = (((data.get("units") or {}).get(unit.get("polarity")) or {})
+        polarity = unit.get("polarity")
+        recorded = (((data.get("units") or {}).get(polarity) or {})
                     .get("samples") or {}).get("manifest") or {}
         previous = recorded.get("sha256")
-        current = inputs_mod.manifest_source_record(
-            request_mod.unit_source_root(dataset_root, unit),
-            request_mod.unit_request(request, index, dataset_root))
-        if current.get("sha256") != previous:
+        state = (record.get("units") or {}).get(polarity) or {}
+        path = inputs_mod.unit_manifest_path(
+            store.absolutize_unit_inputs(state.get("inputs") or {},
+                                         pipeline_root / (state.get("unit_root") or polarity)),
+            raw_root=request_mod.unit_source_root(dataset_root, unit),
+            unit_request=request_mod.unit_request(request, index, dataset_root))
+        try:
+            current = _sha256_file(path) if path is not None else None
+        except OSError:
+            current = None
+        if current != previous:
             return True
     return False
+
+
+def _copy_updated_sheets(pipeline_root: Path, record: dict, current: dict,
+                         merged: dict) -> tuple[dict, dict]:
+    """`updates.sample_manifest` が替えた表を run の中へ写し、写しを指す要求と単位の表の記録を返す（r2 の 11）。
+
+    写しを持たない古い run の単位は外の表を読むまま（要求のパスを替えるだけ）。替えた表が無ければ
+    `SAMPLE_MANIFEST_NOT_FOUND`（何も書かない）。同じ中身なら今の写しを使う（要求は変わらない）。別の中身は
+    `source/samples/<名前の幹>-<sha256 の先頭 8 字><拡張子>` に写す（前の写しは前の版の要求の証跡として残す）。
+    戻り値は `(要求, {極性: inputs.sample_manifest})`。
+    """
+    out = copy.deepcopy(merged)
+    sheets: dict = {}
+    dataset_root = Path(record["identity"]["source_root"])
+    for index, unit in enumerate(out["units"]):
+        polarity = unit["polarity"]
+        before = current["units"][index].get("sample_manifest")
+        state = (record.get("units") or {}).get(polarity) or {}
+        inputs = state.get("inputs") or {}
+        if unit.get("sample_manifest") == before or "sample_manifest" not in inputs:
+            continue
+        if unit.get("sample_manifest") is None:
+            sheets[polarity] = {"path": None, "sha256": None}
+            continue
+        src = inputs_mod.resolve_manifest_path(
+            request_mod.unit_source_root(dataset_root, unit),
+            request_mod.unit_request(out, index, dataset_root))
+        if src is None or not src.is_file():
+            raise DomainError(
+                "SAMPLE_MANIFEST_NOT_FOUND",
+                f"sample_manifestが指すファイルが見つかりません: {src}", {"path": str(src)})
+        digest = _sha256_file(src)
+        unit_root = pipeline_root / (state.get("unit_root") or polarity)
+        held = inputs.get("sample_manifest") or {}
+        if held.get("sha256") == digest and held.get("path"):
+            name = Path(held["path"]).name
+        else:
+            name = src.name
+            taken = unit_root / request_mod.SOURCE_SAMPLES_DIR / name
+            if taken.is_file() and _sha256_file(taken) != digest:
+                name = f"{src.stem}-{digest[:8]}{src.suffix}"
+            dst = unit_root / request_mod.SOURCE_SAMPLES_DIR / name
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            if not dst.is_file():
+                import shutil
+                shutil.copy2(src, dst)
+        rel = f"{request_mod.SOURCE_SAMPLES_DIR}/{name}"
+        unit["sample_manifest"] = rel
+        sheets[polarity] = {"path": rel, "sha256": digest, "name": src.name}
+    return out, sheets
 
 
 def _reset_stage_for_resume(stage: dict) -> dict:
@@ -612,10 +678,18 @@ def prepare_resume(path: Path, *, updates: dict | None = None,
             if prepare.get("status") == "succeeded":
                 _verify_staged_inputs(record, polarity)
 
+        # 替えた表を run の中へ写し、要求も写しを指す（入力の変化を確かめた後。r2 の 11）。
+        sheet_updates: dict = {}
+        if updates:
+            merged_request, sheet_updates = _copy_updated_sheets(
+                pipeline_root, record, current_request, merged_request)
+
         new_content_hash = request_mod.request_fingerprint(merged_request)
         request_changed = new_content_hash != record["request"]["content_hash"]
 
         record = copy.deepcopy(record)
+        for polarity, sheet in sheet_updates.items():
+            record["units"][polarity]["inputs"]["sample_manifest"] = sheet
         if request_changed:
             next_revision = int(record["request"]["revision"]) + 1
             saved_rel = f"{store.REQUESTS_SUBDIR}/revision-{next_revision:04d}.json"

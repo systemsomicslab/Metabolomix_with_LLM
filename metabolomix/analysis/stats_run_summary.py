@@ -16,7 +16,8 @@ MAX_INLINE_ROWS = 50
 LIST_LIMIT = 20
 
 ROW_COLUMNS = ("contrast_id", "feature_id", "status", "reason", "log2fc", "ci_low", "ci_high",
-               "p", "q", "verdict")
+               "rules_out_up_fc", "rules_out_down_fc", "auc", "p", "q", "verdict", "verdict_reason",
+               "detected_reference", "n_units_reference", "detected_test", "n_units_test", "presence_q")
 _VERDICTS = ("changed", "unchanged", "inconclusive")
 
 
@@ -60,12 +61,30 @@ def first_by_p(rows: list[dict], limit: int) -> list[dict]:
 
 
 def _counts(rows: list[dict], q_threshold: float) -> dict:
+    """判定ごとの件数と、判定の理由ごとの件数 `verdict_reasons`（多い順）・量を判定できなかった行の数 `n_not_judgeable`
+    （`dataset_compare` の対比の要約と同じ。PM レビューの 12）。"""
     verdicts = dict.fromkeys(_VERDICTS, 0)
+    reasons: dict[str, int] = {}
     for r in rows:
         verdicts[r["verdict"]] = verdicts.get(r["verdict"], 0) + 1
+        if r.get("verdict_reason") is not None:
+            reasons[r["verdict_reason"]] = reasons.get(r["verdict_reason"], 0) + 1
     return {"n_rows": len(rows), "n_tested": sum(1 for r in rows if r["status"] == "tested"),
             "verdicts": verdicts,
+            "verdict_reasons": dict(sorted(reasons.items(), key=lambda kv: (-kv[1], kv[0]))),
+            "n_not_judgeable": sum(1 for r in rows if r.get("quantity_judgeable") is False),
             "n_q_below": sum(1 for r in rows if r["q"] is not None and r["q"] <= q_threshold)}
+
+
+def _by_contrast(rows: list[dict], q_threshold: float) -> dict | None:
+    """対比が 2 つ以上なら対比ごとの件数（`_counts` と同じ形。対比の順は行に出た順）。1 つなら None（上の件数と同じ）。
+
+    全対比を足した件数だけでは、どの対比で changed が出たかが読めない（r2 の MTBLS6039: 8 cell のモデル）。
+    """
+    order = list(dict.fromkeys(r.get("contrast_id") for r in rows))
+    if len(order) < 2:
+        return None
+    return {str(cid): _counts([r for r in rows if r.get("contrast_id") == cid], q_threshold) for cid in order}
 
 
 def _cut_warnings(warnings: list[dict]) -> list[dict]:
@@ -131,6 +150,15 @@ def _plsda_summary(base: dict, res: dict) -> dict:
         "warnings": res["warnings"]})), LIST_LIMIT, keys=("unit_ids",))
 
 
+#: 要約に載せる母集団の ID の一覧の上限（全量は記録の表 `rows` の前提の行と JSON）。
+BH_ID_LIMIT = 20
+
+
+def bh_population_summary(bh: dict) -> dict:
+    """戻り値の要約に載せる補正の母集団（r2 の 5。ID の一覧は先頭 `BH_ID_LIMIT` 件と `<key>_n_more`）。"""
+    return truncate_lists(dict(bh), BH_ID_LIMIT, keys=("excluded_feature_ids", "feature_ids"))
+
+
 def analysis_summary(entry: dict, q_threshold: float) -> dict:
     kind, res = entry["kind"], entry["result"]
     base = {"analysis_id": entry["analysis_id"], "kind": kind}
@@ -165,8 +193,16 @@ def analysis_summary(entry: dict, q_threshold: float) -> dict:
             out["confounding"] = confounding
         out["warnings"] = _cut_warnings(composition_warnings(res["warnings"], inner))
     else:
+        by_contrast = _by_contrast(all_rows, q_threshold)
+        if by_contrast is not None:
+            out["by_contrast"] = by_contrast
+        if res.get("ruled_out_change") is not None:   # 否定できる変化の大きさ（r2 の 2）を先に
+            out = {**base, "ruled_out_change": res["ruled_out_change"], **{k: v for k, v in out.items()
+                                                                          if k not in base}}
         out["test"] = res["test"]
         out["p_adjust_method"] = res.get("p_adjust_method", "bh")
+        if res.get("bh_population") is not None:   # q の読み方と母集団（r2 の 5）
+            out["bh_population"] = bh_population_summary(res["bh_population"])
         factorial = factorial_summary(res, q_threshold)
         if factorial is not None:
             out["factorial"] = factorial

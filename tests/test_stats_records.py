@@ -106,3 +106,13 @@ def test_quant_records_still_refuse_overwrite(tmp_path, monkeypatch):
 def test_write_stats_record_accepts_overview_step(tmp_path):
     assert "overview" in stats_records.STEPS
     assert _write(tmp_path, "overview")["record_id"]
+
+
+def test_stats_record_carries_the_server_build(tmp_path):
+    """どの版で計算したかを記録に残す（起動の時に測った値）。"""
+    from metabolomix.core import version
+
+    rec = stats_records.write_stats_record(tmp_path / "reports", "compare", inputs={}, parent_ids=[],
+                             settings={}, summary={})
+    assert rec["server"] == version.build_stamp()
+    assert set(rec["server"]) >= {"label", "commit", "dirty"}

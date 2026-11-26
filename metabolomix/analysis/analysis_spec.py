@@ -34,7 +34,13 @@ import numpy as np
 from metabolomix.analysis import alignment_qc, external_tables, recipe_matrix, spec_statistics
 from metabolomix.core.atomic_io import DomainError, canonical_hash
 
-__all__ = ["ANALYSIS_SCHEMA", "RESULT_SCHEMA", "normalize_spec", "rule_hash", "run_spec"]
+__all__ = ["ANALYSIS_SCHEMA", "RESULT_SCHEMA", "MIN_DETECTED_FRACTION", "normalize_spec", "rule_hash", "run_spec"]
+
+#: 解析の `min_detected_fraction` の既定（統計エンジンの比較と同じ。PM レビューの 12）。
+MIN_DETECTED_FRACTION = 0.5
+#: 量を判定できない行で空にする欄（量の比較の数字）。
+_UNQUANTIFIED_KEYS = ("mean_ref", "mean_test", "fc_test_over_ref", "log2fc_test_over_ref", "statistic", "p",
+                      "beta_log2", "effect", "ci_low", "ci_high", "ci_unavailable_reason")
 
 ANALYSIS_SCHEMA = "analysis-spec.v1"
 RESULT_SCHEMA = "analysis-result.v1"
@@ -294,7 +300,12 @@ def _normalize_aggregate(raw, input_source: str):
 def _normalize_analysis(raw, index: int, covariate_names: set, notes: list[str]) -> dict:
     label = f"analyses[{index}]"
     raw = _exact_keys(raw, {"analysis_id", "matrix", "test", "fold_change", "correction",
-                            "bh_population", "thresholds"}, {"analysis_id", "test"}, label)
+                            "bh_population", "thresholds", "min_detected_fraction"}, {"analysis_id", "test"}, label)
+    min_fraction = raw.get("min_detected_fraction", MIN_DETECTED_FRACTION)
+    if min_fraction is not None and (isinstance(min_fraction, bool) or not isinstance(min_fraction, (int, float))
+                                     or not 0 <= min_fraction <= 1):
+        raise _fail(f"{label}.min_detected_fraction は 0 以上 1 以下の数か null（null は量を判定できるかを見ない）",
+                    field=label)
     analysis_id = _string(raw["analysis_id"], f"{label}.analysis_id")
     if not _SLUG_RE.match(analysis_id):
         raise _fail(f"{label}.analysis_id は英数字と _ . - だけ: {analysis_id!r}", field=label)
@@ -337,6 +348,7 @@ def _normalize_analysis(raw, index: int, covariate_names: set, notes: list[str])
         "thresholds": {"p": _optional_positive(thresholds.get("p"), f"{label}.thresholds.p"),
                        "q": _optional_positive(thresholds.get("q"), f"{label}.thresholds.q"),
                        "fc": _optional_positive(thresholds.get("fc"), f"{label}.thresholds.fc")},
+        "min_detected_fraction": None if min_fraction is None else float(min_fraction),
     }
 
 
@@ -414,6 +426,8 @@ def normalize_spec(spec, *, notes: list[str] | None = None) -> dict:
     ids = [a["analysis_id"] for a in normalized_analyses]
     if len(set(ids)) != len(ids):
         raise _fail(f"analysis_id が重複している: {ids}", field="analyses")
+    from metabolomix.analysis.stats.spec_v2 import check_table_names
+    check_table_names(ids, lambda message, field: _fail(message, field=field))
     aggregate = _normalize_aggregate(spec.get("aggregate"), input_["source"])
     features = _normalize_features(spec.get("features"), notes)
     if aggregate is not None and "feature_ids" in features:
@@ -490,6 +504,9 @@ def rule_hash(normalized: dict, merged_groups=None) -> str:
     if normalized["input"]["source"] != "dataset":
         material["features"] = {k: v for k, v in material["features"].items()
                                 if k != "merge_split"}
+        # 外部の行列には検出の情報が無く、量を判定できるかの規則は何もしないので hash にも入れない
+        material["analyses"] = [{k: v for k, v in a.items() if k != "min_detected_fraction"}
+                                for a in material["analyses"]]
     elif normalized["features"]["merge_split"] and merged_groups is not None:
         material["merged_groups_hash"] = merge_groups_hash(merged_groups)
     return canonical_hash(material)
@@ -705,8 +722,8 @@ def _read_alignment_qc(path_text: str, ds) -> tuple[dict, str]:
 def _merge_plan(normalized: dict, ds, data: dict) -> dict:
     """割れた 2 スポットを 1 列にまとめる（**recipe の前**。`data` の値・検出状態・特徴 ID を置き換える）。
 
-    まとめる群は `alignment_qc` の `merge_groups` の mergeable な組だけ（まとめの判断は
-    `alignment_qc` が持ち、ここでは足さない・広げない）。recipe の前にまとめるのは、割れの少数側が
+    まとめる群は `alignment_qc` の `merge_groups` の mergeable な組だけ（相補の検出・互いに最も近い・注釈の両立を確かめた組。
+    較正の幅と RT で重なるだけのスポットは足さない。PM レビューの 3）。recipe の前にまとめるのは、割れの少数側が
     検出された試料の少ない列で、検出率の篩が落としてまとめを打ち消すのと、正規化（TIC・PQN・KNN）が
     1 つの物質を 1 列として見るため。まとめた列の検出状態は 2 スポットの「どちらかで検出」。
 
@@ -727,8 +744,10 @@ def _merge_plan(normalized: dict, ds, data: dict) -> dict:
         qc, data["files"]["alignment_qc"] = _read_alignment_qc(path, ds)
         source = "alignment_qc"
     usable, skipped = alignment_qc.usable_merge_groups(qc, data["feature_ids"])
+    # まとめる単位は割れの組だけ（dataset_feature_search と同じ。PM レビューの 3）
+    units = usable
     try:
-        merged = alignment_qc.merge_matrix_columns(data["values"], data["feature_ids"], usable,
+        merged = alignment_qc.merge_matrix_columns(data["values"], data["feature_ids"], units,
                                                    detected=data["detected"])
     except ValueError as exc:
         raise DomainError("ANALYSIS_INPUT_INVALID", str(exc),
@@ -866,6 +885,34 @@ def _design(samples: list[str], used: list[str], spec_cov: dict | None, table) -
 
 
 # ---------- 実行 ----------
+
+def _quantity_rule(analysis: dict, results: dict, detected, n_ref: int, n_test: int, *, aggregate: bool) -> dict:
+    """量を判定できない特徴（PM レビューの 12。統計エンジンの比較〔r2 の 1〕と同じ規則）。
+
+    どちらかの群で実検出の割合が `min_detected_fraction` 未満の特徴は、量の比較として出さない: 行の効果・平均・統計量・
+    p・CI を空にし（q も空。補正の母集団に入れない）、`status="not_quantified"`・`reason="quantity_not_judgeable"`・
+    `quantity_judgeable=false`。その行の効果は検出の比較（`detected_*` と `detection_fisher_p`）。埋め値で支えた差を
+    量の差として表に写さない。検出の情報が無い入力（外部の行列・検出状態の無いデータセット）と `aggregate` の行は
+    見ない（`applied=false` と理由）。`min_detected_fraction=null` は見ない（論文が埋め値ごと比べた方法をそのまま
+    再現するとき）。戻り値は解析の `quantity_rule`。"""
+    threshold = analysis.get("min_detected_fraction")
+    reason = ("disabled" if threshold is None else "aggregate" if aggregate
+              else "detection_not_in_matrix" if detected is None else None)
+    if reason is not None:
+        return {"min_detected_fraction": threshold, "applied": False, "reason": reason, "n_not_judgeable": 0}
+    n = 0
+    for row in results.values():
+        d_ref, d_test = row.get("detected_reference"), row.get("detected_test")
+        ok = (d_ref is not None and d_test is not None
+              and d_ref / max(n_ref, 1) >= threshold and d_test / max(n_test, 1) >= threshold)
+        row["quantity_judgeable"] = ok
+        if not ok:
+            n += 1
+            for key in _UNQUANTIFIED_KEYS:
+                row[key] = None
+            row["status"], row["reason"] = "not_quantified", "quantity_not_judgeable"
+    return {"min_detected_fraction": threshold, "applied": True, "n_not_judgeable": n}
+
 
 def _direction(row: dict) -> str | None:
     if row["status"] != "tested":
@@ -1068,12 +1115,18 @@ def _run_analysis(analysis: dict, data: dict, normalized: dict, ds, reported: li
             "fc_test_over_ref": fc,
             "log2fc_test_over_ref": math.log2(fc) if fc else None,
             "statistic": outcome["statistic"], "p": outcome["p"], "q": None,
-            "beta_log2": outcome["beta_log2"], "constant_in_group": constant,
+            "beta_log2": outcome["beta_log2"],
+            # 検定の効果と 95% の区間（変換した値の上。t は平均の差、mannwhitney は Hodges–Lehmann、ols は群の係数）
+            "effect": outcome.get("estimate"), "ci_low": outcome.get("ci_low"),
+            "ci_high": outcome.get("ci_high"), "ci_unavailable_reason": outcome.get("ci_unavailable_reason"),
+            "constant_in_group": constant,
         }
         if detected is not None:
             results[fid]["detected_reference"] = int(detected[rows_ref, det_col[fid]].sum())
             results[fid]["detected_test"] = int(detected[rows_test, det_col[fid]].sum())
 
+    quantity_rule = _quantity_rule(analysis, results, detected, len(rows_ref), len(rows_test),
+                                   aggregate=aggregate_info is not None)
     wanted = matrix["feature_ids"] if reported is None else reported
     if analysis["bh_population"] == "matrix":
         population = matrix["feature_ids"]
@@ -1099,12 +1152,14 @@ def _run_analysis(analysis: dict, data: dict, normalized: dict, ds, reported: li
                    "group_ref": reference, "group_test": test, "n_ref": None, "n_test": None,
                    "mean_ref": None, "mean_test": None, "fc_test_over_ref": None,
                    "log2fc_test_over_ref": None, "statistic": None, "p": None, "q": None,
-                   "beta_log2": None, "constant_in_group": None}
+                   "beta_log2": None, "effect": None, "ci_low": None, "ci_high": None,
+                   "ci_unavailable_reason": None, "constant_in_group": None}
         row = dict(row)
         row["merged_from"] = merged_from.get(fid)
         row["direction"] = _direction(row)
         row.setdefault("detected_reference", None)
         row.setdefault("detected_test", None)
+        row.setdefault("quantity_judgeable", None)
         d_ref, d_test = row["detected_reference"], row["detected_test"]
         row["detection_fisher_p"] = (
             None if d_ref is None else spec_statistics.detection_fisher_p(
@@ -1116,13 +1171,24 @@ def _run_analysis(analysis: dict, data: dict, normalized: dict, ds, reported: li
         # 一方の群の値（読んだ値か補完の段の直後の値）がすべて同じ: 埋め値の印（判定は変えない）
         row["constant_in_group"] = row.pop("constant_in_group")
         rows.append(row)
+    # 補正の母集団の素性（r2 の 5）: 行列の全特徴より狭い母集団（annotated / reported で狭めた）の q は再現の確かめ
+    corrected = analysis["correction"] == "bh"
+    in_population = set(population)
+    inside = [f for f in matrix["feature_ids"] if f in in_population]
+    narrowed = analysis["bh_population"] != "matrix" and len(inside) < len(matrix["feature_ids"])
     out = {
         "analysis_id": analysis["analysis_id"],
         "matrix": {"n_features_in": matrix["n_features_in"],
                    "n_features_out": matrix["n_features_out"], "steps": matrix["steps"]},
         "test": analysis["test"],
-        "bh_population_n": bh_n if analysis["correction"] == "bh" else None,
+        "bh_population_n": bh_n if corrected else None,
+        "bh_population": ({"name": analysis["bh_population"], "n": bh_n,
+                           "n_features_matrix": len(matrix["feature_ids"]),
+                           "narrowed_by": [analysis["bh_population"]] if narrowed else [],
+                           "feature_ids": inside if narrowed else None} if corrected else None),
+        "q_interpretation": (None if not corrected else "reproduction_only" if narrowed else "discovery_fdr"),
         "thresholds": analysis["thresholds"],
+        "quantity_rule": quantity_rule,
         "rows": rows,
     }
     if kind == "ols":

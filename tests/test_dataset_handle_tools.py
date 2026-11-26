@@ -228,7 +228,7 @@ def golden_outputs(directory: Path) -> dict:
         return data
 
     out = {
-        "status": load(mztab_tools.dataset_status(), ["server_version", "update_available"]),
+        "status": load(mztab_tools.dataset_status(), ["server_version", "server_build", "update_available"]),
         "search_window": load(T.dataset_feature_search(min_mz=100, max_mz=600)),
     }
     _declare_groups(session_state.session.dataset)
@@ -294,7 +294,8 @@ def test_same_handle_calls_are_serialized(pos_mztab):
     assert end1 <= start2
 
 
-def test_call_without_handle_stays_on_event_loop_thread(monkeypatch):
+def test_call_without_handle_runs_off_the_event_loop_thread(monkeypatch):
+    """ハンドルが無くても、道具はイベントループのスレッドで呼ばない（どの道具も受付のスレッド。r2 の 10）。"""
     seen = []
     original = mztab_tools.missing_state
 
@@ -309,4 +310,5 @@ def test_call_without_handle_stays_on_event_loop_thread(monkeypatch):
         await server.mcp.call_tool("dataset_status", {})
 
     asyncio.run(main())
-    assert len(seen) == 2 and seen[0] is seen[1]
+    assert len(seen) == 2 and seen[0] is not seen[1]
+    assert seen[1].name.startswith("job-")

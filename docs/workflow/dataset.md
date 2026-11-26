@@ -2,16 +2,16 @@
 
 値の**意味**（行の粒度・gap-fill・SME と SML・`identification_status`・`name_source`・`inchikey_coverage`）は
 `docs/output_format/dataset.md`（解析フォルダ）と `docs/output_format/mztab.md`（mzTab-M）。
-入口は `list_data_files` → `load_dataset`（解析フォルダも mzTab-M も同じ入口）。期限（`wait_seconds`）の中で読み終わらなければ
-`load_dataset` は受付番号を返し、`dataset_load_status` で結果を引く（こちらも `wait_seconds` で最長 30 秒待てる）。
-長い道具（`handle_dispatch.LONG_RUNNING`: `pathway_project` / `dataset_homolog_check`）の受付番号（`job_…`）は `job_status` で引く。
+入口は `list_data_files` → `load_dataset`（解析フォルダも mzTab-M も同じ入口）。20 秒（`handle_dispatch.CALL_WAIT_SECONDS`）の中で
+読み終わらなければ `load_dataset` は受付番号を返し、`dataset_load_status` で結果を引く（終わるのを最長 20 秒待つ）。
+ほかの道具も 20 秒で終わらなければ受付番号（`job_…`）を返し、`job_status` で引く（r2 の 10。待つ秒数の引数は無い）。
 読み込んだデータセットは `dataset_list` / `dataset_close` で管理し、`dataset_status` で試料を確かめ、`dataset_exclude` で外す。
 
 ```mermaid
 flowchart TD
     LDF[list_data_files] --> LD[load_dataset]
     LD -.->|期限の外| LDS[dataset_load_status]
-    LR[pathway_project / dataset_homolog_check] -.->|期限の外| JS[job_status]
+    LR[ほかの道具] -.->|期限の外| JS[job_status]
     LD --> ST[dataset_status]
     ST --> EX[dataset_exclude]
     LD --> LS[dataset_list / dataset_close]
@@ -21,8 +21,8 @@ flowchart TD
 
 前提: なし
 状態変更: なし
-`all_files=True` では raw ごとに見出しを開くので、`handle_dispatch.ALWAYS_THREADED` でワーカースレッドに回す（数百のファイルや
-ネットワークの共有で数十秒かかっても、イベントループは `job_status` などに答える）。
+`all_files=True` では raw ごとに見出しを開く。ほかの道具と同じく受付のスレッドで回る（`handle_dispatch.install`。数百のファイルや
+ネットワークの共有で数十秒かかっても、イベントループは `job_status` などに答え、20 秒を超えれば受付番号を返す）。
 
 ツール層（`tools/dataset.py`）は純関数（`path_resolvers.list_data_files`）の結果を拡張子ごとにまとめて返す。純関数は見つから
 なければ空リストを返し、文面はツール層だけが持つ。**`directory` は必須**（既定の探索先・環境変数は無い）。
@@ -65,18 +65,20 @@ flowchart TD
   mzTab-M と今の `arf_candidates()`・検出状態を取り込んだ `.arf`・ジョブの記録と実効メソッドと MSP と終了証跡・
   `pipeline-run.json`）の size と更新時刻が同じなら読み直さずに複製を返す。
 - DatasetState はハンドルに包み（極性・`.arf2` / `.dcl`・データセットが覚えたライブラリ）、`session.adopt_handle()` が登録簿に
-  足して**いつも直近にする**（上限なら `DATASET_HANDLE_LIMIT` で止め、直近は動かさない）。
+  足して**いつも直近にする**（上限なら記録のある古いハンドルを追い出して空け、空かなければ `DATASET_HANDLE_LIMIT` で止め、
+  直近は動かさない）。読み込みの最後に、ハンドルのロックの下で読み込みの指定を `data/handles/<ID>.json` に書く
+  （`handles.persist()` → `_handle_store.save()`。r2 の 8）。追い出したハンドルは次に `DatasetHandle.dataset` を読むとき、
+  記録から `_handle_store.restore()` が同じアダプタで開き直し、指紋を確かめてから試料の表・除外を当て、行列と結果を
+  作り直す（`_apply_state()`）。
 - `analysis_dir`（記録の置き場所の基準: 解析フォルダは選んだ `.arf` のフォルダ、mzTab-M は mzTab-M のフォルダ。指紋には
   入れない）はアダプタが決める。
 - `pipeline_path` は `polarity` で run の極性の単位を 1 つ選んでから読む（`session_handoff.resolve_unit()`。単位が 2 つで
   `polarity` を省くと `PIPELINE_POLARITY_REQUIRED` を `needs_input`〔`field=polarity`・`retry_tools=["load_dataset"]`〕にして
   返す。ほかの入口で `polarity` を渡すと `PIPELINE_POLARITY_NOT_APPLICABLE`）。
 
-受付: 引数（`overview`・`library`）を確かめ、`wait_seconds` を 0〜30 秒に丸め（丸めたら `wait_seconds_note`。NaN は
-`DATASET_BAD_REQUEST`。MCP からの呼び出しでは型の検査が先に効き、真偽値と数に読める文字列は数に変わって届き、数に読めない値は
-引数検査のエラー）、上限の枠を 1 本取ってから（`reserve()`。開いているハンドルと読み込み中の受付の和で数える）、本体
-`_load_now()` を受付（`core/pending_loads.py`）の daemon スレッドで始め、受付（`PendingLoad`）を最長 `wait_seconds`（既定 20 秒）
-待つ。終われば本体の戻り値を返し、受付は忘れる。終わらなければ受付番号（`ld_…`）を返し、読み込みは続く（デスクトップアプリの
+受付: 引数（`overview`・`library`）を確かめ、上限の枠を 1 本取ってから（`reserve()`。開いているハンドルと読み込み中の受付の和で
+数える）、本体 `_load_now()` を受付（`core/pending_loads.py`）の daemon スレッドで始め、受付（`PendingLoad`）を最長
+`handle_dispatch.CALL_WAIT_SECONDS`（20 秒。引数は無い）待つ。終われば本体の戻り値を返し、受付は忘れる。終わらなければ受付番号（`ld_…`）を返し、読み込みは続く（デスクトップアプリの
 中継は 36〜60 秒ほどで呼び出しを打ち切る）。
 - ハンドルの登録と直近の切り替え（`adopt_handle()`）は本体が終わるときに 1 回だけ。受付番号を返した後に別のハンドルが直近に
   なっていたら（`session.current_generation` が進んでいたら）、登録だけして直近にせず、ライブラリも移さず、戻り値に
@@ -85,16 +87,14 @@ flowchart TD
   `DATASET_LOAD_FAILED`）。
 1. metabolomix/tools/handle_tools.py load_dataset()
 2. └─ metabolomix/tools/handle_tools.py _argument_error()
-3. └─ metabolomix/core/pending_loads.py clamp_wait()
-4. └─ metabolomix/core/handles.py HandleRegistry.reserve()（上限なら受け付けない）
-5. └─ metabolomix/core/pending_loads.py PendingCalls.submit()（`_load_reserved()` を daemon スレッドで回す。`tool` と入力の名前 `_input_label()` を添える。`announced=False`: 受付番号を返すまで、省いた `dataset_load_status` の候補に並べない）
-6.    └─ metabolomix/core/pending_loads.py PendingCalls._run()
-7.       └─ metabolomix/tools/handle_tools.py _load_reserved()（本体。中身は下の入口とアダプタの選び方。終われば枠を返す）
-8. └─ metabolomix/core/pending_loads.py PendingLoad.wait()
-9. └─ [期限の中で終わったとき] metabolomix/core/pending_loads.py PendingCalls.discard()
-10. └─ [期限の中で終わったとき] metabolomix/core/pending_loads.py with_wait_note()
-11. └─ [終わらなかったとき] metabolomix/tools/handle_tools.py _CurrentTicket.detach()
-12. └─ [終わらなかったとき] metabolomix/core/pending_loads.py PendingCalls.announce()（受付番号を返す。ここから省いた問い合わせの候補に並ぶ）
+3. └─ metabolomix/core/handles.py HandleRegistry.reserve()（上限なら受け付けない）
+4. └─ metabolomix/core/pending_loads.py PendingCalls.submit()（`_load_reserved()` を daemon スレッドで回す。`tool` と入力の名前 `_input_label()` を添える。`announced=False`: 受付番号を返すまで、省いた `dataset_load_status` の候補に並べない）
+5.    └─ metabolomix/core/pending_loads.py PendingCalls._run()
+6.       └─ metabolomix/tools/handle_tools.py _load_reserved()（本体。中身は下の入口とアダプタの選び方。終われば枠を返す）
+7. └─ metabolomix/core/pending_loads.py PendingLoad.wait()
+8. └─ [期限の中で終わったとき] metabolomix/core/pending_loads.py PendingCalls.discard()
+9. └─ [終わらなかったとき] metabolomix/tools/handle_tools.py _CurrentTicket.detach()
+10. └─ [終わらなかったとき] metabolomix/core/pending_loads.py PendingCalls.announce()（受付番号を返す。ここから省いた問い合わせの候補に並ぶ）
 
 入口とアダプタの選び方（本体。受付のスレッドで回る）:
 1. metabolomix/tools/handle_tools.py _load_now()
@@ -148,13 +148,16 @@ flowchart TD
 49.    └─ metabolomix/core/handles.py HandleRegistry.add()
 50. └─ [開く前に記録した種別を引き継いだとき] metabolomix/tools/handle_tools.py _SessionKindCarry.persist()（登録の後。ハンドルのロックを最長 `HANDLE_LOCK_WAIT` 待ち、その種別を書いた目的にこの解析フォルダを書く。書けなければ `notes` に記録し直すよう書く）
 51.    └─ metabolomix/tools/objective.py persist_carried_kind()
-52. └─ metabolomix/tools/mztab_tools.py load_summary_lines()
+52. └─ metabolomix/tools/mztab_tools.py load_summary_lines()（質量のずれの較正の 1 行は `analysis/mass_calibration.py` `calibration_of()` → `summary_line()`）
 53.    └─ [解析フォルダ] metabolomix/tools/mztab_tools.py _folder_summary_text()
 54.    └─ [mzTab-M] metabolomix/tools/mztab_tools.py _summary_text()
 55. └─ metabolomix/tools/mztab_tools.py sample_group_role_counts()
 56. └─ metabolomix/dataset/library_memory.py public_view()
 57. └─ metabolomix/core/session_state.py AnalysisSession.take_caveat()（意味論の要約。このハンドルの種別で、未読・種別ごとに 1 回だけ。戻り値の最上位 `caveat`）
 58. └─ [overview=True] metabolomix/tools/handle_tools.py _first_overview()（既定は計算しない。`dataset_overview` と同じ組み立て）
+59. └─ metabolomix/core/handles.py persist()（読み込みの指定を書く。ハンドルのロックの下）
+60.    └─ metabolomix/tools/_handle_store.py save()
+61.       └─ metabolomix/tools/_handle_store.py _snapshot()
 
 job / pipeline を解析フォルダで読むときも、ジョブの門（`job_gate()`: ジョブの記録・完了・正準 mzTab-M の一意な選択と実在・
 出所の裏取り）は mzTab-M で読むときと同じで、`exploratory_only`・`source_verification`・`job_path` を同じ規則で書く。
@@ -337,7 +340,7 @@ mzTab-M の `abundance_assay[N]` は実測と gap-fill を区別しないので�
 ## dataset_load_status
 
 前提: `load_dataset` が受付番号（`ld_…`）を返していること（知らない番号は `DATASET_LOAD_NOT_FOUND`）。`load_id` を省くと、
-受付番号を渡し済み（`announce()` 済み）でまだ結果を渡していない受付（`PendingCalls.unclaimed()`。まだ自分の `wait_seconds` の中で
+受付番号を渡し済み（`announce()` 済み）でまだ結果を渡していない受付（`PendingCalls.unclaimed()`。まだ自分の待ちの中で
 待っている `load_dataset` の受付は並べない）から選ぶ: 1 本ならそれ、2 本以上なら `needs_input`（`field=load_id`・選択肢は受付の
 一覧・`retry_tools=["dataset_load_status"]`）、無ければ `missing_state("load", ["load_dataset"])`。
 状態変更: なし（ハンドルの登録と直近の切り替えは受付のスレッドが済ませる）。結果を渡した受付には印を付け
@@ -345,53 +348,58 @@ mzTab-M の `abundance_assay[N]` は実測と gap-fill を区別しないので�
 - 読み込み中は `{"status": "loading", "load_id", "elapsed_s"}`、終われば `load_dataset` の戻り値そのもの。
 - 終わった受付は 1 時間覚え（番号を渡せば同じ文字列を返す）、64 件を超えると終わったものを古い順に捨てる。読み込み中のものは
   捨てず、64 件すべてが読み込み中なら `load_dataset` が `DATASET_LOAD_LIMIT` で受け付けない。
-- `wait_seconds`（既定 0。`clamp_wait()` が 0〜30 秒に丸める。`wait_seconds_note`・NaN・型の検査は `load_dataset` と同じ）が
-  0 より大きければ最長その秒数だけ待ち、その中で終われば戻り値を、終わらなければ今の状態を返す。
+- 終わるのを最長 `pending_loads.POLL_WAIT_SECONDS`（20 秒。引数は無い）待ち、その中で終われば戻り値を、終わらなければ今の
+  状態を返す（走っている間に引き続けても、20 秒に 1 回しか返らない）。
 
 1. metabolomix/tools/handle_tools.py  dataset_load_status()
 2. └─ metabolomix/tools/handle_tools.py  _pick_pending()
 3.    └─ [load_id を省いたとき] metabolomix/core/pending_loads.py  PendingCalls.unclaimed()
 4. └─ metabolomix/tools/handle_tools.py  _poll()
-5.    └─ metabolomix/core/pending_loads.py  clamp_wait()
-6.    ├─ [wait_seconds > 0] metabolomix/core/pending_loads.py  PendingCalls.wait()
-7.    │  ├─ metabolomix/core/pending_loads.py  PendingCalls._lookup()
-8.    │  └─ metabolomix/core/pending_loads.py  PendingLoad.wait()
-9.    └─ metabolomix/core/pending_loads.py  PendingCalls.snapshot()
-10.      ├─ metabolomix/core/pending_loads.py  PendingCalls._prune()
-11.      └─ metabolomix/core/pending_loads.py  PendingCalls._lookup()
-12.   └─ [終わっていたとき] metabolomix/core/pending_loads.py  PendingCalls.claim()
+5.    ├─ metabolomix/core/pending_loads.py  PendingCalls.wait()
+6.    │  ├─ metabolomix/core/pending_loads.py  PendingCalls._lookup()
+7.    │  └─ metabolomix/core/pending_loads.py  PendingLoad.wait()
+8.    └─ metabolomix/core/pending_loads.py  PendingCalls.snapshot()
+9.       ├─ metabolomix/core/pending_loads.py  PendingCalls._prune()
+10.      └─ metabolomix/core/pending_loads.py  PendingCalls._lookup()
+11.   └─ [終わっていたとき] metabolomix/core/pending_loads.py  PendingCalls.claim()
 
 ## job_status
 
-長い道具（`handle_dispatch.LONG_RUNNING`: `pathway_project` / `dataset_homolog_check`。どれも `wait_seconds`、既定 20 秒）は
-`install()` が `_wrap_job()` で包む。呼び出しは受付（`pending_loads.jobs`、`PendingJobs`）の daemon スレッドで始まり、ハンドルの
-ロックと固定はそのスレッドが仕事の終わりまで持つ（`_job_call()`: `dataset_handle` を渡せば `_call_locked()`、省けば受け付けた
-ときの直近のハンドルで `_call_pinned()`）。仕事のスレッドはロックが空くまで待ち（`_acquire(job=True)`。`HANDLE_LOCK_WAIT` を
-使わない）、持つ間は `DatasetHandle.running_job` に受付番号と道具を置く（ほかの呼び出しの `HANDLE_BUSY` と `queued_behind()` が
-読む）。`wait_seconds` の中で終われば戻り値を返し（受付は忘れる）、終わらなければ受付番号を渡した印を付けて
-（`PendingCalls.announce()`）`{"status": "running", "job_id": "job_…", "tool", "dataset_handle", "next"}`（順番待ちなら
-`queued_behind`）を返し、仕事は続く。
+どの道具も（受付と待ちを自分でする `handle_dispatch.OWN_WAIT` の `load_dataset` / `dataset_load_status` / `job_status` と、元から
+async の道具を除く）`install()` が `_wrap_call()` で包む（r2 の 10）。呼び出しは受付（`pending_loads.jobs`、`PendingJobs`）の
+daemon スレッドで始まり、ハンドルのロックと固定はそのスレッドが仕事の終わりまで持つ（`_job_call()`: `dataset_handle` を渡せば
+`_call_locked()`、省けば受け付けたときのただ 1 つのハンドルで `_call_pinned()`、ハンドルを取らない道具はそのまま。例外は
+`_catching()` が受付の戻り値に包んで運ぶ）。ロックは最長 `HANDLE_LOCK_WAIT`（15 秒）待ち、長い道具
+（`handle_dispatch.LONG_RUNNING`: `pathway_project` / `dataset_homolog_check`）だけは空くまで待つ（`_acquire(queue=True)`）。
+持つ間は `DatasetHandle.running_job` に受付番号と道具を置く（ほかの呼び出しの `HANDLE_BUSY` と `queued_behind()` が読む）。
+`CALL_WAIT_SECONDS`（20 秒）の中で終われば戻り値を返し（受付は忘れる。運んだ例外は投げ直す）、終わらなければ受付番号を渡した
+印を付けて（`PendingCalls.announce()`）`{"status": "running", "job_id": "job_…", "tool", "dataset_handle", "note", "next"}`
+（順番待ちなら `queued_behind`）を返し、仕事は続く。
 前提: その受付番号を道具が返していること（知らない番号は `JOB_NOT_FOUND`）。`job_id` を省くと、受付番号を渡し済みでまだ結果を
 渡していない受付（`PendingCalls.unclaimed()`）から選ぶ: 1 本で、それが直近のハンドル（`session.current_handle_id`）かハンドル
 なしの仕事ならそれ、直近でないハンドルの仕事 1 本や 2 本以上なら `needs_input`（`field=job_id`・label にハンドル・
-`retry_tools=["job_status"]`）、無ければ `missing_state("job", ["pathway_project", "dataset_homolog_check"])`。
-状態変更: なし。走っている間は `{"status": "running", "job_id", "tool", "dataset_handle", "elapsed_s"}`（順番待ちなら
-`queued_behind`）、終われば道具の戻り値（JSON のオブジェクトなら先頭に `job_id` と `dataset_handle` を足す。`with_fields()`）。
-仕事が例外で終われば `JOB_FAILED` の封筒。
+`retry_tools=["job_status"]`）、無ければ `missing_state("job", ["dataset_homolog_check", "pathway_project"])`（どの道具も
+受付番号を返しうるが、作れる道具の候補には長くかかると分かっているものを挙げる）。
+状態変更: なし。終わるのを最長 `pending_loads.POLL_WAIT_SECONDS`（20 秒）待ち、走っている間は `{"status": "running", "job_id",
+"tool", "dataset_handle", "elapsed_s"}`（順番待ちなら `queued_behind`）、終われば道具の戻り値（JSON のオブジェクトなら先頭に
+`job_id` と `dataset_handle` を足す。`with_fields()`）。仕事が例外で終われば封筒（`settled()`: `DomainError` はその封筒、ほかは
+`JOB_FAILED`）。
 
-同じハンドルへのほかの呼び出し（`_call_locked()` / `_call_pinned()`）は、ロックを最長 `HANDLE_LOCK_WAIT`（25 秒）待つ
-（`_acquire()`）。空かなければツールを呼ばずに `mcp_errors.handle_busy()` の `HANDLE_BUSY`（ロックを持つ仕事があれば
-`details.job_id` / `tool` / `running_s` / `next` と `required_tools=["job_status"]`）を返す。
+同じハンドルへのほかの呼び出し（`_call_locked()` / `_call_pinned()`）は、ロックを最長 `HANDLE_LOCK_WAIT`（15 秒。呼び出しの
+待ちより短い）待つ（`_acquire()`）。空かなければツールを呼ばずに `mcp_errors.handle_busy()` の `HANDLE_BUSY`（ロックを持つ仕事が
+あれば `details.job_id` / `tool` / `running_s` / `next` と `required_tools=["job_status"]`）を返す。
 
-受付（長い道具の呼び出し）:
-1. metabolomix/core/handle_dispatch.py  _wrap_job()
-2. └─ metabolomix/core/pending_loads.py  clamp_wait()
+受付（道具の呼び出し）:
+1. metabolomix/core/handle_dispatch.py  _wrap_call()
+2. └─ [dataset_handle を省いたとき] metabolomix/core/handle_dispatch.py  _implicit_handle()
 3. └─ metabolomix/core/handle_dispatch.py  _job_call()
-4. └─ metabolomix/core/pending_loads.py  PendingCalls.submit()（`announced=False`）
-5.    └─ [受付のスレッド] metabolomix/core/handle_dispatch.py  _acquire()（`job=True`。`running_job` を置く）
-6. └─ metabolomix/core/pending_loads.py  PendingLoad.wait()
-7. └─ [終わらなかったとき] metabolomix/core/pending_loads.py  PendingCalls.announce()
-8. └─ [終わらなかったとき] metabolomix/core/handle_dispatch.py  queued_behind()
+4.    └─ metabolomix/core/handle_dispatch.py  _catching()
+5. └─ metabolomix/core/pending_loads.py  PendingCalls.submit()（`announced=False`）
+6.    └─ [受付のスレッド] metabolomix/core/handle_dispatch.py  _acquire()（`running_job` を置く）
+7. └─ metabolomix/core/pending_loads.py  PendingLoad.wait()
+8. └─ [終わったとき] metabolomix/core/pending_loads.py  PendingCalls.discard()
+9. └─ [終わらなかったとき] metabolomix/core/pending_loads.py  PendingCalls.announce()
+10. └─ [終わらなかったとき] metabolomix/core/handle_dispatch.py  queued_behind()
 
 引く:
 1. metabolomix/tools/handle_tools.py  job_status()
@@ -400,7 +408,8 @@ mzTab-M の `abundance_assay[N]` は実測と gap-fill を区別しないので�
 4. └─ metabolomix/core/pending_loads.py  PendingCalls.label_of()
 5. └─ metabolomix/tools/handle_tools.py  _poll()
 6.    ├─ [走っているとき] metabolomix/core/handle_dispatch.py  queued_behind()
-7.    └─ [終わっていたとき] metabolomix/core/pending_loads.py  with_fields()
+7.    ├─ [終わっていたとき] metabolomix/core/handle_dispatch.py  settled()
+8.    └─ [終わっていたとき] metabolomix/core/pending_loads.py  with_fields()
 
 ハンドルが塞がっているとき（長い道具でないツールの呼び出し）:
 1. metabolomix/core/handle_dispatch.py  _call_locked()（`_call_pinned()` も同じ）
@@ -411,15 +420,18 @@ mzTab-M の `abundance_assay[N]` は実測と gap-fill を区別しないので�
 ## dataset_list
 
 前提: なし。状態変更: なし。`current` は `session.current_handle_id` と同じハンドルか。`assay_kind` は
-そのハンドルのデータセットの種別（`DatasetHandle.assay_kind`）。
+そのハンドルのデータセットの種別（追い出したハンドルは記録の値。`DatasetHandle.summary_assay_kind`。読み直さない）。
+`state` は `loaded` / `evicted`（`DatasetHandle.loaded_dataset` が None）/ `on_disk`（登録簿に無い記録。新しい順に 20 件まで）。
 
 1. metabolomix/tools/handle_tools.py  dataset_list()
 2. └─ metabolomix/core/handles.py  HandleRegistry.list()
+3. └─ metabolomix/tools/_handle_store.py  saved_records()
 
 ## dataset_close
 
-前提: そのハンドルが開いていること（無ければ `DATASET_HANDLE_NOT_FOUND`）。
-状態変更: 登録簿から外し、ライブラリの接続を閉じる（そのハンドルのライブラリはハンドルと一緒に無くなる。`session.library` が
+前提: そのハンドルが開いているか、記録があること（無ければ `DATASET_HANDLE_NOT_FOUND`）。追い出したハンドルは読み直さずに
+閉じる（`handle_dispatch.NO_RESTORE`）。
+状態変更: 登録簿から外し、ディスクの記録を消し（`_handle_store.delete()`）、ライブラリの接続を閉じる（そのハンドルのライブラリはハンドルと一緒に無くなる。`session.library` が
 直近のハンドルのライブラリならこれも無くなる）。直近のハンドルなら、セッションはデータセットが無い状態になる（次に
 `session.dataset` を読んだときに `current_handle_id` を None に戻す。別のハンドルへは落ちない）。
 
@@ -429,4 +441,5 @@ mzTab-M の `abundance_assay[N]` は実測と gap-fill を区別しないので�
 1. metabolomix/tools/handle_tools.py  dataset_close()
 2. └─ metabolomix/core/handles.py  HandleRegistry.peek()
 3. └─ metabolomix/core/handles.py  HandleRegistry.close()
-4.    └─ metabolomix/core/handles.py  DatasetHandle.close()
+4.    ├─ metabolomix/tools/_handle_store.py  delete()
+5.    └─ metabolomix/core/handles.py  DatasetHandle.close()

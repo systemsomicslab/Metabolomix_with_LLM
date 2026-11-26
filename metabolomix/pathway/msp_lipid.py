@@ -169,8 +169,15 @@ def from_class_formula(ontology: str | None, formula: str | None,
     return from_class_formula_key(key, formula)
 
 
-# 同位体の標識: 重水素 `d5` / `(d7)` / `-d31`（長鎖塩基の `d18:1` は `:` が続くので当たらない）と `13C`。
-_ISOTOPE_LABEL = re.compile(r"(?<![A-Za-z0-9])d\d+(?![\d:])|(?<!\d)13C(?![a-z])")
+# 同位体の標識: 重水素 `d5` / `(d7)` / `-d31`（長鎖塩基の `d18:1` は `:` が続くので当たらない）、大文字の重水素
+# `-D5` / `(D4)` / `[D3]`（区切りの後だけ。`Vitamin D3` は当たらない）、`13C`・`15N`・`18O`（`13C6`・`15N2` のように
+# 数が続いてもよい。`15N` / `18O` は前後が英数字でないときだけ）。PM レビューの 14。
+_ISOTOPE_LABEL = re.compile(
+    r"(?<![A-Za-z0-9])d\d+(?![\d:])"
+    r"|(?<=[-(\[_,])D\d+(?![\d:])"
+    r"|(?<!\d)13C(?![a-z])"
+    r"|(?<![A-Za-z0-9])15N\d*(?![A-Za-z])"
+    r"|(?<![A-Za-z0-9])18O\d*(?![A-Za-z])")
 
 
 def has_isotope_label(name: str | None) -> bool:

@@ -57,6 +57,10 @@ from metabolomix.core.atomic_io import DomainError, canonical_hash
 from metabolomix.core.polarity_names import canonical_polarity
 
 __all__ = [
+    "SHARED_KEYS",
+    "SOURCE_METHOD_DIR",
+    "SOURCE_SAMPLES_DIR",
+    "with_in_run_sources",
     "DOWNSTREAM_KEYS",
     "DOWNSTREAM_REPLACEMENTS",
     "REQUEST_FILE_NAME",
@@ -101,6 +105,9 @@ _SHARED_KEYS = frozenset({
     "output_root", "alignment_reference",
 })
 
+#: 共有のキーの公開名（処理し直しの run が元の run の要求から写す。`service._derived_request`）。
+SHARED_KEYS = _SHARED_KEYS
+
 #: 1 極性の形でトップに置く単位のキー。
 _UNIT_KEYS = frozenset({"polarity", "method_file", "lbm_file", "msp_file", "sample_manifest",
                         "method_overrides"})
@@ -118,8 +125,9 @@ _UNIT_REQUIRED_KEYS = frozenset({"polarity", "raw_dir"})
 #: 要求（明示・ファイル）が受けるトップのキー。
 _TOP_LEVEL_KEYS = frozenset({"schema", "units"}) | _SHARED_KEYS | _UNIT_KEYS
 
-#: 内部でだけ使うキー。外部入力には現れてはいけない。
-_INTERNAL_KEYS = frozenset({"value_sources", "intake_warnings"})
+#: 内部でだけ使うキー。外部入力には現れてはいけない。`derived_from` は処理し直しの run が元の run を
+#: 指す印（`service._derived_request`。内容 hash に元の run の ID が入る）。
+_INTERNAL_KEYS = frozenset({"value_sources", "intake_warnings", "derived_from"})
 
 #: 保存する正規形のトップのキー。
 _NORMALIZED_KEYS = frozenset({"schema", "units"}) | _SHARED_KEYS
@@ -426,11 +434,13 @@ def _layer_units(explicit: dict, from_file: dict) -> tuple[list, list]:
     return [unit], [sources]
 
 
-def resolve_request(source_root: Path, explicit: dict | None = None) -> dict:
+def resolve_request(source_root: Path, explicit: dict | None = None, *,
+                    request_file: bool = True) -> dict:
     """要求を解決し、v3 の正規形（`units` を必ず持つ）に `value_sources` を付けて返す。
 
     `analysis-request.json` の下流のキーを読み飛ばしたときは `intake_warnings` に警告が入る
-    （受付が新しい run の `warnings` へ写す）。
+    （受付が新しい run の `warnings` へ写す）。`request_file=False` は要求ファイルを読まない
+    （処理し直しの run。要求は元の run の保存した要求から組む）。
     """
     source_root = Path(source_root)
     explicit = explicit if explicit is not None else {}
@@ -442,7 +452,7 @@ def resolve_request(source_root: Path, explicit: dict | None = None) -> dict:
     _reject_disallowed_explicit_null(explicit)
     _check_schema(explicit.get("schema"))
 
-    from_file, warnings = read_request_file(source_root)
+    from_file, warnings = read_request_file(source_root) if request_file else ({}, [])
     units, unit_sources = _layer_units(explicit, from_file)
     shadowed = sorted(set(from_file) & _UNIT_KEYS) if "units" in explicit else []
     if shadowed:
@@ -602,4 +612,36 @@ def request_fingerprint(request: dict) -> str:
     for key, default in _FINGERPRINT_OMITTED_DEFAULTS.items():
         if key in content and content[key] == default:
             del content[key]
+    derived = request.get("derived_from")
+    if isinstance(derived, dict) and derived.get("pipeline_id"):
+        # 処理し直しの run は元の run ごとに別（同じ上書きでも、元が違えば別の run）。
+        content["derived_from"] = derived["pipeline_id"]
     return canonical_hash(content)
+
+
+#: run の中の写しの置き場所（単位の根の相対。`store.create_run` が写し、`with_in_run_sources` が要求に書く）。
+SOURCE_METHOD_DIR = "source/method"
+SOURCE_SAMPLES_DIR = "source/samples"
+
+
+def with_in_run_sources(request: dict, plans: dict[str, dict]) -> dict:
+    """保存する要求の `method_file` と `sample_manifest` を、run の中の写し（単位の根の相対）に替えた写し。
+
+    run は作るときにメソッドと試料の表を自分の中へ写し（`store.create_run`）、以後はそれだけを読む
+    （r2 の 11）。保存する要求にも外のパスを残さない（`pipeline_status` の記録に出ない）。null の
+    `sample_manifest`（試料の表なし）はそのまま。`plans` は極性 → 入力計画（`method.source_path` と
+    `sample_manifest.path` が外の場所）。絶対パスで書いたライブラリ（`lbm_file` / `msp_file`）はファイル名だけに
+    する（研究室のライブラリの置き場所を要求に残さない。場所と sha256 は run の記録の `inputs.lbm` / `inputs.msp`。
+    処理し直しはそこから戻す。PM レビューの 13）。
+    """
+    out = copy.deepcopy(request)
+    for unit in out["units"]:
+        plan = plans[unit["polarity"]]
+        unit["method_file"] = f"{SOURCE_METHOD_DIR}/{Path(plan['method']['source_path']).name}"
+        manifest = (plan.get("sample_manifest") or {}).get("path")
+        unit["sample_manifest"] = f"{SOURCE_SAMPLES_DIR}/{Path(manifest).name}" if manifest else None
+        for key in ("lbm_file", "msp_file"):
+            value = unit.get(key)
+            if value and Path(str(value)).expanduser().is_absolute():
+                unit[key] = Path(str(value)).name
+    return out

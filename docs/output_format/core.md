@@ -155,11 +155,15 @@
 
 ### ハンドルが塞がっている（`HANDLE_BUSY`）
 
-同じハンドルへの呼び出しは 1 本ずつ動く。前の呼び出し（多くは `pathway_project` / `dataset_homolog_check` が受付番号を返して続けている仕事）がハンドルを持ったまま 25 秒たつと、後の呼び出しは**何もせずに** `{"error": {"code": "HANDLE_BUSY", "details": {"dataset_handle", "waited_s", "job_id", "tool", "running_s", "next"}, "required_tools": ["job_status"], …}}` を返す（`job_id` 以下は長い仕事が持っているときだけ）。`job_status(job_id)` で終わりを待ってから、**同じ呼び出しをし直す**。待ちきれなかった呼び出しが後から効くことはない。`dataset_close` も仕事が走っているハンドルは閉じない（`reanalysis.md` の「並行と直列」）。2 つのハンドルを取る `dataset_merge_polarities` は 2 本**合わせて**最長 25 秒待つ（`details.dataset_handle` は空かなかったほう）。
+同じハンドルへの呼び出しは 1 本ずつ動く。前の呼び出し（多くは 20 秒で終わらずに受付番号を返して続けている仕事）がハンドルを持ったまま 15 秒たつと、後の呼び出しは**何もせずに** `{"error": {"code": "HANDLE_BUSY", "details": {"dataset_handle", "waited_s", "job_id", "tool", "running_s", "next"}, "required_tools": ["job_status"], …}}` を返す（`job_id` 以下は持っている呼び出しが分かるときだけ）。`job_status(job_id)` で終わりを待ってから、**同じ呼び出しをし直す**。待ちきれなかった呼び出しが後から効くことはない。`dataset_close` も仕事が走っているハンドルは閉じない（`reanalysis.md` の「並行と直列」）。2 つのハンドルを取る `dataset_merge_polarities` は 2 本**合わせて**最長 15 秒待つ（`details.dataset_handle` は空かなかったほう）。
+
+### 受付番号（`job_id`）
+
+どの道具も、呼び出しから 20 秒で終わらなければ仕事を続けたまま `{"status": "running", "job_id": "job_…", "tool", "next"}` を返す（`load_dataset` は `{"status": "loading", "load_id": "ld_…"}`）。待つ秒数の引数は無い。結果は `job_status(job_id)`（`load_id` は `dataset_load_status`）で引き、どちらも終わるのを最長 20 秒待つ。詳細は `reanalysis.md` の「受付番号」。
 
 ### 判定 3 値と「有意でない ≠ 変わっていない」
 
-統計エンジンの比較（`dataset_compare`・`dataset_analysis_run` の spec v2）は行ごとに `verdict` を返す: `changed`（検定でき `q ≤ 閾値`）/ `unchanged`（`q` が閾値を超え、95% CI が同等の範囲 `±log2(equivalence_fc)` に収まる）/ `inconclusive`（それ以外すべて）。**「有意でない」は「変わっていない」ではない**: n が小さい・ばらつきが大きいときの大半は `inconclusive`（データが足りない）で、「差なし」と報告しない。規則・`verdict_reason`・列の意味は `reanalysis.md` §2.1 と `dataset.md` §11.2。
+統計エンジンの比較（`dataset_compare`・`dataset_analysis_run` の spec v2）は行ごとに `verdict` を返す: `changed`（検定でき `q ≤ 閾値`）/ `unchanged`（`q` が閾値を超え、95% CI が同等の範囲 `±log2(equivalence_fc)` に収まる）/ `inconclusive`（それ以外すべて）。**「有意でない」は「変わっていない」ではない**: n が小さい・ばらつきが大きいときの大半は `inconclusive`（データが足りない）で、「差なし」と報告しない。どの検定にも CI が付き、行の `rules_out_up_fc` / `rules_out_down_fc` がその CI の否定する変化の倍率（「差は見つからない。否定できるのは 2.1 倍を超える減少まで」）、要約の先頭 `ruled_out_change` が比較全体のその分布。`q` の読み方（`bh_population.q_interpretation`）は実際に補正した集合で決まり、データの全特徴より狭い母集団（除外・注釈のある特徴だけ・報告した特徴だけ）の `q` は `reproduction_only`（探索の FDR ではない）。規則・`verdict_reason`・列の意味は `reanalysis.md` §2.1 と `dataset.md` §11.2。
 
 `log2fc_threshold` は判定に使わない（図の色分け・`large_changes`・書き出しの `significant` 列だけが使う）。書き出し・根拠バンドルの `significant` と volcano の `up` / `down` は、`q ≤ 閾値` かつ `|log2fc| ≥ log2fc_threshold` かつ `verdict` が `changed` の行だけ（`large_changes` と同じ数え方）。`inconclusive` の行は q が小さくても有意にしない（`dataset.md` §11.4）。書き出しと根拠バンドル（別リポジトリとの契約）の `q_value` は比較の `p_adjust` によらず BH の q で、判定と `significant` もその q で読む（BH でない比較は同じ母集団の p から計算し直し、メタ行 `q_value_source` に書く）。
 
@@ -168,5 +172,5 @@
 全ツールが MCP 標準の `ToolAnnotations` を宣言する。
 
 - `readOnlyHint=true` は**サーバの外（ファイルとネットワーク）に副作用が無い**こと。サーバ自身の解析セッション状態の更新は副作用に数えない（その依存は上のエンベロープで伝える）。
-- `openWorldHint=true` は外部ネットワークへ出る（`server_update` と `pathway_*`）。
+- `openWorldHint=true` は外部ネットワークへ出る（`pathway_*`）。
 - リプレイ安全（同じ引数での再実行が安全）は `readOnlyHint=true` または `idempotentHint=true`。

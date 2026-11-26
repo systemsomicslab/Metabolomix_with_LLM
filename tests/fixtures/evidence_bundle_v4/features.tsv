@@ -1,0 +1,4 @@
+feature_id	spot_id	mz	rt	log2fc	p_value	q_value	mean_a	mean_b	significant	adduct	quantity_judgeable	detected_a	detected_b	n_a	n_b
+1	1	104.107	1.2	1.9357849740192012	2.2756637885162728e-05	4.5513275770325456e-05	11.0	42.00000000000001	true	[M+H]1+	true	3	2	3	3
+2	2	184.0733	1.25	-0.04383906763896395	0.7887799817897441	0.7887799817897441	5.5	5.333333333333333	false	[M+H]1+	true	2	3	3	3
+3	3	500.2	5.0						false		false	3	0	3	3

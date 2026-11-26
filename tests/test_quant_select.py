@@ -501,7 +501,8 @@ def test_tool_new_handle_keeps_resolved_polarity(tmp_path, monkeypatch):
     assert handles.registry.get(out["dataset_handle"]).polarity == "positive"
 
 
-def test_tool_checks_handle_capacity_before_writing(tmp_path, monkeypatch):
+def test_selected_handle_does_not_take_a_slot(tmp_path, monkeypatch):
+    """PM レビューの 7: 選別の派生は上限に数えない。上限 1 を親が埋めていても選別できる。"""
     _point(tmp_path, monkeypatch)
     h = _open(_pos(tmp_path), "positive")
     cfg = tmp_path / "lipidmix.local.toml"  # _point が書いた設定に上限を足す（B-2 で環境変数は無い）
@@ -509,8 +510,8 @@ def test_tool_checks_handle_capacity_before_writing(tmp_path, monkeypatch):
                    encoding="utf-8")
     user_config._cache.clear()
     out = json.loads(_tool(h))
-    assert out["error"]["code"] == "DATASET_HANDLE_LIMIT"
-    assert not (tmp_path / "run" / "reports").exists()  # 登録できない記録を残さない
+    assert "error" not in out, out
+    assert handles.registry.peek(out["dataset_handle"]).counts_toward_limit is False
 
 
 def test_select_carries_exploratory(tmp_path, monkeypatch):
@@ -522,3 +523,14 @@ def test_select_carries_exploratory(tmp_path, monkeypatch):
     assert info["exploratory"] == {"exploratory_only": True, "reason": ds.exploratory_reason}
     clean, info = qs.select(_pos(tmp_path, root="clean"), adduct=_adduct(), polarity="positive")
     assert clean.exploratory_only is False and "exploratory" not in info
+
+
+
+def test_select_counts_the_dropped_features_in_the_state(tmp_path, monkeypatch):
+    """PM レビューの 16: 選別は落とした特徴の数を `quant_state.n_dropped_by_select` に足し合わせる（統計が母集団の狭めに読む）。"""
+    _point(tmp_path, monkeypatch)
+    ds = _pos(tmp_path)
+    new, info = qs.select(ds, adduct=_adduct(), polarity="positive")
+    assert new.quant_state["n_dropped_by_select"] == info["n_excluded"] == 5
+    again, info2 = qs.select(new, adduct=_adduct(), polarity="positive")
+    assert again.quant_state["n_dropped_by_select"] == 5 + info2["n_excluded"]

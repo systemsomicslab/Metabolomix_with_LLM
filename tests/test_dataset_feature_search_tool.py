@@ -104,7 +104,7 @@ def test_target_mode_payload_shape_and_rule_hash():
     rid = _differential()
     parsed = _search(targets=[_target()])
     assert set(parsed) == {"targets", "candidates", "stats", "stats_unmerged", "merge_split",
-                           "results", "rule", "rt_offset", "stats_source", "notes"}
+                           "results", "rule", "rt_offset", "stats_source", "notes", "signal_groups"}
     # 一意の一致は 1 組だけなので、ずれは示さない（推定するだけで照合には当てない）
     assert parsed["rt_offset"]["n_pairs"] == 1 and parsed["rt_offset"]["shift_min"] is None
     assert parsed["rt_offset"]["reason"] == "too_few_pairs"
@@ -119,8 +119,8 @@ def test_target_mode_payload_shape_and_rule_hash():
     assert "candidates" not in target                     # 候補は TSV の側に 1 回だけ
     assert target["merged_from"] is None                  # 割れの組でない
 
-    # merge_split（既定 true）は候補の末尾にも merged_from を足す
-    assert parsed["candidates"].splitlines()[0] == "\t".join(CANDIDATE_COLUMNS + ("merged_from",))
+    # merge_split（既定 true）は候補の末尾にも merged_from を足す（その後ろに同じ信号の組）
+    assert parsed["candidates"].splitlines()[0] == "\t".join(CANDIDATE_COLUMNS + ("merged_from", "signal_group"))
     [row] = _tsv(parsed["candidates"])
     assert row["feature_id"] == "f5" and row["evidence"] == "sme_match" and row["merged_from"] == ""
     assert row["ppm"] == "0.0" and row["mz"] == "105.0"
@@ -155,8 +155,8 @@ def test_window_mode_payload_shape_and_rounding():
     _differential()
     parsed = _search(min_mz=100.0, max_mz=102.0)
     assert set(parsed) == {"features", "stats", "stats_unmerged", "merge_split", "results",
-                           "stats_source", "notes"}
-    assert parsed["features"].splitlines()[0] == "\t".join(WINDOW_COLUMNS)
+                           "stats_source", "notes", "signal_groups"}
+    assert parsed["features"].splitlines()[0] == "\t".join(WINDOW_COLUMNS + ("signal_group",))
     rows = _tsv(parsed["features"])
     assert [r["feature_id"] for r in rows] == ["f0", "f1", "f2"]
     assert rows[1]["mz"] == "101.1235" and rows[1]["rt"] == "1.123"
@@ -281,8 +281,8 @@ def test_empty_window_query_is_an_error_envelope():
 
 def test_multiple_candidates_need_input_and_name_who_checks_next():
     ds = _load_ds()
-    ds.feature_metadata["f6"]["mz"] = 105.0       # 同じ m/z・RT 窓に 2 つの未注釈の特徴
-    ds.feature_metadata["f6"]["rt"] = 1.5
+    ds.feature_metadata["f6"]["mz"] = 105.0       # 同じ m/z・RT 窓に 2 つの未注釈の特徴（同じ信号ではない: ΔRT 0.15 分）
+    ds.feature_metadata["f6"]["rt"] = 1.65
     ds.feature_candidates = {}
     parsed = _search(targets=[_target()])
     [target] = parsed["targets"]
@@ -453,7 +453,7 @@ def test_feature_search_merge_split_recomputes_q(tmp_path):
     matched = _search(targets=[target])
     assert matched["targets"][0]["selected_feature_id"] == "30"
     assert matched["targets"][0]["merged_from"] == ["30", "31"]
-    assert matched["candidates"].splitlines()[0].endswith("\treasons\tmerged_from")
+    assert matched["candidates"].splitlines()[0].endswith("\treasons\tmerged_from\tsignal_group")
     [stat] = _tsv(matched["stats"])
     assert stat["merged_from"] == "30;31" and stat["q"] == oracle["q"]
     assert _tsv(matched["stats_unmerged"])[0]["q"] == unmerged["30"]["q"]
@@ -577,31 +577,19 @@ def test_target_candidates_include_the_partner_outside_the_mass_window(tmp_path)
     assert {r["feature_id"] for r in _tsv(off["candidates"])} == {"31"}
 
 
-def test_ppm_offset_with_window_search_is_noted_not_refused():
-    # 窓検索では効かないが、誤りにせず効かなかったと notes に書く（C7）
-    _load_ds()
-    parsed = _search(feature_ids=["f1"], ppm_offset={"default": -3})
-    assert "error" not in parsed
-    assert [r["feature_id"] for r in _tsv(parsed["features"])] == ["f1"]
-    [note] = [n for n in parsed["notes"] if "目標照合（targets）でないので効かなかった引数" in n]
-    assert "ppm_offset" in note and "rt_offset_min" not in note
-    # 形の誤りは窓検索でも誤り
-    bad = _search(feature_ids=["f1"], ppm_offset={"default": "x"})
-    assert bad["error"]["code"] == "DATASET_BAD_REQUEST"
-    assert bad["error"]["details"]["field"] == "ppm_offset"
-
-
-def test_ppm_offset_appears_in_rule():
+def test_mass_window_comes_from_the_calibration_and_target_ppm_is_noted():
+    # 質量の窓は読み込んだデータの較正（r2 の 4）。目標の ppm は使わず notes に書く
     _load_ds()
     plain = _search(targets=[_target()])
-    shifted = _search(targets=[_target()], ppm_offset={"bands": [{"max_mz": 200, "offset": -8.0}]})
-    assert "ppm_offset" not in plain["rule"]
-    assert shifted["rule"]["ppm_offset"]["bands"][0]["offset"] == -8.0
-    assert shifted["rule"]["targets"][0]["ppm_offset"] == {"[M+H]+": -8.0}
-    assert "ppm_offset" not in plain["rule"]["targets"][0]
-    assert shifted["rule"]["rule_hash"] != plain["rule"]["rule_hash"]
-    bad = _search(targets=[_target()], ppm_offset={"default": "x"})
-    assert bad["error"]["code"] == "DATASET_BAD_REQUEST"
+    with_ppm = _search(targets=[_target(ppm=3)])
+    window = plain["rule"]["targets"][0]["mz_window"]["[M+H]+"]
+    assert set(window) == {"center_ppm", "width_ppm", "basis"}
+    assert "ppm" not in plain["rule"]["targets"][0]
+    assert with_ppm["rule"]["rule_hash"] == plain["rule"]["rule_hash"]
+    assert any("目標の ppm は使っていない" in n and "c1" in n for n in with_ppm["notes"])
+    assert not any("目標の ppm" in n for n in plain["notes"])
+    header = plain["candidates"].splitlines()[0].split("\t")
+    assert header[header.index("ppm") + 1] == "ppm_calibrated"
 
 
 # ---- sort="intensity"・ontology / n_detected / 同定の標準化の列（B-2b Task 5） ----
@@ -723,12 +711,13 @@ def test_include_statistics_false_drops_the_statistics():
     _load_ds()
     _differential()
     parsed = _search(min_mz=100.0, max_mz=102.0, include_statistics=False)
-    assert set(parsed) == {"features", "merge_split", "notes"}
+    assert set(parsed) == {"features", "merge_split", "notes", "signal_groups"}
     assert len(_tsv(parsed["features"])) == 3
-    assert parsed["merge_split"] == {"enabled": True}
+    # 同じ信号の単位は統計が無くても決める（行の signal_group と組の欄に使う）
+    assert parsed["merge_split"]["enabled"] is True and parsed["merge_split"]["groups"] == []
     assert any("include_statistics=false" in n for n in parsed["notes"])
     target = _search(targets=[_target()], include_statistics=False)
-    assert set(target) == {"targets", "candidates", "merge_split", "rule", "rt_offset", "notes"}
+    assert set(target) == {"targets", "candidates", "merge_split", "rule", "rt_offset", "notes", "signal_groups"}
     assert target["targets"][0]["selected_feature_id"] == "f5"
     assert target["merge_split"]["groups"] == [] and "recomputed" not in target["merge_split"]
     # 規則は統計の有無によらない
@@ -759,14 +748,16 @@ def test_empty_result_ids_says_so_instead_of_no_result():
 
 def test_arguments_that_need_a_comparison_are_noted_without_one():
     _load_ds()
-    parsed = _search(min_mz=100.0, max_mz=102.0, with_group_labels=True, contrast_id="T_vs_C",
-                     alignment_qc_path="unused.json")
+    parsed = _search(min_mz=100.0, max_mz=102.0, with_group_labels=True, contrast_id="T_vs_C")
     assert "error" not in parsed and parsed["stats"] == ""
     [note] = [n for n in parsed["notes"] if "効かなかった引数" in n]
-    for word in ("with_group_labels=true", "contrast_id='T_vs_C'", "alignment_qc_path"):
+    for word in ("with_group_labels=true", "contrast_id='T_vs_C'"):
         assert word in note
+    # 割れの組は統計が無くても同じ信号の組に効くので、alignment_qc_path と merge_split=false は効かない引数ではない
     plain = _search(min_mz=100.0, max_mz=102.0, merge_split=False)
-    assert any("merge_split=false" in n for n in plain["notes"] if "効かなかった引数" in n)
+    assert not any("効かなかった引数" in n for n in plain["notes"])
+    missing = _search(min_mz=100.0, max_mz=102.0, alignment_qc_path="unused.json")
+    assert missing["error"]["code"] == "ANALYSIS_INPUT_NOT_FOUND"
     # 比較の結果があれば効くので注記しない
     _differential()
     used = _search(min_mz=100.0, max_mz=102.0, with_group_labels=True)
@@ -801,8 +792,9 @@ def test_detection_driven_and_rounded_presence_p_when_a_group_is_not_detected():
     f0, f1 = rows["f0"], rows["f1"]
     assert (f0["detected_units_a"], f0["detected_units_b"]) == ("4", "0")
     assert (f1["detected_units_a"], f1["detected_units_b"]) == ("4", "1")
-    assert f0["status"] == "tested"
-    assert f0["detection_driven"] == "true"                   # 低い側の検出が 0（差は検出の有無から）
+    # どちらも treat で実検出が半分に届かない＝量の比較をしていない（効果は検出の比較）
+    assert f0["status"] == f1["status"] == "not_quantified"
+    assert f0["log2fc"] == f0["q"] == "" and f0["detection_driven"] == ""
     # presence_p は p・q と同じく有効 4 桁（Fisher の p = 1/35・1/7 を 17 桁の repr で出さない）
     assert (f0["presence_p"], f1["presence_p"]) == ("0.02857", "0.1429")
 

@@ -14,7 +14,8 @@
   （`_auto_hold`）、ドリフトの段に理由と `rerun_with`、警告に `drift_not_applied_by_default` を載せる。正規化の係数は
   `normalization_features` の部分集合からも求める（`_factor_columns`。除いた特徴も行列に残す）。LOESS は `loess_degree=1`
   （既定）なら statsmodels の lowess、`2` なら `_local_poly`（近傍の最小数は次数 + 3）。
-- 手順 28 の記録は `reports/stats/` への追記で、書き先が決まらない・書けないときも前処理は成功する。
+- 手順 28 が全特徴の表 `features`（残したか・落とした段・検出と埋め値の個体の数・同定の水準）を作り、手順 29 が記録と一緒に
+  `reports/stats/` へ追記する（表を先に書く）。書き先が決まらない・書けないときも前処理は成功する。
 
 陽陰を統合したデータセット（`dataset_merge_polarities`。すべての特徴が `origin.polarity` を持つ）: 手順 5 が特徴 → 極性と、統合が
 `quant_state.polarity_runs` に残した陰イオンの測定（バッチ・注入順）を `StudyData` に載せ、手順 8 の `_polarity_blocks` が極性の
@@ -49,7 +50,8 @@
 25. └─ metabolomix/tools/_matrix_store.py  store_matrix()
 26.    └─ metabolomix/analysis/stats_results.py  register_matrix()
 27.    └─ metabolomix/tools/_matrix_store.py  preprocess_summary()
-28.    └─ metabolomix/analysis/stats_records.py  write_stats_record()
+28.    └─ metabolomix/analysis/record_tables.py  preprocess_features()
+29.    └─ metabolomix/analysis/stats_records.py  write_stats_record()
 
 行列の登録・要約・前処理の記録は `tools/_matrix_store.py`（ツールではない共有部品。`dataset_compare` / `dataset_pca` /
 `pathway_project` の既定の前処理も同じ `register_default` → `store_matrix` を通る）。
@@ -58,7 +60,7 @@
 
 統計エンジンの比較（意味は `docs/output_format/dataset.md` の 11.2・11.3）。群名だけで対照/処置の向きを決めず、
 QC/blank/unknown/standard・`include=false` を比較群に混ぜない。
-- 手順 2: 群の指定を spec v2 の対比へ写す。`reported_feature_ids` と `output_path` の検証は比較の前に済ませる。
+- 手順 2: 群の指定を spec v2 の対比へ写す。`reported_feature_ids` の検証は比較の前に済ませる。
 - 手順 3: 入力側は `matrix_inputs(prefer_latest=True)` が決める: `matrix_id` を渡せば登録済みの行列（手順 4）の設定・群・除外
   のまま、省けばこのハンドルで `dataset_preprocess` が最後に作った行列（手順 5。登録の `origin` と順番 `seq` で選ぶ。群の引数を
   渡したときは群が同じものだけ＝手順 7）、それも無ければ今の除外と群の引数から既定の設定で（手順 6）。
@@ -72,9 +74,18 @@ QC/blank/unknown/standard・`include=false` を比較群に混ぜない。
   `drift_not_applied_by_default`）、行列を登録して前処理の記録も 1 件書く。
 - 手順 20: `run_spec_v2` が登録済みの行列で比較する（交絡は `compare` が対比ごとにも調べ、既定では止めずに印を付ける）。
 - 手順 21: 結果を `ds.results[result_id]` と `ds.last_differential` に置く（記録に `p_adjust_method`）。
-- 手順 22: `output_path` があれば全行の TSV（と F 検定の TSV）を書く。手順 23・24 の記録は親を行列の前処理の記録にして
-  `reports/stats/` へ追記する（どちらも書けなくても比較は成功）。戻り値の `top` / `f_top` の名前と `id_level` は手順 22 と同じ
-  `identity_of` で引く。
+- 手順 22〜25: 正規化の確かめ（r2 の 3）。内部標準（`from_dataset` が `internal_standards_of()` で見分け、前処理が係数から外したもの）
+  の行が群で動いたかを手順 23 が、同じ前処理で正規化だけ替えた（選択・ドリフト補正・足切りは 1 回。手順 25）同じ対比を手順 24 が
+  調べる。戻り値の `internal_standards`（交絡の次）・`normalization_sensitivity`・注意 `normalization_sensitive` と記録の表
+  `sensitivity` になる。
+- 手順 26〜33: 同じ信号の組（r2 の 4。意味は `docs/output_format/mztab.md` の 13.8）。割れの組（手順 27。`dataset_feature_search` と同じ
+  出所）を辺に入れて組を作り（手順 28）、組ごとに列を足した StudyData（手順 29・30。同じ物質の部分は大きい方、部分どうしは
+  `how="sum"`）に同じ spec を当て直して（手順 31）、組の和と支配的なスポットの値を並べる（手順 32）。戻り値の `signal_groups` は
+  `top` の行に触れる組だけ（手順 33）、全組は記録の表 `signal_groups` / `signal_group_sums`。
+- 手順 34〜36: 全行の表 `rows`（と F 検定の表 `ftests`。前提の行に正規化・補正の母集団）を手順 35 が作り、手順 36 が記録と
+  一緒に、親を行列の前処理の記録にして `reports/stats/` へ追記する（表を先に書く。書けなくても比較は成功）。戻り値の `top` /
+  `presence_top` / `f_top` の名前（`display_name`）と `id_evidence` は表と同じ `identity_of`（中身は `analysis/identity_evidence.py`）で
+  引く。表は `read_report(analysis_id=<record_id>, table=...)` が `stats_records.read_table()` で読み戻す。
 
 1. metabolomix/tools/stats_tools.py  dataset_compare()
 2. └─ metabolomix/tools/stats_tools.py  _design_and_comparisons()
@@ -97,9 +108,21 @@ QC/blank/unknown/standard・`include=false` を比較群に混ぜない。
 19. └─ metabolomix/tools/_matrix_store.py  register_default()
 20. └─ metabolomix/analysis/stats/spec_v2.py  run_spec_v2()
 21. └─ metabolomix/analysis/stats_results.py  register_compare()
-22. └─ metabolomix/analysis/compare_table.py  write_compare_tables()（`output_path` あり）
-23. └─ metabolomix/tools/stats_tools.py  _write_compare_record()
-24.    └─ metabolomix/analysis/stats_records.py  write_stats_record()
+22. └─ metabolomix/analysis/normalization_summary.py  evaluate()
+23.    └─ metabolomix/analysis/stats/normalization_check.py  internal_standard_check()
+24.    └─ metabolomix/analysis/stats/normalization_check.py  sensitivity()
+25.       └─ metabolomix/analysis/stats/preprocess.py  normalization_variants()
+26. └─ metabolomix/tools/stats_tools.py  _signal_groups()
+27.    └─ metabolomix/analysis/feature_search.py  merge_plan()
+28.    └─ metabolomix/analysis/signal_groups.py  groups_of()
+29.    └─ metabolomix/analysis/signal_groups.py  sum_study()
+30.       └─ metabolomix/analysis/stats/data.py  merge_feature_columns()
+31.    └─ metabolomix/analysis/stats/spec_v2.py  run_spec_v2()
+32.    └─ metabolomix/analysis/signal_groups.py  sum_rows()
+33.    └─ metabolomix/analysis/signal_groups.py  block()
+34. └─ metabolomix/tools/stats_tools.py  _write_compare_record()
+35.    └─ metabolomix/analysis/compare_table.py  record_tables()
+36.    └─ metabolomix/analysis/stats_records.py  write_stats_record()
 
 ## dataset_pca
 
@@ -107,7 +130,7 @@ QC/blank/unknown/standard・`include=false` を比較群に混ぜない。
 `matrix_inputs(prefer_latest=True)`（手順 2）が決め、無ければ既定の前処理で作って登録する（手順 3。前処理の記録も 1 件書く）。
 `group_levels` / `group_factors` は手順 5 が個体ごとの色分けの群に解くだけで、手順 4 の数字には効かない。結果は
 `ds.results[result_id]` と `ds.last_pca`（`kind="stat_pca"`）に置く（手順 6）。手順 7 の記録は親を行列の前処理の記録にして
-`reports/stats/` へ追記する（書けなくても PCA は成功）。図（`dataset_plot` の `pca` / `loadings`）は `tool_helpers.stat_pca_rows`
+`reports/stats/` へ追記し、隣にスコアとローディングの全量の表（手順 8）を書く（書けなくても PCA は成功）。図（`dataset_plot` の `pca` / `loadings`）は `tool_helpers.stat_pca_rows`
 （スコア）と `plots/pca_loadings.dataset_features`（`kept_features` のローディング）が `stat_pca` の記録を読む。
 
 1. metabolomix/tools/stats_tools.py  dataset_pca()
@@ -117,6 +140,7 @@ QC/blank/unknown/standard・`include=false` を比較群に混ぜない。
 5. └─ metabolomix/analysis/stats_results.py  unit_group_labels()
 6. └─ metabolomix/analysis/stats_results.py  register_pca()
 7. └─ metabolomix/tools/stats_tools.py  _write_pca_record()
+8.    └─ metabolomix/analysis/record_tables.py  pca_tables()
 
 ## dataset_overview
 
@@ -140,11 +164,14 @@ QC/blank/unknown/standard・`include=false` を比較群に混ぜない。
   数え、MS-DIAL の脂質クラスが決まった特徴はそのクラスへ移して `lipid_class_relabel` に数える。手順 23 の `class_facts()` が
   どちらも段の最後の事実にする）
 
+比較を回したら、`analysis/normalization_summary.py` の `evaluate()` が `dataset_compare` と同じ正規化の確かめ（内部標準の行と、
+`analysis/stats/preprocess.py` の `normalization_variants()` で正規化だけ替えた同じ対比）を計算し、手順 21 の `quality_facts()` が
+品質の段の最後の事実にする（記録の隣に表 `sensitivity`）。
 比較と PCA は `make_current=False` で `ds.results` に置き、直近（`last_differential` / `last_pca`）は動かさない。事実の組み立ては
 `analysis/overview.py`（手順 6・11・19・21〜24）。概観は `ds.results[ovw_…]`（`kind="overview"`、手順 25）と `reports/stats/`
-（step=overview、親は前処理の記録、手順 26）に残す。`top_n` を上限に下げたときの注記は `tools/overview_tools.py` の `_cap_note()`
-（多群なら概観の群〔手順 6〕と行列〔手順 3〜5 の `matrix_id`〕を名指しした `dataset_compare(groups=..., matrix_id=...,
-output_path=...)` を挙げる）。
+（step=overview、親は前処理の記録、手順 26。比較を回したら中の比較の全行の表 `rows` / `ftests` を `compare_table.record_tables()`
+で隣に書く）に残す。`top_n` を上限に下げたときの注記は `tools/overview_tools.py` の `_cap_note()`（全行は記録の表で、多群なら
+概観と同じ F の母集団の `ftests`）。
 
 1. metabolomix/tools/overview_tools.py  dataset_overview()
 2. └─ metabolomix/tools/overview_tools.py  build_overview_payload()
@@ -220,7 +247,7 @@ TSV の契約は `docs/output_format/dataset.md` の 11.4。
 4. ├─ [目標照合] metabolomix/mztab/polarity.py  dataset_polarity()
 5. │  ├─ metabolomix/console/job_manager.py  load_job()
 6. │  └─ metabolomix/console/output_collector.py  read_adduct_polarity()
-7. ├─ [目標照合] metabolomix/analysis/feature_search.py  normalize_targets()（種の目標に同位体の標識があれば `analysis/msms_rules.py` `isotope_labelled()` で見て `FEATURE_TARGET_INVALID`）
+7. ├─ [目標照合] metabolomix/analysis/feature_search.py  normalize_targets()（種の目標に同位体の標識があれば `analysis/msms_rules.py` `isotope_labelled()` で見て `FEATURE_TARGET_INVALID`。質量の窓 `mz_window` は `analysis/mass_calibration.py` `calibration_of()` の較正から `window()` で引く）
 8. │  └─ metabolomix/analysis/feature_search.py  theoretical_mz()
 9. ├─ [目標照合] metabolomix/analysis/feature_search.py  match_target()
 10. │  └─ metabolomix/analysis/feature_search.py  _identity()（SME の付加体は綴りでなく組成で比べる: `msdial/adducts.py` `same_adduct()`。種の目標の SME・SML の名前は MS/MS の合否と同じ `analysis/msms_rules.py` `name_lipid_species()` で読む）
@@ -235,39 +262,51 @@ TSV の契約は `docs/output_format/dataset.md` の 11.4。
 19. │  ├─ [最後の結果なし] metabolomix/analysis/alignment_qc.py  find_split_pairs()
 20. │  ├─ [パスあり] metabolomix/analysis/alignment_qc.py  read_qc_file()
 21. │  └─ metabolomix/analysis/alignment_qc.py  usable_merge_groups()
-22. ├─ [merge_split=true] metabolomix/analysis/feature_search.py  merged_feature_stats()
-23. │  ├─ metabolomix/analysis/feature_search.py  feature_stats()
-24. │  └─ metabolomix/analysis/feature_search.py  merged_results()
-25. │     ├─ metabolomix/analysis/feature_search.py  merged_dataset()
-26. │     │  └─ metabolomix/analysis/alignment_qc.py  merge_matrix_columns()
-27. │     └─ metabolomix/analysis/feature_search.py  retest_merged()
-28. │        ├─ metabolomix/analysis/stats/data.py  from_dataset()
-29. │        ├─ metabolomix/analysis/stats/data.py  merge_feature_columns()
-30. │        ├─ metabolomix/analysis/stats/spec_v2.py  run_spec_v2()
-31. │        └─ metabolomix/analysis/stats_results.py  as_two_group()
-32. ├─ [DomainError（select_results、統計を付けるときの merge_plan・merged_feature_stats が送出）] metabolomix/tools/_contrast_choice.py  contrast_envelope()
-33. ├─ metabolomix/analysis/feature_search.py  result_summaries()
-34. ├─ metabolomix/analysis/result_state.py  dataset_fingerprint()
-35. └─ metabolomix/tools/dataset_analysis_tools.py  _curation_note()
-36.    ├─ metabolomix/curation/apply.py  arf2_for_mztab()
-37.    └─ metabolomix/curation/apply.py  flags_for_arf2()
+22. ├─ metabolomix/analysis/signal_groups.py  groups_of()
+23. ├─ [merge_split=true] metabolomix/analysis/feature_search.py  merged_feature_stats()
+24. │  ├─ metabolomix/analysis/feature_search.py  feature_stats()
+25. │  └─ metabolomix/analysis/feature_search.py  merged_results()
+26. │     ├─ metabolomix/analysis/feature_search.py  merged_dataset()
+27. │     │  └─ metabolomix/analysis/alignment_qc.py  merge_matrix_columns()
+28. │     └─ metabolomix/analysis/feature_search.py  retest_merged()
+29. │        ├─ metabolomix/analysis/stats/data.py  from_dataset()
+30. │        ├─ metabolomix/analysis/stats/data.py  merge_feature_columns()
+31. │        ├─ metabolomix/analysis/stats/spec_v2.py  run_spec_v2()
+32. │        └─ metabolomix/analysis/stats_results.py  as_two_group()
+33. ├─ [DomainError（select_results・merged_feature_stats が送出）] metabolomix/tools/_contrast_choice.py  contrast_envelope()
+34. ├─ metabolomix/analysis/feature_search.py  result_summaries()
+35. ├─ [統計あり] metabolomix/tools/dataset_analysis_tools.py  _group_sums()
+36. │  ├─ metabolomix/analysis/feature_search.py  retest_merged()
+37. │  │  └─ metabolomix/analysis/signal_groups.py  summed_prepared()
+38. │  └─ metabolomix/analysis/signal_groups.py  sum_rows()
+39. ├─ metabolomix/analysis/signal_groups.py  block()
+40. ├─ metabolomix/analysis/result_state.py  dataset_fingerprint()
+41. └─ metabolomix/tools/dataset_analysis_tools.py  _curation_note()
+42.    ├─ metabolomix/curation/apply.py  arf2_for_mztab()
+43.    └─ metabolomix/curation/apply.py  flags_for_arf2()
 
 - `include_statistics=false` では `select_results` と統計の枝（`feature_stats` 〜 `result_summaries`）を通らない。
 - `select_results` は `dataset_compare` の結果（`compare` の記録）を対比ごとに 2 群の形に広げる（対比が複数なら ID は
   `result_id#contrast_id`、交互作用は除く）。`feature_stats` の行の `detected_units_a` / `detected_units_b` / `presence_p` /
   `detection_driven` は `as_two_group` が結果の行から写したもの。
-- `merge_split=true`: 目標照合は候補を数える前（`match_target` の前）に `merge_plan` を呼び、`match_target(merged_from=merge_map(...))`
-  が組を 1 つの候補（残す ID）として数え、その組だけを戻り値の `merge_split` に写す。窓検索は統計を付けるときだけ呼ぶ。検定の
+- `merge_split=true`: どちらの検索も最初に `merge_plan` を呼ぶ（`alignment_qc` の割れの組だけ。較正の幅と RT で重なるだけの
+  スポットは足さない）。目標照合は `match_target(merged_from=merge_map(...))` が組を 1 つの候補（残す ID）として数え、
+  その組だけを戻り値の `merge_split` に写す。同じ信号の組（`signal_groups.groups_of`。見せる組で、異性体も入る）は行の `signal_group` 列と
+  戻り値の `signal_groups` に、統計があれば `_group_sums` が組の和で比較をやり直した値（`retest_merged(sum_groups=...)`。正規化の係数は元の比較の行列のもの＝`summed_prepared`）を添える。検定の
   やり直し（`retest_merged`）は、結果の spec で `stats/data.py` `from_dataset()` → `merge_feature_columns()` →
   `spec_v2.run_spec_v2()` → `as_two_group()` を通す。
 - `estimate_rt_offset` は RT のずれを測るだけで判定には当てない（当てるのは `rt_offset_min` を渡したときの `match_target`）。
   目標照合の `rt_offset_min` は `normalize_targets` が `rt_min` のある目標にだけ足し、どの目標にも足されなければツールが `notes` に
   書く。
-- 効かない引数は誤りにせず `notes` に書くだけ: 窓検索の `ppm_offset` / `rt_offset_min`（照合には通さず、形は検める）、目標照合の
-  `sort="intensity"`、`merge_split=false` と一緒の `alignment_qc_path`（読まない）。
-- `select_results` と、統計を付けるときの `merge_plan`（窓検索）・`merged_feature_stats` が送出した `DomainError` は、ツールが
+- 質量の窓は較正（`analysis/mass_calibration.py` `calibration_of()`。データセットに 1 度測って覚える）で決まり、目標の `ppm` は
+  `normalize_targets` が受けて使わない（ツールが `notes` に書く）。廃止した引数 `ppm_offset` は、MCP の呼び出しなら
+  `core/retired_arguments.py` `install()` が外して `notes` に書く。
+- 効かない引数は誤りにせず `notes` に書くだけ: 窓検索の `rt_offset_min`（照合には通さず、形は検める）、目標照合の
+  `sort="intensity"`、`merge_split=false` と一緒の `alignment_qc_path`（読まない）。`alignment_qc_path` と `merge_split` は統計が
+  無くても同じ信号の組に効くので、統計の無い窓検索でも効かない引数ではない。
+- `select_results` と `merged_feature_stats` が送出した `DomainError` は、ツールが
   それぞれの呼び出しの直後に `contrast_envelope` で封筒にする（対比を省いた曖昧さなら `needs_input`〔`argument="contrast_id"`〕、
-  未知の対比や `FEATURE_MERGE_UNAVAILABLE` などは `mztab_error`）。目標照合が照合の前に呼ぶ `merge_plan` の誤りは、目標の誤りと
+  未知の対比や `FEATURE_MERGE_UNAVAILABLE` などは `mztab_error`）。最初に呼ぶ `merge_plan` の誤りは、目標の誤りと
   同じく直に `mztab_error`。
 - `rule.targets` の表示用の丸め（理論 m/z を 4 桁）は `_rule_targets()` で、`rule_hash` はその前の値から作る。
 
@@ -294,8 +333,8 @@ TSV の契約は `docs/output_format/dataset.md` の 11.4。
 
 ## dataset_export_evidence_bundle
 
-全特徴量と候補の根拠と、試料ごとの値と検出を v3 バンドルへ保存する（意味は `docs/output_format/reanalysis.md` の 10）。
-15 列の TSV（`dataset_export_differential`）は変えない。`result_id` を省けば直近の差次的結果（`ds.last_differential`）。対比は
+全特徴量と候補の根拠と、試料ごとの値と検出を v4 バンドル（evidence-v4）へ保存する（意味は `docs/output_format/reanalysis.md` の 10）。
+差の書き出しの契約の TSV（`dataset_export_differential`）は変えない。`result_id` を省けば直近の差次的結果（`ds.last_differential`）。対比は
 書き出しと同じ選び方（省いて 2 群の対比が複数なら `needs_input`）。`features.tsv` の `q_value` と `significant` は書き出しと同じく
 契約の BH の q（`as_two_group(contract_q=True)`）で、`manifest.json` の `comparison.correction` はいつも `BH`。比較の補正が BH で
 なければ `comparison.p_adjust_method` と `q_value_source` を足す。探索専用のデータセットも断らず、manifest の最上位と `comparison`

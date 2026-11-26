@@ -736,63 +736,44 @@ def test_overview_drift_held_note_without_the_sample_table_names_both_sources():
 
 def test_overview_cap_note_points_to_a_recovery_path_that_exists(tmp_path):
     """上限に下げた注記の全行の引き方は比べ方に合わせる（最終の確かめ）。比較を回さなかった概観（群が 1 つ）は
-    result_ids.compare を案内しない（無い ID を探させない）。多群の上位は F の q の順なので、対比ごとの書き出しでなく
-    dataset_compare(output_path=...) の F 検定の表（.ftests）を案内する。"""
+    引き方を書かない（無い表を探させない）。多群の上位は F の q の順なので、概観の記録の F 検定の表（ftests）を案内する。"""
     _install(_ds(groups=("C",)), tmp_path)
     single = _ov(top_n=30)
     assert "compare" not in single["result_ids"]
     assert single["notes"] == ["top_n=30 は上限の 20 に下げた（戻り値を肥大させない）。"]
+    assert "tables" not in single["record"]               # 比較を回していないので表も無い
 
     _install(_ds(groups=("C", "T", "U"), per_group=5), tmp_path)
     multi = _ov(top_n=30)
     assert "compare" in multi["result_ids"]
     (note,) = multi["notes"]
-    assert "ftests" in note and "f_q" in note and 'dataset_compare(groups=["C", "T", "U"], matrix_id="mx_' in note
+    assert 'table="ftests"' in note and "f_q" in note and "read_report" in note
     assert "dataset_export_differential" not in note
+    assert set(multi["record"]["tables"]) == {"rows", "ftests", "sensitivity"}
 
 
-def test_overview_cap_note_call_reproduces_the_overview_f_ranking_after_a_preprocess(tmp_path):
-    """多群の注記の呼び出しを書いたとおりに回すと、概観と同じ F の母集団・f_q の F 検定の表になる（最終の確かめ）。
+def test_overview_record_ftests_are_the_overview_f_ranking(tmp_path):
+    """概観の記録の F 検定の表は、概観の中の比較（既定の前処理の行列・全群）の F の母集団・f_q そのもの（最終の確かめ）。
 
-    概観はいつも既定の前処理の行列で比べるが、matrix_id を省いた dataset_compare はこのハンドルで dataset_preprocess が
-    最後に作った行列を使う。先に dataset_preprocess を回しておくと、群だけを渡した呼び出しは別の行列（別の母集団・
-    別の順位）になるので、注記は概観の行列と全群を名指しする。"""
-    import re
-    from pathlib import Path
-
-    from metabolomix.tools.stats_tools import dataset_compare, dataset_preprocess
+    先に dataset_preprocess を回しておいても、概観は既定の前処理の行列で比べ、その表を記録に添える（別の行列で比べ直さない）。"""
+    from metabolomix.tools.reports import read_report
+    from metabolomix.tools.stats_tools import dataset_preprocess
 
     ds = _install(_ds(groups=("C", "T", "U"), per_group=5), tmp_path)
     pre = json.loads(dataset_preprocess(normalize="none", max_qc_rsd=None, max_d_ratio=None))
     assert pre["status"] == "success", pre
     out = _ov(top_n=30)
-    (note,) = out["notes"]
-    found = re.search(r"dataset_compare\(groups=(\[[^\]]*\]), matrix_id=(\"[^\"]+\"), output_path=\.\.\.\)", note)
-    assert found, note
-    groups, matrix_id = json.loads(found.group(1)), json.loads(found.group(2))
-    assert matrix_id != pre["matrix_id"] and matrix_id in out["state"]
-    assert "省くと" in note and "dataset_preprocess が最後に作った行列" in note
-
-    def ftests(**kw):
-        target = tmp_path / f"rest_{len(list(tmp_path.glob('rest_*.tsv')))}.tsv"
-        body = json.loads(dataset_compare(output_path=str(target), **kw))
-        assert body["output"]["written"] is not False, body
-        lines = Path(body["output"]["ftests_path"]).read_text(encoding="utf-8").splitlines()
-        head = lines[0].split("\t")
-        rows = [dict(zip(head, line.split("\t"))) for line in lines[1:]]
-        return body, {r["feature_id"]: float(r["f_q"]) for r in rows if r["kind"] == "omnibus" and r["f_q"]}
-
-    body, got = ftests(groups=groups, matrix_id=matrix_id)
-    assert body["matrix_id"] == matrix_id and body["matrix_source"] == "matrix_id"
+    got = json.loads(read_report(analysis_id=out["record"]["record_id"], table="ftests", limit=500))
+    lines = got["rows"].splitlines()
+    head = lines[0].split("\t")
+    rows = [dict(zip(head, line.split("\t"))) for line in lines[1:]]
+    table = {r["feature_id"]: float(r["f_q"]) for r in rows if r["kind"] == "omnibus" and r["f_q"]}
     engine = ds.results[out["result_ids"]["compare"]]["engine"]
     want = {o["feature_id"]: o["f_q"] for o in engine["omnibus"] if o.get("f_q") is not None}
-    assert want and set(got) == set(want)
+    assert want and set(table) == set(want)
     for fid, q in want.items():
-        assert got[fid] == pytest.approx(q, rel=1e-8, abs=1e-300)
-    # matrix_id を省くと直近の前処理の行列（注記が言う違い）
-    other, other_q = ftests(groups=groups)
-    assert other["matrix_source"] == "latest_preprocess" and other["matrix_id"] == pre["matrix_id"]
-    assert other_q != got
+        assert table[fid] == pytest.approx(q, rel=1e-8, abs=1e-300)
+    assert got["meta"]["matrix_id"] != pre["matrix_id"]
 
 
 def _block_ds(*, replicate=True, subject=False, seed=0):

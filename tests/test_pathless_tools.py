@@ -73,7 +73,7 @@ def test_pathless_tools_do_not_fall_back_after_close(tmp_path, monkeypatch):
     handle = _open(paths)
     # 閉じた後に落ちうる先: 昔の探索先だった data/ に同名のファイルを置く。
     data = tmp_path / "data"
-    data.mkdir()
+    data.mkdir(exist_ok=True)   # 設定のフォルダ（tmp_path）の data/handles にハンドルの記録が先にありうる
     for suffix in (".arf2", ".dcl"):
         shutil.copy(paths["arf2"].with_suffix(suffix), data / f"AlignmentResult_x{suffix}")
     monkeypatch.setenv("LIPIDMIX_DATA_DIR", str(data))

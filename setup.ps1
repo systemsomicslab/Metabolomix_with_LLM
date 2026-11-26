@@ -15,8 +15,12 @@
 
 .PARAMETER NoUv
   uv があっても使わず、標準の venv + pip で作る（検証用）。
+
+.PARAMETER ConfigPath
+  読む設定ファイル（lipidmix.local.toml）。配布の写し（scripts/deploy.ps1）が開発の木のものを渡す。
+  渡すと雛形を写さず、.mcp.json と貼り付け断片に LIPIDMIX_CONFIG を書く。
 #>
-param([switch]$Dev, [switch]$NoUv)
+param([switch]$Dev, [switch]$NoUv, [string]$ConfigPath)
 # 'Stop' にしない: Windows PowerShell 5.1 は native コマンドの stderr 出力を終了エラーにして
 # しまい、$LASTEXITCODE の確認や Fail の 1 行に届かないため。失敗は終了コードで判定する。
 $ErrorActionPreference = 'Continue'
@@ -64,5 +68,6 @@ if ($uv) {
     if ($LASTEXITCODE -ne 0) { Fail "pip install -r $lock が失敗しました。上の出力を確認してください。" }
 }
 
-& .\.venv\Scripts\python.exe scripts\setup_finish.py
+$finishArgs = @(if ($ConfigPath) { '--config'; $ConfigPath })
+& .\.venv\Scripts\python.exe scripts\setup_finish.py @finishArgs
 if ($LASTEXITCODE -ne 0) { Fail 'セットアップの確認で問題が見つかりました（上の出力）。' }

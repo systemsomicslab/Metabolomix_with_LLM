@@ -8,12 +8,18 @@
 - **spec は正規化して返す。** 既定値を埋め、未知のキーは拒否する。結果には正規化した spec と `rule_hash` が入る。
   `rule_hash` は正規化した spec からパスの欄（`path` / `matrix_path`）を除いて作る。入力のファイル（行列・群・共変量・
   注入順の TSV）は `input_fingerprint` に sha256 で入る。
-- **同じ spec・同じ入力なら同じ JSON。** 時刻や乱数の ID は結果に入れない（例外は `dataset_analysis_run` の戻り値の
-  `record` だけ。`output_path` の JSON には入らない）。
-- **大きな結果は `output_path` の JSON に書く。** キーは昇順で字下げなし。1 行に収まらない辞書・リストは要素ごとに改行し、
-  1 行は辞書のキーと区切りの `,` を含めて 1,000 字以下（数や文字列だけのリストは 1,000 字までずつ詰める。分けられない
-  1 つの値の行だけは超える）。`output_path` を省いて上限を超えても断らず、先頭の行だけを載せて `truncated: true` と
-  全件の数を返す（上限と並びは各節）。
+- **同じ spec・同じ入力なら同じ JSON。** 時刻や乱数の ID は結果に入れない（例外は戻り値の `record` だけ。結果の全量の
+  JSON には入らない）。
+- **統計を出すツール（`dataset_analysis_run`・`dataset_novel_candidates`・`dataset_mass_accuracy`）は記録と全行の表を書く。**
+  `dataset_claim_evidence` も呼ぶたびに記録（step `claim_evidence`、束の全量は表 `bundle`）を書く（`output_path` は写しの書き先）。
+  呼ぶたびに `reports/stats/` へ記録を 1 件書き、その隣に全行の表と結果の全量の JSON（表 `result`）を書く。戻り値は上限で
+  切っても断らず、先頭の行だけを載せて `truncated: true` と全件の数を返す（上限と並びは各節）。全行は
+  `read_report(analysis_id=record.record_id, table=...)` で読む（表の列と読み方は `dataset.md` の「統計の記録と全行の表」）。
+  統計のツールに `output_path` は無い。
+- **ほかのツールの大きな結果は `output_path` の JSON に書く。** 全量の JSON（記録の表 `result` も同じ書き方）はキーが昇順で
+  字下げなし。1 行に収まらない辞書・リストは要素ごとに改行し、1 行は辞書のキーと区切りの `,` を含めて 1,000 字以下
+  （数や文字列だけのリストは 1,000 字までずつ詰める。分けられない 1 つの値の行だけは超える）。`output_path` を省いて上限を
+  超えても断らず、先頭の行だけを載せて `truncated: true` と全件の数を返す。
 - **効かない設定は誤りにしない。** 書いても使われない設定（recipe の `steps` に無い段の設定、`merge_split=false` の
   `alignment_qc`、ols でない検定の共変量、`rt_min` の無い主張の `rt_offset_min` など）は捨てて `notes` に理由を書き、
   正規化した spec にも `rule_hash` にも入れない。例外: analysis-spec.v1 の次の設定は `notes` に書くが spec と `rule_hash` に
@@ -52,47 +58,73 @@
 - **ハンドルどうしも別の状態。** 同じ入力を開き直すと読み込み済みのもの（`reused_base`）を使い回すが、ハンドルには
   複製が渡り、片方の前処理はもう片方に見えない。読み込みが読んだ・探したファイル（入力・`.dcl` などの付随ファイル・
   ライブラリ・ジョブの記録と実効メソッド・後から置かれうる `.arf` の候補）の size か更新時刻が変われば読み直す。
-- **並行と直列。** ハンドルを渡した呼び出しはサーバの別スレッドで回り、別のハンドルどうしは並行。同じハンドルへの
-  呼び出しは 1 本ずつ（到着順は保証しない）。ハンドルを渡さない呼び出しも、直近のハンドルがあればそのハンドルの
-  呼び出しとして並ぶ（途中で `load_dataset` が直近を切り替えても、始めたときのハンドルで最後まで動く）。
-  - 順番は最長 25 秒待つ。それでもハンドルが空かなければ**何もせず** `HANDLE_BUSY`（`details.dataset_handle`・`waited_s`。
-    持っているのが長い道具の仕事なら `details.job_id` / `tool` / `running_s` / `next` と `required_tools: ["job_status"]`）。
-    `job_status(job_id)` で仕事の終わりを待ってから、同じ呼び出しをし直す。`HANDLE_BUSY` を返した呼び出しが後で効く
-    ことはない。
-  - 上限があるのはロックの待ちだけで、道具の走る時間には上限が無い。25 秒の内にハンドルを取れた呼び出しは、
-    クライアントの中継が 36〜60 秒ほどで打ち切っても、サーバでは最後まで動いて効く（行列の登録や結果の記録は残り、
-    `matrix_id` を省いた後の `dataset_compare` / `dataset_pca` はその行列を使う）。状態を変える呼び出しが打ち切られたら、
-    し直す前に `dataset_status(view="results")` などで効いたかを確かめる。
+- **並行と直列。** どの道具の呼び出しもサーバの別スレッドで回り（イベントループを塞がない。r2 の 10）、別のハンドル
+  どうしは並行。同じハンドルへの呼び出しは 1 本ずつ（到着順は保証しない）。ハンドルを渡さない呼び出しも、直近の
+  ハンドルがあればそのハンドルの呼び出しとして並ぶ（途中で `load_dataset` が直近を切り替えても、始めたときの
+  ハンドルで最後まで動く）。
+  - 順番は最長 15 秒待つ。それでもハンドルが空かなければ**何もせず** `HANDLE_BUSY`（`details.dataset_handle`・`waited_s`。
+    持っている呼び出しが分かれば `details.job_id` / `tool` / `running_s` / `next` と `required_tools: ["job_status"]`）。
+    `job_status(job_id)` で終わりを待ってから、同じ呼び出しをし直す。`HANDLE_BUSY` を返した呼び出しが後で効く
+    ことはない。長い道具（`pathway_project` / `dataset_homolog_check`）だけは断らず、ハンドルが空くまで待つ（受付番号を
+    返してあるので、その間の `job_status` は `queued_behind` で前の仕事を名指す）。
+  - 道具の走る時間には上限が無い。20 秒で終わらない呼び出しは受付番号を返し（次の「受付番号」）、サーバで最後まで
+    動いて効く（行列の登録や結果の記録は残り、`matrix_id` を省いた後の `dataset_compare` / `dataset_pca` はその行列を
+    使う）。結果は `job_status` で引く。
   - `dataset_close` も、仕事が走っているハンドルは閉じずに `HANDLE_BUSY`（仕事は止めない）。2 つのハンドルを取る
-    `dataset_merge_polarities` も同じ封筒で、待つのは 2 本合わせて最長 25 秒（`details.dataset_handle` は空かなかったほう）。
-- **上限。** `lipidmix.local.toml` の `[server] max_dataset_handles`（既定 8。1 未満は 1）。`load_dataset` がハンドルを
-  1 本使う（前のものは閉じずに残る）。超えると `DATASET_HANDLE_LIMIT` で止め、古いハンドルを閉じない。寿命は
-  `dataset_close` か、サーバの終了まで。
-- **受付番号。** `load_dataset` は最長 `wait_seconds`（既定 20。0〜30 秒。範囲の外は丸めて `wait_seconds_note`）待ち、
-  終わらなければ読み込みを続けたまま `{"status": "loading", "load_id": "ld_…"}` を返す。`dataset_load_status(load_id)` は
-  読み込み中なら `status: "loading"`、終われば `load_dataset` の戻り値そのもの（1 時間覚える）。`load_id` を省くと、
-  受付番号を渡し済みで結果を渡していない読み込み（自分の `wait_seconds` の中で待っている呼び出しのものは除く）が
-  1 本ならそれ、2 本以上なら `needs_input`（受付の一覧つき）、無ければ `missing_state`。`wait_seconds`（既定 0）を
-  渡すと最長 30 秒まで終わりを待つ。受付番号を返した後に別のハンドルが直近になっていたら直近にせず、`current: false` を
-  付ける。上限は読み込み中の受付も 1 本と数える。
-- **長い道具の受付番号。** `pathway_project` と `dataset_homolog_check` も `wait_seconds`（既定 20。0〜30 秒）を持ち、
-  その中で終わらなければ仕事を続けたまま `{"status": "running", "job_id": "job_…", "tool", "dataset_handle", "next"}` を
-  返す（`dataset_handle` はその仕事のハンドルで、ハンドルなしの仕事には付かない。同じハンドルで先の長い仕事を待って
-  いれば `queued_behind: {job_id, tool}`）。ロックは仕事が終わるまで仕事が持つ（ほかの呼び出しは「並行と直列」のとおり
-  `HANDLE_BUSY`。後から呼んだ長い道具の仕事だけは、受付番号を返してからロックを待つ）。
-  - 結果は `job_status(job_id, wait_seconds)`: 走っている間は `status: "running"`・`dataset_handle`・`elapsed_s`、終われば
-    道具の戻り値（JSON のオブジェクトなら先頭に `job_id` と `dataset_handle` を足す）。
+    `dataset_merge_polarities` も同じ封筒で、待つのは 2 本合わせて最長 15 秒（`details.dataset_handle` は空かなかったほう）。
+- **ハンドルは読み込みの指定（r2 の 8）。** `load_dataset` で開いたハンドルは、入力（入口・パス・極性・アダプタ・値の欄）・
+  試料の表（`dataset_set_sample_metadata`）・除外（`dataset_exclude`）・種別・同定の判定し直し・前処理の手順（今の行列の
+  設定・群の上書き・除外）・比較の spec と PCA の指定を、設定ファイルのフォルダの `data/handles/<ID>.json`
+  （`lipidmix.handle.v1`。研究室のライブラリのパスは書かない）に残す。データセット・行列・結果はそのキャッシュ。
+  - **上限はメモリの上限。** `lipidmix.local.toml` の `[server] max_dataset_handles`（既定 8。1 未満は 1）はメモリに置く
+    データセットの数。超えたら古く使ったハンドルを黙って追い出し（ハンドルは閉じない。ID はそのまま使える）、次にその
+    ハンドルを使うときに記録から読み直す（同じ手順で作り直すので、行列と結果は同じ ID・同じ数字に戻る。作り直せなかった
+    ものは `load_notes` に書いて飛ばす）。読み直した呼び出しの戻り値には、その読み込みの注記を `reload_notes`
+    （`{dataset_handle, n, first, note}`。注記が無ければ付かない）で添える。閉じたハンドルの記録は書き戻さない（閉じる前から
+    走っていた呼び出しの後片付けでも）。定量の派生のハンドルは記録が無く追い出せないので、上限に数えない（数えると上限を
+    埋め、ほかのチャットに自分のハンドルを閉じさせることになる）。使用中のハンドル（と記録の無いハンドル）しか無くて空けられない
+    ときは `DATASET_HANDLE_LIMIT`（待って呼び直すか、上限を上げる。閉じるよう勧めず、ほかのハンドルの ID も並べない）。
+  - **再起動の後も同じ ID。** サーバを起動し直しても、ID を `dataset_handle` に渡せば記録から読み直す（`load_dataset` を
+    呼び直さない。呼び直すと別のハンドルになる）。入力が記録の後に変わっていれば（データの指紋が違う）読み直さずに
+    `DATASET_HANDLE_STALE`（今のデータで続けるなら `load_dataset` で開き直す）、入力が無くなっていれば読み込みの誤り
+    （`details.dataset_handle` つき）。`library_load` で明示に読んだライブラリは記録しない（データセットが覚えた
+    ライブラリだけを開き直す）。
+  - **閉じなくてよい。** `dataset_close` は記録ごと消す（その ID はもう使えない）。二度と使わないときだけ閉じる。
+- **暗黙の直近は 1 つのときだけ（r2 の 8）。** `dataset_handle` を省いた MCP の呼び出しが使うのは、このサーバで開いて
+  いるハンドル（追い出したものも数える）がちょうど 1 つで、それが直近（`load_dataset` が開いたもの）のときだけ。2 つ
+  以上か、ただ 1 つが直近でなければ、何もせずに `needs_input`（`field` / `argument` は `dataset_handle`。選択肢の label は
+  入力の名前・極性・種別、直近には「（直近に読み込んだもの）」）を返す。直近が別の解析の読み込みで切り替わったことに
+  気づかずに、別のデータへ書く（陽の報告が陰のフォルダに入る）のを防ぐため。報告（`write_report`）・目的
+  （`record_objective`）の frontmatter の `handle`（`dataset_handle`・`input`・`polarity`）と、図（`save_figure`）の上端の
+  1 行にも、どのデータのものかを書く。
+- **受付番号（r2 の 10）。** どの道具も、呼び出しから 20 秒で終わらなければ仕事を続けたまま受付番号を返す。待つ秒数は
+  道具が決め、引数は無い（古い手順書の `wait_seconds` は外して、戻り値の `notes` に使っていないと書く）。
+  - `load_dataset` は `{"status": "loading", "load_id": "ld_…", "next"}`。`dataset_load_status(load_id)` は読み込みが
+    終わるのを最長 20 秒待ち（終わればすぐ返す）、読み込み中なら `status: "loading"`、終われば `load_dataset` の戻り値
+    そのもの（1 時間覚える）。`load_id` を省くと、受付番号を渡し済みで結果を渡していない読み込み（自分の待ちの中で
+    待っている呼び出しのものは除く）が 1 本ならそれ、2 本以上なら `needs_input`（受付の一覧つき）、無ければ
+    `missing_state`。受付番号を返した後に別のハンドルが直近になっていたら直近にせず、`current: false` を付ける。
+    上限は読み込み中の受付も 1 本と数える。
+  - ほかの道具は `{"status": "running", "job_id": "job_…", "tool", "dataset_handle", "note", "next"}`（`dataset_handle` は
+    その仕事のハンドルで、ハンドルなしの仕事には付かない。同じハンドルで先の仕事を待っていれば
+    `queued_behind: {job_id, tool}`）。ロックは仕事が終わるまで仕事が持つ（ほかの呼び出しは「並行と直列」のとおり
+    `HANDLE_BUSY`）。
+  - 結果は `job_status(job_id)`: 終わるのを最長 20 秒待ち（終わればすぐ返す）、走っている間は `status: "running"`・
+    `dataset_handle`・`elapsed_s`、終われば道具の戻り値（JSON のオブジェクトなら先頭に `job_id` と `dataset_handle` を
+    足す）。
   - `job_id` を省くと、受付番号を渡し済みで結果を渡していない仕事が 1 本で、それが直近のハンドルかハンドルなしの
     仕事ならそれ。直近でないハンドルの仕事 1 本や 2 本以上なら `needs_input`（選択肢の label にハンドル）、無ければ
     `missing_state`。
   - 知らない番号は `JOB_NOT_FOUND`（終わって 1 時間を過ぎた・件数の上限で古いものから捨てた・サーバが再起動した。
-    道具を呼び直す）。走っている受付が上限なら、長い道具が `JOB_LIMIT`（`details.running` と `max_entries`。
-    `job_status` でどれかが終わるのを待って呼び直す）。道具が `DomainError` 以外で止まれば、その結果（道具の戻り値か
-    `job_status`）が `JOB_FAILED`（`details.exception` は例外の種類だけ。本文はサーバのログ）。
+    道具を呼び直す）。走っている受付が上限（64）なら、道具が `JOB_LIMIT`（`details.running` と `max_entries`。
+    `job_status` でどれかが終わるのを待って呼び直す）。受付番号を返した後に道具が止まれば、`job_status` の結果が誤りの
+    封筒（`DomainError` はその封筒、ほかは `JOB_FAILED`。`details.exception` は例外の種類だけ。本文はサーバのログ）。
+    20 秒の中で止まれば、その呼び出しの誤り（包む前と同じ）。
 - **ハンドルを見失う条件。** 閉じた・無いハンドルを渡した呼び出しは `DATASET_HANDLE_NOT_FOUND`（`details.open_handles` に
   開いているハンドル）で、直近や別のハンドルへは落ちない。ハンドルが無くなるのは:
   (1) `dataset_close` で閉じた（戻り値の `source` が閉じたものの入口の種類・入力の名前・極性）、
-  (2) サーバのプロセスが終わった・再起動した（`server_update` の後、クライアントの再接続で起動し直したときも）、
+  (2) 記録が無い（設定ファイルの場所が変わった。サーバの再起動だけでは無くならない。定量の派生など記録の無いハンドルは
+  再起動で無くなる）、
   (3) 読み込みが受付の後に失敗した（ハンドルは登録されない）、
   (4) 別のサーバのプロセスで開いた（既定の stdio では MCP クライアント（Claude Desktop・Claude Code の各セッション・
   WebUI など）ごとにプロセスが 1 本起き、登録簿はプロセスごとに別。ハンドルを受け渡せるのは同じプロセスにつないだ
@@ -126,7 +158,6 @@
 | `summary` | 特徴・試料の数、定量種別、検出状態、同定の内訳、出所の裏取り、読み込みの注記（行の配列） |
 | `sample_counts` | `{groups, roles, n_ungrouped}`: 群（Class ID）ごと・役割ごとの試料数と、群の宣言が無い試料の数。`groups` と `n_ungrouped` は統計に入る試料だけを数え、シートの `include=false` の試料は `excluded_by_sheet`（シートの群 → 件数。無ければ鍵ごと無い）に分ける（`dataset_status` の要約と同じ。`excluded_by_dataset_exclude` は `dataset_status` にだけ出る） |
 | `overview` | `overview=True` のときだけ。最初の概観（[dataset.md](dataset.md) §11.9） |
-| `wait_seconds_note` | `wait_seconds` を 0〜30 秒に丸めたときだけ |
 | `next` | 次の一手の例（3 行。最初が `dataset_overview()`） |
 
 ライブラリは、データセットが同定に使ったものの記憶（`library_record`。[library.md](library.md)）から引く。実体の sha256 を
@@ -144,7 +175,7 @@
 
 **この節の前半（表と欄）は v1。** v2（統計エンジン）は §2.1。`dataset_analysis_run` は `spec.schema` で振り分ける。
 
-`dataset_analysis_run(spec, dataset_handle=None, output_path=None)`。名前つきの解析（`analyses`）を並べる（感度解析は
+`dataset_analysis_run(spec, dataset_handle=None)`。名前つきの解析（`analyses`）を並べる（感度解析は
 同じ spec の別の解析）。
 
 ```json
@@ -185,10 +216,12 @@
 | `correction` | `bh` | `bh`・`none` |
 | `bh_population` | `matrix` | `matrix`（その解析の行列で検定できた全特徴）・`reported`（報告する特徴だけ）・`annotated`（SME のある特徴 = `ds.feature_candidates` に候補のある特徴だけ）。検定できない特徴は母集団に入れない。`annotated` の母集団の外の特徴は報告しても `q` は null。まとめた特徴は元のどちらかに SME があれば母集団に入る。外部の行列では `correction=bh` の解析に `annotated` は使えない（`ANALYSIS_SPEC_INVALID`。`correction=none` なら `notes` に書いて進む） |
 | `thresholds` | すべて `null` | `p`・`q` は「未満」、`fc` は `|log2fc| ≥ log2(fc)`。null の閾値は見ない |
+| `min_detected_fraction` | `0.5` | 量を判定できるかの下限（統計エンジンの比較と同じ規則）。どちらかの群で実検出（gap-fill でない）の割合がこれ未満の特徴は量の比較として出さない（行の効果・平均・統計量・p・q・CI を null、`status="not_quantified"`・`reason="quantity_not_judgeable"`。補正の母集団に入れない）。効果は検出の比較（`detected_*`・`detection_fisher_p`）。検出の情報が無い入力（外部の行列・検出状態の無いデータセット）と `aggregate` の行には効かない（解析の `quantity_rule.applied=false` と理由。外部の行列では `rule_hash` にも入れない）。`null` で見ない（論文が埋め値ごと比べた方法をそのまま再現するとき） |
 
-**割れたスポットのまとめ（`features.merge_split`、既定 true）。** 真なら recipe の前（定量行列と検出状態を読んだ直後）に、
-§9 の `merge_groups`（互いに最も近い mergeable な組。常に 2 スポット）を試料ごとの大きい方の値（NaN は無視）の 1 列に
-まとめる。列の ID は受け持ちの多い側（同数なら小さい ID。§9）、検出状態は「どちらかで検出」。recipe はまとめた行列に
+**同じ信号のまとめ（`features.merge_split`、既定 true）。** 真なら recipe の前（定量行列と検出状態を読んだ直後）に、
+割れの組を試料ごとの大きい方の値（NaN は無視）の 1 列にまとめる。まとめるのは §9 の `merge_groups`（互いに最も近い
+mergeable な組）だけで、`mztab` トピック 13.8 の「同じ信号の組」の `co_eluting`（較正の幅と RT で重なるだけ）と異性体は
+まとめない（`alignment_qc` が分けた組を素通りしない）。列の ID はその組の受け持ちの多い側（同数なら小さい ID。§9）。検出状態は「どれかで検出」。recipe はまとめた行列に
 当たる（`bh_population=matrix` の母集団もまとめた後の数）。
 
 - 組は `features.alignment_qc` に渡した `dataset_alignment_qc` の JSON から、無ければその場で `find_split_pairs`（既定の値）を
@@ -271,23 +304,28 @@
 
 | 欄 | 意味 |
 |---|---|
-| `status` / `reason` | `tested`・`not_testable`（`insufficient_finite_values`・`zero_variance`・`rank_deficient`・`no_residual_degrees_of_freedom`・`test_statistic_not_finite`）・`not_in_matrix`（recipe の篩で落ちた） |
+| `status` / `reason` | `tested`・`not_testable`（`insufficient_finite_values`・`zero_variance`・`rank_deficient`・`no_residual_degrees_of_freedom`・`test_statistic_not_finite`）・`not_quantified`（`quantity_not_judgeable`。`min_detected_fraction` を下回る群がある）・`not_in_matrix`（recipe の篩で落ちた） |
 | `group_ref` / `group_test` | 群の名前（比較の向き） |
 | `n_ref` / `n_test` | 検定に使った値の数（変換後に有限なもの。OLS は共変量の欠測で除いた後） |
 | `mean_ref` / `mean_test` | 行列の値（変換前）の算術平均 |
 | `fc_test_over_ref` / `log2fc_test_over_ref` | `fold_change` の定義の倍率と、その log2。**正なら test が高い** |
 | `statistic` / `p` / `q` | t（student・welch・ols）か U（mannwhitney）、両側 p、BH の q |
 | `beta_log2` | OLS の群の係数（変換後の尺度。log2 なら log2 の差） |
+| `effect` / `ci_low` / `ci_high` / `ci_unavailable_reason` | 検定の効果とその 95% CI（**変換後の尺度**。student・welch は平均の差、mannwhitney は Hodges–Lehmann の推定〔対差の中央値〕と順位の区間〔Moses〕、ols は群の係数＝`beta_log2`）。`fold_change` の倍率の区間ではない。区間が作れなければ null と理由（`too_few_units_for_rank_ci` など） |
 | `direction` | `test_higher` / `ref_higher`（OLS は `beta_log2`、ほかは FC の向き） |
 | `meets_thresholds` | 与えた閾値をすべて満たすか（閾値が無ければ null）。**再現の判定ではない** |
 | `merged_from` | 割れた 2 スポットをまとめた特徴だけ、まとめた特徴 ID（先頭が `feature_id` = 残した ID）。ほかは null（TSV では `;` 区切り） |
 | `detected_reference` / `detected_test` | 検定に入れた群の試料のうち、検出された（gap-fill でない）数。まとめた特徴は「どちらかのスポットで検出」の試料を数える。外部の行列・検出状態の無いデータセット・`aggregate` の行・`not_in_matrix` の行は null。群の試料数は `n_ref` / `n_test` ではなく群の `members`（値が欠けた試料も入る） |
 | `detection_fisher_p` | 検出の有無の 2×2 に対する Fisher の正確検定の両側 p（上の 2 欄が null なら null） |
 | `constant_in_group` | 一方の群の**読んだ値**（割れのまとめの後・recipe の前。recipe に補完の段があれば補完の直後＝後の正規化・ドリフト補正の前の値）で、観測の値が 2 つ以上あり、すべて同じ（相対の丸めの誤差の内）なら、その群の名前（TSV では `;` 区切り。両群なら 2 つ）。ほかは null。観測の値は `transform="log2"` なら有限の正値（0 だけの群は印を付けない。その行は検定できない）、`none` なら有限の値（0 も値）。recipe の後の値では探さない。統計エンジンの `constant_in_group` と同じ規則（`spec_statistics.constant_columns`）。埋め値（`half_min`・LOD など）の印で、検定の値も判定も変えない。行の最後の欄 |
+| `quantity_judgeable` | 両群で実検出の割合が `min_detected_fraction` 以上か（false の行は量の比較の欄が null）。規則を当てない解析（`quantity_rule.applied=false`）と `not_in_matrix` の行は null |
 | `detection_driven` | 差が値の大小より検出の有無から来ているか。高い側の群（`direction`）の検出が群の試料数の半分未満か、低い側の群の検出が 0 なら true。`status` が `tested` で `direction` のある行だけ（ほかは null。一方の群の平均がちょうど 0 で変換も補完も無い行は向きが決まらず null）。判定（`meets_thresholds` など）は変えない |
 
 解析ごとに `matrix`（`n_features_in`（まとめた後、recipe の前）・`n_features_out`（recipe の後）・段ごとの報告 `steps`）、
-`bh_population_n`、`detection_available`（検出の例数を出せたか）・`n_detection_driven`・`n_constant_in_group`（要約のみ）、
+`quantity_rule`（`{min_detected_fraction, applied, n_not_judgeable, reason?}`。`reason` は当てなかった理由 `disabled`・`aggregate`・
+`detection_not_in_matrix`）、`bh_population_n`、`q_interpretation`（`correction=bh` のとき。行列の全特徴より狭い母集団〔注釈の無い特徴がある `annotated`・行列の
+一部だけの `reported`〕なら `reproduction_only`、ほかは `discovery_fdr`。`correction=none` は null）と `bh_population`（`{name, n,
+n_features_matrix, narrowed_by, feature_ids}`。ID は先頭 20 件、全量は結果の JSON）、`detection_available`（検出の例数を出せたか）・`n_detection_driven`・`n_constant_in_group`（要約のみ）、
 集約なら `aggregate`（和: `members`・`summed`・`dropped`、まとめがあれば `merged_from`、寄与 `contributions` と
 `n_samples_for_shares`。比: `numerator`・`denominator`・`dropped`）、OLS なら `covariate_excluded_samples`。
 
@@ -306,13 +344,13 @@
 （外部の行列では `merge_split` は hash に入らない）。
 
 **戻り値（v1）。** `{status, schema, rule_hash, merge_split: {enabled, source, n_groups_used, n_groups_skipped, groups_hash},
-input_fingerprint, input_read?, comparison, group_ref, group_test, output_path?, analyses, correlate?, record, notes?, note}`。
-`analyses[]` は解析ごとの要約（`n_rows`・`n_tested`・`n_meets_thresholds`・`n_constant_in_group` ほか）。`output_path` を
-省けば解析ごとに行を TSV（`rows`。上の行の欄の順）で返し、**50 行を超える解析は p の小さい順の先頭 50 行だけ**を載せる
-（`truncated: true`・`rows_order: "p_ascending"`。`n_rows` は全件。p が null の行は後ろ。断らない）。`correlate` の行も TSV で、
-50 を超えれば先頭だけ（`truncated`）。全量は `output_path` の JSON。
+input_fingerprint, input_read?, comparison, group_ref, group_test, analyses, correlate?, record, notes?, note}`。
+`analyses[]` は解析ごとの要約（`n_rows`・`n_tested`・`n_not_judgeable`・`quantity_rule`・`n_meets_thresholds`・`n_constant_in_group` ほか）と、行の TSV（`rows`。
+上の行の欄の順）。**50 行を超える解析は p の小さい順の先頭 50 行だけ**を載せる（`truncated: true`・`rows_order: "p_ascending"`。
+`n_rows` は全件。p が null の行は後ろ。断らない）。`correlate` の行も TSV で、50 を超えれば先頭だけ（`truncated`）。全行は記録の
+表（解析 ID の表〔`feature_id name id_evidence` ＋行の欄〕と、全量の JSON `result`）。
 
-集約の要約（`analyses[].aggregate`）は `output_path` の有無によらず、載せたリストごとに件数 `n_<名前>`（`n_members`・
+集約の要約（`analyses[].aggregate`）は、載せたリストごとに件数 `n_<名前>`（`n_members`・
 `n_summed`・`n_dropped`・`n_merged_from` のうち載るもの。和なら `n_contributions` も）を持ち、リストをそれぞれ自分の長さで
 断らずに切る:
 
@@ -323,7 +361,7 @@ input_fingerprint, input_read?, comparison, group_ref, group_test, output_path?,
 - 切ったものに `<名前>_truncated: true`（切らなければ false）。`notes` は切ったものだけを名指す（寄与の並べ替えは寄与を
   切ったときだけ書く）。
 
-切るのは戻り値の要約だけで、`output_path` の JSON・`rule_hash` は全メンバーのまま。
+切るのは戻り値の要約だけで、記録の全量の JSON（表 `result`）・`rule_hash` は全メンバーのまま。
 
 **記録（v1・v2 とも）。** 呼ぶたびに `reports/stats/<record_id>.json` を 1 件書く（`lipidmix.stats-record.v1`、`step:
 "analysis_run"`。`record_id` は時刻と乱数で、呼び直しても上書きしない）。`inputs` はハンドルの身元（`dataset_handle`・
@@ -358,13 +396,13 @@ input_fingerprint, input_read?, comparison, group_ref, group_test, output_path?,
 |---|---|---|
 | `input` | `{"source": "dataset"}` | `source` はデータセットだけ。`exclude_samples` / `exclude_features`（空でない文字列のリスト。重複は順序を保って落とす）と `group_overrides`（試料 → 群）は**この spec に書いたものだけ**が効く（下の「自己完結」） |
 | `preprocess` | 上の値 | `dataset_preprocess` の引数と同じ設定。`drift.mode` は `auto` / `on` / `off`、足切りは `null` でその足切りを行わない、`normalize.method` は `auto` / `none` / `tic` / `median` / `pqn`。任意の `drift.loess_degree`（`1` 既定 / `2`）と `normalize.features` / `normalize.exclude_features`（正規化の係数を求める特徴 ID）は `dataset_preprocess` の `loess_degree` / `normalization_features` / `normalization_exclude_features` と同じで、既定の値なら spec に現れない。`normalize.method="none"` の `features` / `exclude_features` と `drift.mode="off"` の `loess_degree` は捨てて `notes`、空の `features` は書かないのと同じ。`injection_columns` は個体のまとめの鍵から外す試料の表の列（取得日・注入番号など注入ごとに違う属性）。不正なら `ANALYSIS_SPEC_INVALID`（`details.field` が `preprocess.` で始まる） |
-| `design` | `{"factors": ["group"], "covariates": [], "block": null}` | `factors`（重複のない文字列。`group`・`batch` か、試料の表の列名。sample-manifest v2 の後ろに足した因子の列も使える。交互作用の対比は 2 因子のモデルだけ）・`covariates`（`{name, type: numeric \| categorical, reference?}`）・`block`（`"subject_id"` など） |
+| `design` | `{"factors": ["group"], "covariates": [], "block": null}` | `factors`（重複のない文字列。`group`・`batch` か、試料の表の列名。sample-manifest v2 の後ろに足した因子の列も使える。交互作用の対比は 2 因子のモデルだけ）・`covariates`（`{name, type: numeric \| categorical, reference?}`。`name` は因子と同じ引き方で、注入順 `injection_order`（試料の表の注入順の欄。個体にまとめた単位は注入の平均）も使える）・`block`（`"subject_id"` など） |
 | `comparisons` | 必須 | 対比のリスト。`{id, factor, reference, test, at?}`（`at` は他の因子の水準で層別）か、交互作用 `{id, kind: "interaction", factors: [2 因子], levels: {因子: [基準, 比較]}}`。`id` は英数字と `_ . -` で重複不可 |
-| `analyses[].kind` | 必須 | `compare` / `composition` / `pca` / `plsda`。`analysis_id` は重複不可 |
+| `analyses[].kind` | 必須 | `compare` / `composition` / `pca` / `plsda`。`analysis_id` は重複不可（大文字小文字の違いだけも不可）。記録の表の名前になるので、`result` と、別の解析 ID に `.` でつながる ID（`x` と `x.ftests`）も断る（v1 も同じ） |
 | compare / composition | | `test`（既定 `moderated_t`。`welch` / `student` / `mannwhitney` は 1 因子・共変量なし・ブロックなしだけ）・`effect_size`（`log2_mean_difference` 既定 / `arithmetic_mean_ratio`）・`bh_population`（`matrix` 既定 / `annotated` / `reported`。`reported` は `reported_feature_ids` が要る。ほかの母集団で書いた `reported_feature_ids` は捨てて `notes`）・`p_adjust`（多重比較の補正。`bh` 既定 / `bonferroni` / `holm` / `none`。`q` はこの方法の値。既定の `bh` は正規化した spec に書かない＝明示しても同じ hash）・`verdict.q`（既定 0.05）・`verdict.equivalence_fc`（既定 1.2）・`min_detected_fraction`（既定 0.5）・`allow_confounded`（既定 true。完全交絡でも比べて `confounding` と行の `confounded` に印を付ける。false なら完全交絡で `STATISTIC_CONFOUNDED`。正規化した spec にいつも書く） |
 | pca | | `scaling`（`autoscale` 既定 / `pareto`）・`n_components`（既定 5）・`impute`（`half_min` 既定 / `knn` / `none`） |
 | plsda | | PLS 判別分析。クラスは `design.factors` の水準の組（cell。`classes` に cell 名を並べて絞れる。2 つ以上）。`n_components`（既定 2）・`scaling`（`autoscale` 既定 / `pareto`）・`impute`（`half_min` 既定 / `knn` / `none`）・`cv_folds`（層化グループ k 分割の数。既定 7、2 以上。上限は独立な単位＝グループの数）・`n_permutations`（並べ替え検定の回数。既定 200、1 以上。10000 を超えれば 10000 に下げて `notes`。正規化した spec と `rule_hash` も 10000）・`seed`（分割と並べ替えの乱数。既定 0） |
-| `primary` | compare / composition が 1 つならそれ | 2 つ以上あるときは必須（`ANALYSIS_SPEC_INVALID`）。pca / plsda は選べない |
+| `primary` | compare / composition が 1 つならそれ | 2 つ以上あるときは必須（`ANALYSIS_SPEC_INVALID`）。名指しならどの解析（pca / plsda も）でもよい（報告の主役の印で、計算は変えない） |
 
 **自己完結（再現のための規則）。** v2 は `dataset_exclude` の除外を読まない。spec の `input` に無い除外がデータセットに
 あれば、結果の `warnings` に `{"code": "dataset_exclusions_not_in_spec", "n_samples", "n_features"}`（効いていない除外の件数）。
@@ -414,7 +452,9 @@ hash なので種別によらず同じ（同じ spec でも `lipid` では数字
 **戻り値は要約だけ。** `{status, schema: "analysis-result.v2", rule_hash, matrix_id, input_fingerprint: {dataset_hash,
 sample_table_hash}, primary, warnings, analyses, record}`（`record` は §2 の「記録」）。`analyses[]` は解析ごとの要約:
 
-- compare: `n_rows`・`n_tested`・`verdicts: {changed, unchanged, inconclusive}`・`n_q_below`（`q ≤ 閾値`）・`test`・`warnings`・
+- compare: `n_rows`・`n_tested`・`verdicts: {changed, unchanged, inconclusive}`・`verdict_reasons`（判定の理由ごとの件数。多い順）・
+  `n_not_judgeable`（量を判定できず量の比較として出さなかった行。`quantity_not_judgeable`）・`n_q_below`（`q ≤ 閾値`。これらは全対比の
+  合計で、対比が 2 つ以上なら対比ごとの同じ件数を `by_contrast`〔対比 ID → 件数〕に）・`test`・`warnings`・
   `confounding`（群とバッチの交絡 `{batch_status, by_contrast}`）・`p_adjust_method`、要因の F があれば `factorial`（効果ごとの
   `{df1, n_tested, n_q_below}`）。
 - composition: compare の欄に `tables`（`clr` / `absolute` ごとの同じ件数）・`class_label_kind`・`n_classes`、`lipid` なら
@@ -427,21 +467,28 @@ sample_table_hash}, primary, warnings, analyses, record}`（`record` は §2 の
 - plsda: `classes`（cell → 個体数）・`n_units`・`n_features`・`scaling`・`imputation`・`n_components`・`r2x_cum`・`r2y_cum`・
   `q2_cum`・`q2`・`cv`・`permutation`・`vip_top`（VIP の上位 10）・`warnings`。
 
-pca と plsda は行を持たない。長い一覧は切る。全量（行・CI・事前分布・交絡の表・PCA のスコア）は `output_path` の JSON。
-`output_path` を省けば行を TSV で返し（列は `contrast_id feature_id status reason log2fc ci_low ci_high p q verdict`、
-composition は先頭に `table` 列）、**50 行を超える解析は p の小さい順の先頭 50 行だけ**を載せる（`truncated: true`・
-`rows_order: "p_ascending"`・`notes`。断らない）。`rule_hash` は正規化した spec の hash、`matrix_id` は前処理の入力と設定の hash（同じなら同じ ID）。
+pca と plsda は行を持たない。長い一覧は切る。全量（行・CI・事前分布・交絡の表・PCA のスコア）は記録の表 `result`（JSON）で、
+compare の全行は解析 ID の表（`dataset_compare` の全行の表と同じ列。F 検定は `<解析 ID>.ftests`）、composition は
+`<解析 ID>.clr` / `<解析 ID>.absolute`。戻り値は行を TSV で返し（列は `contrast_id feature_id status reason log2fc ci_low ci_high
+rules_out_up_fc rules_out_down_fc auc p q verdict verdict_reason detected_reference n_units_reference detected_test n_units_test
+presence_q`。検出の例数は量を判定できない行の効果の読み先。composition は先頭に `table` 列）、**50 行を超える解析は p の小さい順の先頭 50 行だけ**を載せる（`truncated: true`・
+`rows_order: "p_ascending"`・`notes`。断らない）。compare の要約は `analysis_id`・`kind` の次に `ruled_out_change`（対比ごとの
+「この比較で否定できる変化の大きさ」の分布。`dataset.md` §11.2）、`p_adjust_method` の次に `bh_population`（q の読み方
+`q_interpretation` と母集団の素性。ID の一覧は先頭 20 件）。`rule_hash` は正規化した spec の hash、`matrix_id` は前処理の入力と設定の hash（同じなら同じ ID）。
 
-**`analysis-result.v2` の全量（`output_path` の JSON）。** `{schema, spec（正規化後）, rule_hash, input_fingerprint, matrix_id,
+**`analysis-result.v2` の全量（記録の表 `result` の JSON）。** `{schema, spec（正規化後）, rule_hash, input_fingerprint, matrix_id,
 preprocess: {steps, warnings, subject_source}, primary, analyses: [{analysis_id, kind, result}]}`。`result` は kind ごとに次の
 スキーマ。
 
 - **`stats-compare.v1`**（compare）: `{matrix_id, test（実際に使った検定名）, effect_size_definition: {name, description},
-  ci_level, p_adjust_method, verdict_rule: {q_threshold, equivalence_fc, equivalence_log2}, bh_population: {name,
+  ci_level, p_adjust_method, verdict_rule: {q_threshold, equivalence_fc, equivalence_log2}, ruled_out_change, bh_population: {name,
   n_by_contrast, p_adjust_method, q_interpretation}, presence, prior, design, group_n, subject_source, confounding,
-  warnings, rows, omnibus, factorial}`。
-  - `q_interpretation`: `discovery_fdr`（`p_adjust=bh` で `matrix` / `annotated`）・`fwer`（`bonferroni` / `holm`）・
-    `unadjusted`（`none`）・`reproduction_only`（`reported`。報告した特徴だけの補正で、探索の FDR ではない）。
+  warnings, rows, omnibus, factorial}`。`ruled_out_change` は対比ごとの `{n_tested, n_changed, n_with_ci, n_without_ci, fc_quantiles,
+  equivalence_fc, n_within_equivalence}`（分布は `changed` でない検定した行だけ。`dataset.md` §11.2）。
+  - `q_interpretation`: 実際に補正した集合で決まる。母集団がデータの全特徴（前処理の足切りの後の行列）より狭ければ（`input.exclude_features`・
+    注釈の無い特徴がある `annotated`・行列の一部だけの `reported`）方法によらず `reproduction_only`（探索の FDR ではない）。
+    狭めていなければ `discovery_fdr`（`p_adjust=bh`）・`fwer`（`bonferroni` / `holm`）・`unadjusted`（`none`）。`bh_population` は
+    ほかに `n_features_matrix`・`narrowed_by`・`excluded_feature_ids`・`feature_ids`（`dataset.md` §11.2）。
   - `omnibus`: cell が 3 つ以上のときの全 cell の F 検定の行 `{feature_id, f, f_p, f_q, df1, df2}`（無ければ null）。`df2` は
     `df_prior + df_residual` で、事前分布の自由度が ∞ なら `"inf"`（F の参照分布は χ²(df1)/df1 の極限）、F を計算していない
     行では null。
@@ -457,28 +504,36 @@ preprocess: {steps, warnings, subject_source}, primary, analyses: [{analysis_id,
     `constant_in_group`（埋め値の疑いの cell の一覧。cell の個体の**読んだ値**＝注入ごとの値（ドリフト補正・正規化・反復の
     まとめの前）の有限の正値が 2 注入以上あり、すべて同じ（相対の丸めの誤差の内）なら挙げる。v1 と同じ規則。無ければ null。
     判定は変えず、件数を警告 `constant_in_group` に出す）・`confounded`（その対比が群とバッチの完全交絡か。評価できなければ
-    null）・`log2fc`（正なら test が高い）・`se`（log2fc の標準誤差。順位の検定・算術平均の比では null）・`ci_low` / `ci_high`・
-    `ci_unavailable_reason`・`statistic` / `df` / `p`・`mean_reference` / `mean_test`（個体ごとの前処理後の線形値の算術平均。
+    null）・`log2fc`（正なら test が高い。`mannwhitney` は Hodges–Lehmann の推定）・`se`（log2fc の標準誤差。算術平均の比は
+    デルタ法、順位の検定では null）・`ci_low` / `ci_high`（どの検定にも。順位の検定は Moses の区間、算術平均の比はデルタ法）・
+    `ci_unavailable_reason`・`rules_out_up_fc` / `rules_out_down_fc`（`2^ci_high` / `2^-ci_low`。CI が否定する増加・減少の
+    倍率。CI が無ければ null）・`auc`（個体の分離 P(test > reference) + 0.5·P(同じ)。Mann–Whitney の U ÷ 両群の数の積。
+    量で比べた単純な対比の行だけ、ほかは null）・`statistic` / `df` / `p`・`mean_reference` / `mean_test`（個体ごとの前処理後の線形値の算術平均。
     単純な 2 群の対比だけ、交互作用は null）・`q`・`presence_p` / `presence_q`（検出の有無そのものの検定）・`verdict`・
     `verdict_reason`。
 - **判定（`verdict`）は 3 値**で、規則は機械的: `changed`＝検定でき、`q ≤ verdict.q`。`unchanged`＝`q` が閾値を超え、95% CI が
   同等の範囲（`|log2fc| < log2(equivalence_fc)`）に完全に収まる。それ以外はすべて `inconclusive`（差があるともないとも言えない。`verdict_reason`:
   `not_tested` / `quantity_not_judgeable` / `outside_bh_population` / `no_ci` / `neither`）。**「有意でない」は「変わって
   いない」ではない**: `q` が大きいだけでは `unchanged` にならない。n が小さい・ばらつきが大きいときの大半は `inconclusive`。
-  論文を再現したかの判定ではない。
+  どの大きさまでを否定できたかは行の `rules_out_*` と要約の `ruled_out_change`。同等の幅の既定 1.2 倍を残す理由は
+  `dataset.md` §11.2。論文を再現したかの判定ではない。
 - **`stats-pca.v1`**（pca）: `{matrix_id, scaling, log2: true, imputation, n_fit, unit_ids, qc_ids, scores: {units, qc},
   explained_variance_ratio, loadings, kept_features}`。軸は生体の個体だけで決め、QC は同じ軸へ**投影**する。欠測は PCA の
   ためだけに補い（`imputation`）、行列は変えない。
 - **`stats-plsda.v1`**（plsda）: `{matrix_id, factors, classes: {cell: 個体数}, y_coding, n_units, unit_ids, scaling,
   imputation, n_features, n_features_dropped_constant, n_components_requested, n_components, r2x_cum, r2y_cum, q2_cum, q2,
   cv: {method: "stratified_group_kfold", group_by, n_groups, class_groups, folds, seed, scaling_within_fold: true,
-  q2_definition: "1 - PRESS/TSS"}, permutation: {n, n_finite, p, statistic: "q2", scheme, min_attainable_p,
-  q2_null_mean, q2_null_q95}, vip: [{feature_id, vip}]（降順）, scores: {unit_ids, values}, warnings}`。成分数・交差検証の
+  q2_definition: "1 - PRESS/TSS"}, permutation: {method, n, n_requested, n_labelings, n_finite, p, statistic: "q2", scheme,
+  min_attainable_p, q2_null_mean, q2_null_q95}, vip: [{feature_id, vip}]（降順）, scores: {unit_ids, values}, warnings}`。成分数・交差検証の
   Q2・並べ替え検定の p を必ず返す（R2Y やスコアの分離だけでは過学習と区別できない）。
   - Q2 は層化グループ k 分割で、分割ごとに学習の個体だけで欠測補完（half_min の最小値または KNN の近傍）・
     特徴の選択・中心・尺度を決めて予測した `1 − PRESS/TSS`（`q2_cum` は成分
-    1〜A それぞれ、`q2` は A 成分）。並べ替え検定はクラスの札を入れ替えて同じ分割で Q2 を出し直した帰無分布で
-    `p = (1 + #{Q2_perm ≥ Q2}) / (1 + n)`。
+    1〜A それぞれ、`q2` は A 成分）。並べ替え検定はクラスの札を入れ替えて同じ分割で Q2 を出し直した帰無分布から。
+    **入れ替えで作れる札の並び（`n_labelings`）が `n_permutations` 以下か 1,000 以下なら、すべて数え上げた正確な p**
+    （`method: "exact"`。`p = #{Q2_並び ≥ Q2} / n_labelings`。観測の並びも 1 つ。`n` は数え上げた並びの数で、
+    `n_requested` の回数より多いことも少ないこともある）。多ければ `n_permutations` 回の無作為な入れ替えで
+    `p = (1 + #{Q2_perm ≥ Q2}) / (1 + n)`（`method: "monte_carlo"`）を `min_attainable_p` で下から抑える（無作為な入れ替えの
+    p は、並びが少ないと正確な p が取りえない値を下回りうるため）。どちらも p は `min_attainable_p` を下回らない。
   - **分割と並べ替えは独立な単位（グループ）で行う**: `design.block` があればその値、無ければ `subject_id`、それも無い単位は
     1 つずつ（`cv.group_by` = block の名前 / `subject_id` / `unit`、`n_groups`、クラスごとのグループ数 `class_groups`）。分割は
     同じグループの単位を同じ分割に入れ、グループをクラスの組で層化して配る。分割数と成分数の上限はグループの数で決まる。
@@ -593,7 +648,10 @@ preprocess: {steps, warnings, subject_source}, primary, analyses: [{analysis_id,
 
 戻り値は `verdict`・`checks` のほかに、`target_rank`（目標の候補の順位。無ければ null）と `top1_is_target`（1 位が目標か。
 `target_in_top_rank` は `top_rank` 位までなら pass するので、1 位かはこの欄で読む）。`spot_id` のスポットに MS-DIAL の注釈が
-あれば、`library_match_feature` と同じ `msdial_name`・`msdial_rank`・`top_differs_from_msdial`（library.md §14.6）。候補の表
+あれば、`library_match_feature` と同じ `msdial_name`・`msdial_rank`・`top_differs_from_msdial`（library.md §14.6）。`spot_id` で
+判定し、目標が今の同定と同じ物質なら `identity_update`（`{feature_id, id_evidence, name, rule_hash, changed: true}`。`qualified` は
+`msms_matched`、`not_qualified` は `msms_low_score`。名前と InChIKey は MS-DIAL のまま）。別の物質を目標にした `qualified` は同定を
+変えず `{feature_id, id_evidence, name, changed: false, other_candidate_matched: {name, inchikey, rank}, note}`（identity.md §12.7）。候補の表
 （`candidates`、TSV）の列は `rank name formula inchikey adduct delta_ppm total_score matched_peaks_count
 fragment_matches_excl_precursor`（`delta_ppm` は `(測定 − 参照) / 参照 × 1e6`、`fragment_matches_excl_precursor` は合否と
 同じ規則＝強度の下限つきで数える。`library_match_feature(detail=true)` の同じ名前の列も既定は同じ下限 0.01 で、使った下限を
@@ -715,7 +773,8 @@ MS/MS が無い・候補が無いときは検査をせずに `not_evaluable`（�
 ## 7. 証拠の束（claim-evidence.v1）
 
 `dataset_claim_evidence(spec, dataset_handle, output_path)`。1 主張について、走らせ直しと照合・候補の網羅の走査を 1 つの
-JSON にまとめる。
+JSON にまとめる。呼ぶたびに `reports/stats/` へ記録（step `claim_evidence`）を書き、束の全量を記録の表 `bundle` に置く（戻り値の
+`record`）。`output_path` を渡せば同じ JSON の写しをそこにも書く。
 
 spec:
 
@@ -728,10 +787,8 @@ spec:
  "max_candidates": 50}
 ```
 
-- `ppm_offset`（任意）は質量の窓の中心のずれ。形と帯の規則は `dataset_feature_search` と同じ
-  （`{"default": 0.0, "bands": [{"max_mz": 200, "offset": -8.0}]}`。中心は実測 − 理論の ppm、帯は理論 m/z が `max_mz` 未満の
-  最初の帯）。既定の特徴と `scan` の全変種に効き、**窓の幅（`scan.ppm`）は変えない**。渡したときだけ `rule.ppm_offset` と
-  `rule_hash` に入る。形の誤りは `CLAIM_SPEC_INVALID`。
+- 質量の窓は `dataset_feature_search` と同じく、読み込んだデータの質量のずれの較正（§8）の中心と幅（`rule.target.mz_window`。
+  `rule_hash` に入る）。`ppm_offset` と `target.ppm` は受けるが使わず、`notes` に書く（誤りにしない）。
 - `rt_offset_min`（任意、分）は RT の窓の中心のずれ。`dataset_feature_search` の `rt_offset_min` と同じく中心を
   `rt_min + rt_offset_min` に置き `|RT − 中心| ≤ rt_tol_min` で見る（`mztab` §13.8）。既定の特徴と `scan` の全変種に効き、
   **窓の幅（`scan.rt_tol_min`）は変えない**。渡したときだけ（0 でも）`rule.rt_offset_min`・`rule.target.rt_offset_min`・
@@ -741,8 +798,9 @@ spec:
   `"target": {"lipid_species": "PC 18:3_16:1", "formula": …}`。`rule.target` に `lipid_species`（種のレベル）と
   `lipid_species_input` が載り、`rule_hash` は `lipid_species_input` を入れない（綴りの違う同じ種は同じ hash）。**束の既定の
   特徴は種のレベルの一致で選ぶので、分子種（どの鎖の組か）は確かめていない**。
-- `scan` の `ppm` × `rt_tol_min` の全組で目標照合を走らせ直す（`adduct_tiers` を渡すと付加体も広げる）。省略時は目標の
-  `ppm` / `rt_tol_min` の 1 組。
+- `scan` の `ppm` × `rt_tol_min` の全組で目標照合を走らせ直す（`adduct_tiers` を渡すと付加体も広げる）。`scan.ppm` は幅の
+  水準で、中心はどの水準も較正の中心（窓の `basis` は `scan`）。`scan.ppm` を省けば較正の幅だけ（`rule.scan.ppm` と
+  `scans[].ppm` は `"calibrated"`）、`scan.rt_tol_min` を省けば目標の `rt_tol_min`。
 - `msms.rules` は msms-rules.v1 から `target` を除いたもの（target は主張の InChIKey か脂質の種と分子式）。`msms.mz_tol_ppm`
   （任意、0 より大きい数）は前駆体の窓に重ねる ppm の絞り込み（`library_msms_qualify` と同じ）で、渡したときだけ `rule.msms`
   と `rule_hash` に入る。形の誤りは `CLAIM_SPEC_INVALID`。
@@ -752,13 +810,13 @@ spec:
 
 | 欄 | 意味 |
 |---|---|
-| `default_selection` | `target` をそのまま当てた目標照合（`dataset_feature_search` と同じ規則。ただし割れの組はいつも `find_split_pairs` を既定の閾値で回したもの。§9 の「最後の結果はハンドルに持つ」）。`status` が `resolved` なら `selected_feature_id` が規則で選んだ既定の特徴、決まらなければ `needs_input`（`reason`）。割れたスポットの組（§9 の `merge_groups`）は 1 つの候補として数え、`selected_feature_id` は残す ID、`merged_from` にその組（それ以外は null。走査も同じ）。`counts` は下の表（組は 1 つと数え、MS/MS の合否はどちらかのスポットが `qualified` なら 1） |
+| `default_selection` | `target` をそのまま当てた目標照合（`dataset_feature_search` と同じ規則。ただし割れの組はいつも `find_split_pairs` を既定の閾値で回したもの。§9 の「最後の結果はハンドルに持つ」）。`status` が `resolved` なら `selected_feature_id` が規則で選んだ既定の特徴、決まらなければ `needs_input`（`reason`）。割れの組（§9 の `merge_groups`。`dataset_feature_search` の `merge_split` と同じ。較正の幅と RT で重なるだけのスポットは入れない）は 1 つの候補として数え、`selected_feature_id` は残す ID、`merged_from` にその単位（それ以外は null。走査も同じ）。`counts` は下の表（組は 1 つと数え、MS/MS の合否はどちらかのスポットが `qualified` なら 1） |
 | `scans` | 走査ごとの判定（`counts` は `default_selection` と同じ意味）と、候補の特徴 ID |
-| `candidates` | 全走査の候補の和（特徴の並び順）。`evidence`（`sme_match` など、走査で見えたもの）・`adducts`・`scans`（どの走査で見えたか。組の片方だけが質量の窓に入ったときに足した相手は `merge_partner`）・`split`（下）・`msms`・`relations`。`msms` は spot_id = SMF_ID の照合の上位 `top`（`library_msms_qualify` の候補の表と同じ欄。`passes_dbs_cutoffs`・種の欄も同じ条件で）と `qualify`（`target_rank`・`top1_is_target` を含む）、使った前駆体の窓 `window`（`mz_tol`・`mz_window`・`mz_tol_ppm`）、スポットに MS-DIAL の注釈があれば `msdial_name`・`msdial_rank`・`top_differs_from_msdial`。ライブラリが無ければ `{"status": "no_library", "spectrum_available": ...}`。データセットの同定が LBM だけ（記憶が `lbm_only`）なら照合に使える MSP が無く、候補ごとに `{"status": "not_evaluable", "reason": "lbm_only", "spectrum_available": ...}`（理由の文は束の `msms_not_evaluable_reason` に 1 回だけ）。MS/MS が無い・索引の崩れはその `status`。`spectrum_available` は代表スペクトルの有無で、ライブラリの有無によらず spot を照会して決める: `true`=ある、`false`=照会して無かった（`not_found` で `reason` が `no_spectrum`）、`null`=分からない（`not_found` の `reason` `no_arf2` / `no_dcl`・`spot_not_found`・`dcl_precursor_mismatch`・`spot_id_not_integer`、ハンドルに `.arf2` / `.dcl` が無いとき） |
+| `candidates` | 全走査の候補の和（特徴の並び順）。`evidence`（`sme_match` など、走査で見えたもの）・`adducts`・`scans`（どの走査で見えたか。組の片方だけが質量の窓に入ったときに足した相手は `merge_partner`）・`split`（下）・`msms`・`relations`。`msms` は spot_id = SMF_ID の照合の上位 `top`（`library_msms_qualify` の候補の表と同じ欄。`passes_dbs_cutoffs`・種の欄も同じ条件で）と `qualify`（`target_rank`・`top1_is_target` を含む）、使った前駆体の窓 `window`（`mz_tol`・`mz_window`・`mz_tol_ppm`・`mz_center_ppm`）、スポットに MS-DIAL の注釈があれば `msdial_name`・`msdial_rank`・`top_differs_from_msdial`。ライブラリが無ければ `{"status": "no_library", "spectrum_available": ...}`。データセットの同定が LBM だけ（記憶が `lbm_only`）なら照合に使える MSP が無く、候補ごとに `{"status": "not_evaluable", "reason": "lbm_only", "spectrum_available": ...}`（理由の文は束の `msms_not_evaluable_reason` に 1 回だけ）。MS/MS が無い・索引の崩れはその `status`。`spectrum_available` は代表スペクトルの有無で、ライブラリの有無によらず spot を照会して決める: `true`=ある、`false`=照会して無かった（`not_found` で `reason` が `no_spectrum`）、`null`=分からない（`not_found` の `reason` `no_arf2` / `no_dcl`・`spot_not_found`・`dcl_precursor_mismatch`・`spot_id_not_integer`、ハンドルに `.arf2` / `.dcl` が無いとき） |
 | `truncated` | `max_candidates` で打ち切った候補の数（`output_path` を省いて候補を切った戻り値では意味が違う。下の「戻り値」） |
-| `notes` | 効かずに捨てた spec の設定とその理由（`rt_min` の無い `target` の `rt_offset_min`）。無ければ欄ごと無い |
+| `notes` | 効かずに捨てた spec の設定とその理由（`rt_min` の無い `target` の `rt_offset_min`・`ppm_offset`・`target.ppm`）。無ければ欄ごと無い |
 | `rule` / `rule_hash` | 正規化した spec とその hash。spec の `merge_split`（既定 true）は真のときだけ `rule` に載り、`rule_hash` には判定でまとめた組の hash も入る。目標は付加体の層を解決した正規化後のもの（層と理論 m/z が hash に入る。陽イオンで分子式を渡し `adduct_tiers` を省いた目標の既定の層は `dataset_feature_search` と同じで、`[M+CH3OH+H]+`・`[M+H-2H2O]+` を含む）、`msms` があれば既定を埋めた MS/MS の規則（§4）が hash に入る |
-| `merge_split` / `merge_groups_hash` | 割れの組を判定で 1 つの候補にしたか（spec の `merge_split`）と、その組（§9 の `merge_groups`）の hash（false なら null） |
+| `merge_split` / `merge_groups_hash` | 割れの組を判定で 1 つの候補にしたか（spec の `merge_split`）と、その組の hash（§9 の `merge_groups` の組の hash。false なら null） |
 | `input_fingerprint` | `dataset_hash`（データの指紋）・`library_sha256` |
 
 `counts`（`default_selection` と `scans[]`。どれも特徴の一意な件数）:
@@ -814,11 +872,30 @@ spec:
 `dataset_novel_candidates` の行の `ppm` も同じ理論 m/z から出し、同じ `theoretical_mz_source` を書く。根拠バンドル（§10）の
 `msdial_sme` 行の来歴には計算した値を写さない（`null`）。
 
-**許容幅は当てない**が、材料として帯ごとの `recommended_mz_tol_ppm` と全体の `recommended_tolerance`
-（`{n, basis, mz_tol_ppm, median_ppm, mad_ppm}`）を添える。幅は `ceil(|中央値| + 3 × MAD)`（MAD は中央値からの絶対偏差の中央値で、
-1.4826 は掛けない。1 ppm 未満にしない）。中心 0 の ±窓の幅で、中心をずらすなら中央値を `ppm_offset` に、`3 × MAD` を
-幅に分けて渡してよい。同定が 10 件未満なら `mz_tol_ppm`（帯は `recommended_mz_tol_ppm`）は null で、`recommended_tolerance` に
-`reason: too_few` と `min_n`。当てる先は `dataset_feature_search` の目標の `ppm`、`library_match_feature` の `mz_tol_ppm`。
+材料として帯ごとの `recommended_mz_tol_ppm` と全体の `recommended_tolerance`（`{n, basis, mz_tol_ppm, median_ppm, mad_ppm}`）を
+添える。幅は `ceil(|中央値| + 3 × MAD)`（MAD は中央値からの絶対偏差の中央値で、1.4826 は掛けない。1 ppm 未満にしない）で、
+中心 0 の ±窓に直したときの幅（`library_match_feature` の `mz_tol_ppm` を中心 0 で考えるときの目安）。同定が 10 件未満なら
+`mz_tol_ppm`（帯は `recommended_mz_tol_ppm`）は null で、`recommended_tolerance` に `reason: too_few` と `min_n`。照合に当てる
+のはこの勧めではなく、下の較正（`calibration`）。
+
+**質量のずれの較正（`calibration`、mass-calibration.v1。r2 の 4）。** 読み込みの後に 1 度、SME の rank 1 の同定の誤差を付加体の
+符号で極性に分け、理論 m/z の帯（`<200`・`200–400`・`400–800`・`≥800`）ごとに中心（中央値）と幅（`ceil(3 × 1.4826 × MAD)`、
+3 ppm 以上 15 ppm 以下）を測る。使うのは MS-DIAL が MS/MS の一致とした同定（`id_evidence` の `msms_matched`。判定し直しは
+見ない）だけで、次の順に最初に 10 件以上あるものを使う: 帯の一致（`basis: "band"`）→ 極性の一致（`basis: "polarity"`）→ 帯の
+rank 1 すべて（低スコア込み。`evidence: "all_rank1"`）→ 極性の rank 1 すべて（同）→ 中心 0・幅 10 ppm（`basis: "default"`）。
+幅が 15 ppm（`MAX_WIDTH_PPM`）を越えたら 15 ppm で切り、`capped_from_ppm` に元の幅。形は `{schema, by_polarity: {極性: {n,
+n_matched, bands: [{min_mz, max_mz, n, n_matched, center_ppm, width_ppm, basis, evidence?, capped_from_ppm?}]}}, notes?}`
+（読めない付加体の同定は `unknown` の極性。`notes` は低スコア込みの帯と上限に当たった帯）。照合の窓（`mz_window`）にも、
+低スコア込みの帯なら `evidence: "all_rank1"`、上限で切った帯なら `capped_from_ppm` が付く。`load_dataset` の要約に 1 行で出し、`dataset_mass_accuracy` が
+`calibration` に返す。この道具の `band_edges` と `subset` は見るための切り方で、較正を変えない。
+
+較正は次の照合に**自動で当たる**（引数で渡さない。`ppm` と `ppm_offset` の引数は無くした）: `dataset_feature_search` の目標照合と
+`rt_offset` の見積もり（`mztab` §13.8）・`dataset_claim_evidence` の既定の特徴と走査（§7）・`dataset_novel_candidates`（下）・
+キュレーションの質量の帯（`curation` トピックの `ppm_calibrated`）・`library_match_feature` / `library_msms_qualify` の
+`mz_tol_ppm` の絞り込みの中心（`query.mz_center_ppm`）。極性の分からない照合は、較正が 1 つの極性だけならそれを使う。分かっている極性に別の極性の較正は当てない（その極性の
+較正が無ければ既定の窓。較正が付加体の読めない同定だけ〔`unknown`〕なら、それを使う）。
+観測どうしを比べる照合（割れたスポットの `ppm`・特徴どうしの関係の `mz_tol`・別アダクトの取り違えの `adduct_isomer_ppm`）は
+系統的なずれが打ち消し合うので当てない。
 
 `subset`（既定 `rank1`）: `rank1` は `rank` 位の SME すべて。`msms_matched` はそのうち、MS/MS が参照スペクトルに照合された特徴
 （SML の `opt_global_spectrum_matched` が真。列は `mztab.md` §13.3。**研究室 MSP と LBM の同定を区別せず両方を数える**。偽・不明は
@@ -842,11 +919,15 @@ spec:
 試料ごとの m/z が無い（`.arf` を取り込めていない）ときは `{"status": "unavailable"}` だけ。ρ が 0 に近いことは「ずれが無い」では
 ない（単調でないだけのこともある。`per_injection` の `median_ppm` を見る）。
 
+**記録。** 呼ぶたびに `reports/stats/` へ記録（`step: "mass_accuracy"`。`settings` は `band_edges`・`rank`・`subset`、`summary` は
+戻り値）を 1 件書き、その隣に同定ごとの誤差の表 `rows`（`feature_id name id_evidence inchikey adduct theoretical_mz mz ppm`。
+`name` は SME の候補の名前、`id_evidence` は特徴の同定の証拠の水準）を書く（戻り値の `record`。`read_report(analysis_id=
+record.record_id, table="rows")` で読む）。
+
 `dataset_novel_candidates(spec)`（novel-candidates.v1）:
 
 ```json
 {"statistics": {"result_id": "res_..."},
- "ppm": {"default": 10.0, "bands": [{"max_mz": 200.0, "ppm": 10.0}]},
  "q_max": 0.05,
  "exclude": {"feature_ids": [], "inchikey_blocks": []}}
 ```
@@ -864,11 +945,12 @@ spec:
   `dataset_compare` の `result_id` で渡す）。割れのまとめは spec の `features.merge_split` / `features.alignment_qc` が決め、
   最後の結果は使わない。
 
-SME rank 1 の同定があり、|ppm| が帯の許容幅以内（`max_mz` 未満の最初の帯、無ければ `default`）で、q < `q_max` の特徴から除外を
-外した一覧（q の昇順。`ppm` の理論 m/z と `theoretical_mz_source` は `dataset_mass_accuracy` と同じ）。`dataset_compare` の
+SME rank 1 の同定があり、質量誤差が較正の窓に入り（その同定の付加体の極性・理論 m/z の帯の中心と幅で `|ppm − 中心| ≤ 幅`）、
+q < `q_max` の特徴から除外を外した一覧（q の昇順。`ppm` の理論 m/z と `theoretical_mz_source` は `dataset_mass_accuracy` と
+同じ）。正規化した規則に較正（`mass_calibration`。極性 → 帯）が入り、`rule_hash` に入る。`dataset_compare` の
 結果は、加えて判定 `verdict` が `changed` の行だけ（`q_max` が判定の q の閾値より大きくても、`inconclusive` の行は通らない）。
-analysis-spec.v1 の結果（判定を持たない）は q だけで選ぶ。行は `feature_id name inchikey adduct mz rt ppm group_ref group_test
-log2fc_test_over_ref p q direction merged_from`（JSON には `sme_feature_id` も）。論文の同定リストとは突き合わせない。
+analysis-spec.v1 の結果（判定を持たない）は q だけで選ぶ。行は `feature_id name inchikey adduct mz rt ppm ppm_calibrated group_ref group_test
+log2fc_test_over_ref p q direction merged_from`（`ppm_calibrated` は `ppm` から較正の中心を引いた値）（JSON には `sme_feature_id` も）。論文の同定リストとは突き合わせない。
 
 **割れたスポットは 1 候補に数える。** §9 の `merge_groups` の 2 スポットは 1 つの物質で、`feature_id` は残す ID（§9）、
 `merged_from` は 2 つの ID（残す ID が先頭）。統計はまとめた行列で検定し直した値（`statistics.result_id` では
@@ -884,8 +966,10 @@ analysis_spec では spec の `features.merge_split`）。**同定と質量誤�
 付けて `notes` に書く。戻り値と JSON の `merge_split` は `{enabled, source, n_groups}`（`n_groups` はまとめた組の数。`source` は
 `alignment_qc`（ファイル）・`last_alignment_qc`（ハンドルの最後の結果）・`find_split_pairs`（その場））。
 
-**行の上限。** `output_path` を省けば行を TSV で返し、50 を超えれば q の昇順の先頭 50 行だけを載せる（`truncated: true`・
-`n_rows` が全件・`notes`。断らない）。`truncated` は行を返すときいつも付く。全量は `output_path` の JSON。
+**行の上限と記録。** 行を TSV で返し、50 を超えれば q の昇順の先頭 50 行だけを載せる（`truncated: true`・`n_rows` が全件・
+`notes`。断らない）。`truncated` はいつも付く。呼ぶたびに `reports/stats/` へ記録（`step: "novel_candidates"`。`settings` に
+渡した spec・正規化した規則・`rule_hash`）を 1 件書き、その隣に全行の表 `rows`（戻り値の列に同定の水準 `id_evidence` を足した
+もの）と全量の JSON `result` を書く（戻り値の `record`）。
 
 **外部の印（`labels`、任意）。** spec に `"labels": {"path": "<TSV>", "name": "xenobiotic", "feature_column": "feature_id",
 "label_column": "level", "order": ["A","B","C","D"]}` を足すと、行に `labels.<name>` の列（TSV の末尾。印が無い行は空）を足す。
@@ -896,11 +980,8 @@ analysis_spec では spec の `features.merge_split`）。**同定と質量誤�
 （`top20` は q の昇順の先頭 20 行）。印は列と件数を足すだけで、並び・行数・除外は変えず、`labels` 全体（`path` を含む）を
 `rule_hash` に入れない。
 
-**質量の窓の中心のずれ（`ppm_offset`、任意）。** spec に `"ppm_offset": {"default": 0.0, "bands": [{"max_mz": 200, "offset": -8.3}]}`
-を足すと、判定が `|ppm − 中心| ≤ 許容幅` になる。中心は「実測 − 理論」の ppm の符号つきの値で、帯は `ppm` の帯と同じ選び方
-（理論 m/z が `max_mz` **未満**の最初の帯、無ければ `default`。ちょうど `max_mz` の特徴は次の帯）。**窓の幅（`ppm`）は変えず、
-行の `ppm` 列も実測 − 理論のまま**。渡したときだけ正規化した spec と `rule_hash` に入る。形の誤りは `NOVEL_SPEC_INVALID`
-（`field: ppm_offset`）。
+**質量の窓は spec に書かない。** 窓は上の較正で決まり、spec の `ppm`・`ppm_offset` は受けるが使わず `notes` に書く
+（誤りにしない）。
 
 ## 9. 割れたアライメントスポット（alignment-qc.v1）
 
@@ -1000,26 +1081,37 @@ dataset_handle=None)`: 1 つの物質が 2 つ以上のアライメントスポ�
   組は既定の閾値の `find_split_pairs` なので、既定でない閾値で `dataset_alignment_qc` を回した後は、同じ目標でも
   `dataset_feature_search` と組・`counts`・`status`・`rule_hash` が違いうる。
 
-## 10. 根拠バンドル v3（evidence-v3）
+## 10. 根拠バンドル v4（evidence-v4）
 
-`dataset_export_evidence_bundle` が書く。v2 に試料表・試料ごとの値と検出・付加体・極性を足したもの。`result_id` を省けば
+`dataset_export_evidence_bundle` が書く。v3（v2 に試料表・試料ごとの値と検出・付加体・極性を足したもの）に、注釈の行の
+`id_evidence` と、特徴の行の量の判定と検出の数を足したもの（2026-11-26。差の書き出しの契約 v2 と同じ値。massbank-context は
+v3 も読み続ける）。`result_id` を省けば
 直近の差次的結果。対比は `contrast_id` か `result_id#contrast_id` で選び、2 群の対比が複数で選ばなければ `needs_input`
 （選択肢は対比の一覧）。交互作用の対比は書けない（`CONTRAST_NOT_TWO_GROUP`）。ARF 経路（試料ごとの値を取り出さない）は v2 の
-まま。契約の正は massbank-context の `docs/contracts/evidence-bundle-v3.md`。TSV は全ファイルとも同じ書き方（タブ区切り・
+まま。契約の正は massbank-context の `docs/contracts/`（v3 は `evidence-bundle-v3.md`）。TSV は全ファイルとも同じ書き方（タブ区切り・
 UTF-8・改行は CRLF）。
 
 **特徴 ID はスポットの ID のまま。** 割れの組（§9）へまとめた値は書かない。まとめた組への読み替えは呼び出し側が
 `merged_from` で行う。
 
-`manifest.json` の v2 との差分:
+v3 との差分（v4）:
+
+| ファイル・列 | 意味 |
+|---|---|
+| `features.tsv` の `quantity_judgeable` | `true` / `false`（検出状態が無く判定していなければ空）。**`false` の行は `log2fc`・`p_value`・`q_value`・`mean_a`・`mean_b` が空で `significant` は `false`**（量の比較をしていない。効果は検出の数。`dataset.md` の比較の「量を判定できない特徴」） |
+| `features.tsv` の `detected_a` / `detected_b` / `n_a` / `n_b` | 群 a / b で実検出した単位の数と、群の単位の数（差の書き出しの v2 と同じ） |
+| `annotations.tsv` の `id_evidence` | 同定の証拠の水準（`msms_matched` / `msms_low_score` / `ms1_only` / `curated`。`identity.md` の「同定の証拠の水準」）。特徴の採った注釈の行（`msdial_resolved_annotation` / `msdial_sml` / `msdial_annotation` と SME の 1 位）は特徴の水準、SME の 2 位以下の候補は `msms_low_score`（MS/MS で比べたが選ばれなかった）、キュレーションの行は `curated`。名前の無い特徴の行は空 |
+| `contract_version` / `exporter.version` | `4` / `evidence-v4`。`exporter.code_version` は書き出したサーバの版（起動の時に測った値） |
+
+`manifest.json` の v2 との差分（v3 で足したもの）:
 
 | 欄 | 意味 |
 |---|---|
-| `contract_version` / `exporter.version` | `3` / `evidence-v3` |
 | `comparison.polarity` | データセットの極性（`positive` / `negative`）。ハンドルなら `load_dataset` の `polarity`、対話のセッションなら同じ規則で決める。決まらなければ `null` |
 | `comparison.preprocess` | `value` に当たった前処理の設定（結果が読んだ行列の前処理の設定） |
 | `comparison.method` | 実際に使った検定名（`moderated_t` / `welch` / `student` / `mannwhitney`） |
-| `comparison.statistics` | `{test, ci_level, verdict_rule: {q_threshold, equivalence_fc, equivalence_log2}, bh_population: {name, n, q_interpretation}, subject_source, n_units_a, n_units_b}`。`n` は選んだ対比の BH の母集団の大きさ（比較の補正の母集団と同じ）。`q_interpretation` は `features.tsv` の `q_value`（BH）の読み方（`discovery_fdr`、母集団が `reported` なら `reproduction_only`。`dataset.md` の書き出しのメタ行と同じ） |
+| `comparison.statistics` | `{test, ci_level, verdict_rule: {q_threshold, equivalence_fc, equivalence_log2}, bh_population: {name, n, q_interpretation}, subject_source, n_units_a, n_units_b}`。`n` は選んだ対比の BH の母集団の大きさ（比較の補正の母集団と同じ）。`q_interpretation` は `features.tsv` の `q_value`（BH）の読み方（`discovery_fdr`、母集団がデータの全特徴より狭ければ `reproduction_only`。`dataset.md` の書き出しのメタ行と同じ） |
+| `comparison.bh_population_narrowing` | 母集団を全特徴より狭めた比較だけ: `{n_features_matrix, narrowed_by, excluded_feature_ids, feature_ids}`（`dataset.md` §11.2。`statistics` の形は v3 の見本のまま） |
 | `comparison.effect_size_definition` / `mean_definition` | 効果量の定義（`{name, description}`）と、`mean_a` / `mean_b` が「個体ごとの前処理後の線形値の算術平均」であること |
 | `comparison.matrix_id` / `rule_hash` / `contrast_id` | どの行列・どの規則・どの対比を書いたか（`contrast_id` は 2 群の結果なら 1 つの対比の ID） |
 | `comparison.correction` | `features.tsv` の `q_value` を作った多重比較の補正で、いつも `BH`（`significant` もその q で読む） |
@@ -1027,7 +1119,7 @@ UTF-8・改行は CRLF）。
 | `exploratory` | 最上位の欄。探索専用のデータセット（未完了の実行を `allow_incomplete=True` で開いた・検証を通っていない pipeline の単位）から書いたときだけ `{exploratory_only: true, reason}`（書き出しは断らない）。同じものを `comparison.exploratory` にも写す。探索専用でなければどちらの欄も無い |
 | `comparison.unadjusted_confounded` | `allow_confounded=true`（既定）で完全交絡（全対比をまとめた表か、その対比の表）を越えて走った比較だけ `true`（それ以外は欄が無い）。同じ印は来歴 `provenance.result.comparison.unadjusted_confounded`（と `provenance.result.warnings` の説明）にも載る |
 | `intensities_stage` | `pre_imputation`（補完の前）/ `post_imputation`（補完の後） |
-| `population.detection_unavailable_reason` | `detected` が全行空のときの理由。検出状態を使えれば `null` |
+| `population.detection_unavailable_reason` | `intensities.tsv` の `detected` が全行空のとき、または `features.tsv` の `quantity_judgeable`・`detected_a` / `detected_b` が空のときの理由（空でない値。下の表）。検出状態を使えれば `null` |
 | `population.exclusions` | 除外の来歴。エンジンの結果は、その行列を作ったときの除外（`dataset_exclude` の試料・特徴。名前は 20 件で切り、残りは `n_more`）を、結果が読んだ行列の登録から引く（今の `ds.excluded_*` ではない） |
 | `files[].role` | `samples` と `intensities` が増える |
 
@@ -1056,6 +1148,8 @@ UTF-8・改行は CRLF）。
   行列が登録に無い（除外・試料の表の変更で古くなった）ときは `missing_state`（`dataset_preprocess` と `dataset_compare` を
   やり直す）、結果の行と行列の特徴の集合が違えば `EVIDENCE_INTENSITIES_MISMATCH`。
 
+**検出の情報が無いデータ**（契約の追記 2026-11-26。massbank-context と同じ文）: `quantity_judgeable` と `detected_a` / `detected_b` を空にし、差の書き出しはメタ行 `detection_available = false`、根拠バンドルは `population.detection_unavailable_reason` を空でない値にして宣言する。`n_a` / `n_b` は書く。読む側はこのときの `quantity_judgeable` を v1 と同じく未判定として扱う。宣言の無いときに空なら契約違反。
+
 `detection_unavailable_reason` の値:
 
 | 値 | 意味 |
@@ -1064,6 +1158,7 @@ UTF-8・改行は CRLF）。
 | `not_imported` | 検出状態が無く、理由も記録されていない |
 | `mask_shape_mismatch` | 検出状態の形が特徴 × 試料と合わない |
 | `sample_axis_mismatch` | 結果の試料が `ds.sample_names` に無い（検出状態の試料軸とずれている） |
+| `detection_not_in_matrix` | 検出の表は使えるが、比較の行列が検出を持たなかった（`features.tsv` の `quantity_judgeable` が空） |
 
 `features.tsv` に任意の列 `adduct` が増える（mzTab-M の SML の `adduct_ions`。SML が無い特徴は rank 1 の SME の付加体。無ければ
 空）。`features.tsv` の `significant` は差次的の書き出しの `significant` 列と同じ印で、エンジンの結果は判定 `verdict` が

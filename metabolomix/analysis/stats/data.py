@@ -79,6 +79,19 @@ class StudyData:
     #: （`run_of` の形。None はその試料の測定が分からない）。ここに無い極性は `samples` の値（統合した
     #: データセットの試料の表＝陽イオンの測定）を使う（`polarity_samples`）。
     polarity_runs: dict[str, list] = field(default_factory=dict)
+    #: 内部標準の特徴 ID → 見分けた根拠（`internal_standards_of`）。前処理は正規化の係数から外し、比較は群で
+    #: 動かないかを確かめる。外から作った行列は空。
+    internal_standards: dict[str, str] = field(default_factory=dict)
+    #: 入力の除外（`exclude_features`。`dataset_exclude` の除外も同じ口）で落とした特徴 ID（並びは入力の順）。
+    #: 補正の母集団がデータの全特徴より狭いかを比較が読む（r2 の 5）。外から作った行列は空。
+    excluded_features: tuple = ()
+    #: 除外した特徴の列（`{"feature_ids", "values", "detected", "feature_polarity"}`。列は行列の順）。前処理がこの列にも
+    #: 同じ選択・ドリフト補正・品質の足切りを当て、足切りでどのみち落ちる除外は母集団を狭めたと数えない（PM レビューの 16）。
+    #: 無ければ（外から作った行列）除外はすべて狭めたと数える。
+    excluded_columns: dict | None = None
+    #: 定量の選別（`dataset_select_features`）が派生のハンドルで落とした特徴の数（`quant_state` の `n_dropped_by_select`。
+    #: 選別を重ねれば足し合わせ）。0 でなければ補正の母集団は元のデータの全特徴より狭い（PM レビューの 16）。
+    dropped_by_select: int = 0
 
 
 #: 統合したデータセットの試料の表（`samples`）がどの極性の測定か（`quant.merge` は陽イオンの側を土台にする）。
@@ -163,6 +176,17 @@ def sample_runs(ds) -> dict[str, dict]:
     return {str(display[i]): run_of(s) for i, s in enumerate(samples)}
 
 
+def dropped_by_select_of(ds) -> int:
+    """`ds.quant_state` の `n_dropped_by_select`（定量の選別が落とした特徴の数。無ければ 0）。"""
+    raw = getattr(ds, "quant_state", None)
+    if not isinstance(raw, dict):
+        return 0
+    try:
+        return max(int(raw.get("n_dropped_by_select") or 0), 0)
+    except (TypeError, ValueError):
+        return 0
+
+
 def quant_state_of(ds) -> QuantState | None:
     """`ds.quant_state`（lipidmix.quant-state.v1 の dict）から読む。無い・None なら None。"""
     raw = getattr(ds, "quant_state", None)
@@ -170,6 +194,48 @@ def quant_state_of(ds) -> QuantState | None:
         return None
     return QuantState(normalized=bool(raw.get("normalized", False)),
                       method=raw.get("method"), unit=raw.get("unit"))
+
+
+#: 内部標準を見分けた根拠（`internal_standards_of`。先に当てはまったもの）。
+INTERNAL_STANDARD_BASES = ("quant_normalize", "msdial_internal_standard", "isotope_label")
+
+
+def internal_standards_of(ds) -> dict[str, str]:
+    """内部標準の特徴 ID → 見分けた根拠（`INTERNAL_STANDARD_BASES`）。
+
+    - `quant_normalize`: 定量の換算（`dataset_quant_apply`）が内部標準として使った特徴（`quant_state` の
+      `internal_standard_ids`。付加体の選別〔`quant/select.py`〕が内部標準の行を見分けるのと同じ）。
+    - `msdial_internal_standard`: MS-DIAL の正規化で、ほかのスポットの内部標準に割り当てられたスポット
+      （`.arf2` の `internal_standard_id`。自分自身を指すだけの割り当ては数えない）。
+    - `isotope_label`: 注釈の名前に同位体の標識（`(d7)`・`-d9`・`13C` など。`pathway.msp_lipid.has_isotope_label`。
+      パスウェイの受け渡しと MS/MS の規則が内部標準を見分けるのと同じ）。
+    """
+    from metabolomix.pathway.msp_lipid import has_isotope_label
+
+    ids = [str(f) for f in getattr(ds, "feature_ids", None) or []]
+    known = set(ids)
+    metadata = getattr(ds, "feature_metadata", None) or {}
+    annotations = getattr(ds, "feature_annotations", None) or {}
+    out: dict[str, str] = {}
+    state = getattr(ds, "quant_state", None)
+    if isinstance(state, dict) and state.get("normalized"):
+        for fid in state.get("internal_standard_ids") or []:
+            if str(fid) in known:
+                out.setdefault(str(fid), "quant_normalize")
+    for fid in ids:
+        meta = metadata.get(fid) or {}
+        istd = meta.get("internal_standard_id")
+        if istd is None or isinstance(istd, bool):
+            continue
+        origin = meta.get("origin") or {}
+        target = f"{origin['polarity']}:{istd}" if origin.get("polarity") else str(istd)
+        if target != fid and target in known:
+            out.setdefault(target, "msdial_internal_standard")
+    for fid in ids:
+        names = ((metadata.get(fid) or {}).get("name"), (annotations.get(fid) or {}).get("name"))
+        if any(isinstance(n, str) and has_isotope_label(n) for n in names):
+            out.setdefault(fid, "isotope_label")
+    return {fid: out[fid] for fid in ids if fid in out}
 
 
 def cell_states(values, detected) -> np.ndarray:
@@ -447,6 +513,7 @@ def from_dataset(ds, *, exclude_samples=(), exclude_features=(),
     samples, batch_candidates = _study_samples(ds, names, exclude_samples, group_overrides)
     display = list(getattr(ds, "sample_names", None) or names)
     feature_polarity = merged_feature_polarity(ds)
+    excluded_columns = None
     if exclude_features:
         known = set(feature_ids)
         unknown = [f for f in exclude_features if f not in known]
@@ -459,6 +526,12 @@ def from_dataset(ds, *, exclude_samples=(), exclude_features=(),
         if not keep:
             raise DomainError("STUDY_DATA_INVALID", "exclude_features で特徴が 1 つも残らない",
                               {"field": "exclude_features"})
+        gone = [j for j, f in enumerate(feature_ids) if f in drop]
+        excluded_columns = {
+            "feature_ids": [feature_ids[j] for j in gone], "values": np.array(values[:, gone], copy=True),
+            "detected": None if detected is None else np.array(detected[:, gone], copy=True),
+            "feature_polarity": {feature_ids[j]: feature_polarity[feature_ids[j]] for j in gone
+                                 if feature_ids[j] in feature_polarity}}
         values = values[:, keep]
         detected = None if detected is None else detected[:, keep]
         feature_ids = [feature_ids[j] for j in keep]
@@ -467,6 +540,9 @@ def from_dataset(ds, *, exclude_samples=(), exclude_features=(),
         feature_formulas = {f: v for f, v in feature_formulas.items() if f not in drop}
         annotated = frozenset(f for f in annotated if f not in drop)
         feature_polarity = {f: p for f, p in feature_polarity.items() if f not in drop}
+    excluded = tuple(f for f in dict.fromkeys(exclude_features or ()))
+    kept_ids = set(feature_ids)
+    standards = {f: why for f, why in internal_standards_of(ds).items() if f in kept_ids}
     # 残った特徴の極性の測定だけ（陽イオンは試料の表そのもの）
     polarity_runs = (_polarity_runs(ds, feature_polarity.values(), [str(n) for n in display])
                      if feature_polarity else {})
@@ -476,18 +552,23 @@ def from_dataset(ds, *, exclude_samples=(), exclude_features=(),
                      feature_classes=classes, annotated_features=annotated,
                      feature_names=feature_names, feature_formulas=feature_formulas,
                      batch_candidates=batch_candidates, feature_polarity=feature_polarity,
-                     polarity_runs=polarity_runs)
+                     polarity_runs=polarity_runs, internal_standards=standards,
+                     excluded_features=excluded, excluded_columns=excluded_columns,
+                     dropped_by_select=dropped_by_select_of(ds))
 
 
-def merge_feature_columns(study: StudyData, groups: list[list[str]]) -> StudyData:
+def merge_feature_columns(study: StudyData, groups: list[list[str]], *, how: str = "max") -> StudyData:
     """割れた特徴の組ごとに列を 1 本へまとめた StudyData の写し（`study` は変えない）。
 
     試料ごとに組の中の**大きい方**の値（NaN・0 以下は「無い」とみなし、有る値の最大。全部無ければ NaN）、
+    `how="sum"` なら有る値の**和**（同じ信号の組の和。別の物質〔異性体〕の列を足すときに使う。`signal_groups`）、
     `detected` は組の OR、残す ID は組の先頭（まとめた列は先頭の位置に置く）。行列に無い ID は飛ばし、
     残りが 1 つ以下ならまとめない。組どうしが特徴を共有すれば STUDY_DATA_INVALID。
     割れのまとめの規則は `alignment_qc.merge_matrix_columns`（`feature_search.merged_dataset` が使う）と
     同じ形で、「0 以下は無い」だけを足している。
     """
+    if how not in ("max", "sum"):
+        raise ValueError(f"how は max か sum: {how!r}")
     ids = [str(f) for f in study.feature_ids]
     position = {fid: i for i, fid in enumerate(ids)}
     seen: set[str] = set()
@@ -507,13 +588,17 @@ def merge_feature_columns(study: StudyData, groups: list[list[str]]) -> StudyDat
     names = dict(study.feature_names)
     formulas = dict(study.feature_formulas)
     annotated = set(study.annotated_features)
+    standards = dict(study.internal_standards)
     merges = tuple(study.feature_merges) + tuple(tuple(p) for p in plans)
     for present in plans:
         cols = [position[f] for f in present]
         block = values[:, cols]
         block = np.where(np.isfinite(block) & (block > 0), block, np.nan)
         with np.errstate(all="ignore"):
-            values[:, cols[0]] = np.fmax.reduce(block, axis=1)
+            if how == "sum":
+                values[:, cols[0]] = np.where(np.isfinite(block).any(axis=1), np.nansum(block, axis=1), np.nan)
+            else:
+                values[:, cols[0]] = np.fmax.reduce(block, axis=1)
         if det is not None:
             det[:, cols[0]] = det[:, cols].any(axis=1)
         drop.update(cols[1:])
@@ -530,6 +615,9 @@ def merge_feature_columns(study: StudyData, groups: list[list[str]]) -> StudyDat
                         own.pop(head, None)
         if any(f in annotated for f in present):
             annotated.add(head)
+        standard = next((standards[f] for f in present if f in standards), None)
+        if standard is not None:
+            standards[head] = standard
         for f in present[1:]:
             classes.pop(f, None)
             names.pop(f, None)
@@ -539,6 +627,8 @@ def merge_feature_columns(study: StudyData, groups: list[list[str]]) -> StudyDat
     kept_ids = [study.feature_ids[i] for i in keep]
     # 統合したデータセットの極性は、まとめた列の先頭の特徴のもの
     polarity = {f: study.feature_polarity[f] for f in kept_ids if f in study.feature_polarity}
+    kept_set = set(kept_ids)
+    standards = {f: why for f, why in standards.items() if f in kept_set}
     return replace(study, values=values[:, keep],
                    detected=None if det is None else det[:, keep],
                    feature_ids=kept_ids,

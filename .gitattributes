@@ -4,3 +4,4 @@
 *.cmd text eol=crlf
 
 tests/fixtures/evidence_bundle_v3/** -text
+tests/fixtures/evidence_bundle_v4/** -text

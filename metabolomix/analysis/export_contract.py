@@ -3,7 +3,8 @@
 このファイルの EXPORT_COLUMNS と CONTRACT_VERSION は**別リポとの契約**。
 massbank-context の load_differential → pathway_activity がこの形を前提に読む。
 列の増減・改名・順序変更は CONTRACT_VERSION の引き上げと下流の同時更新なしに
-やってはいけない。
+やってはいけない。v2（2026-11-26）は v1 の 15 列の名前と順を保ち、末尾に `V2_COLUMNS` を足した
+（massbank-context は v1 も読み続ける）。
 
 旧 ARF 経路と DatasetState 経路
 （dataset_export_differential）の両方がここを参照する。同じ契約の実装が
@@ -16,12 +17,20 @@ from __future__ import annotations
 import math
 from datetime import datetime, timezone
 
-EXPORT_COLUMNS = [
+#: 契約 v1 の 15 列（名前と順は v2 でも変えない）。
+V1_COLUMNS = [
     "spot_id", "name", "name_source", "ontology", "inchikey",
     "inchikey_source", "msi_level", "mz", "rt", "log2fc",
     "p_value", "q_value", "mean_a", "mean_b", "significant",
 ]
-CONTRACT_VERSION = 1
+#: 契約 v2 で末尾に足した列（2026-11-26。massbank-context と同時に決めた。r2 の 1 と 12）:
+#: `id_evidence`（同定の証拠の水準: `msms_matched` / `msms_low_score` / `ms1_only` / `curated`。どの行も空にしない
+#: ＝書き出す行は InChIKey を持ち、InChIKey だけの同定も水準を持つ。`analysis.identity_evidence`）・`quantity_judgeable`（`true` / `false`。検出状態が無く判定していなければ空欄）・
+#: `detected_a` / `detected_b`（群で検出した単位の数）・`n_a` / `n_b`（群の単位の数）。
+#: `quantity_judgeable` が false の行は `log2fc`・`p_value`・`q_value`・`mean_a`・`mean_b` が空で `significant` は false。
+V2_COLUMNS = ["id_evidence", "quantity_judgeable", "detected_a", "detected_b", "n_a", "n_b"]
+EXPORT_COLUMNS = [*V1_COLUMNS, *V2_COLUMNS]
+CONTRACT_VERSION = 2
 LOG2FC_SIGN = "positive means group_b is higher"
 
 
@@ -148,7 +157,9 @@ def stats_meta_lines(result: dict) -> list[str]:
     contract_q=True)`。比較が別の補正なら同じ母集団で p から計算し直す）、それを `q_value_method = bh` と
     `q_value_source`（`comparison` / `recomputed_from_p_value`）の行に書く（計算し直したときは `q_value_note` も）。
     `bh_population` / `bh_n` はその BH の母集団（比較の補正の母集団と同じ）、`q_interpretation` は `q_value` の
-    読み方（`discovery_fdr`、母集団が `reported` なら `reproduction_only`）。`significant_rule` は 15 列目
+    読み方（`discovery_fdr`。母集団がデータの全特徴より狭ければ `reproduction_only`）。母集団を狭めたときだけ
+    `bh_population_narrowed_by`（`exclude_features` / `select_features` / `annotated` / `reported`）・`n_features_matrix`・
+    `excluded_feature_ids`・`bh_population_feature_ids`（`;` 区切り）の行を足す。`significant_rule` は 15 列目
     `significant` の規則（R16。`row_significant`。`verdict` は `q_value` の q で読んだ判定）。
     交互作用（`contrast_kind == "interaction"`）は `mean_definition` を「定義しない（空欄）」にし、末尾に
     `contrast_kind` / `interaction_factors` / `interaction_levels` / `interaction_definition` の 2 行を足す
@@ -174,6 +185,14 @@ def stats_meta_lines(result: dict) -> list[str]:
         f"# significant_rule = {SIGNIFICANT_RULE}",
         q_value_line(result),
     ]
+    if bh.get("narrowed_by"):
+        # r2 の 5: 母集団を全特徴より狭めたときだけ、その素性（数と ID）。契約の列は変えない
+        population = bh.get("feature_ids")
+        lines.append(
+            f"# bh_population_narrowed_by = {';'.join(bh['narrowed_by'])}"
+            f"\tn_features_matrix = {bh.get('n_features_matrix')}"
+            f"\texcluded_feature_ids = {';'.join(bh.get('excluded_feature_ids') or [])}"
+            f"\tbh_population_feature_ids = {';'.join(population) if population is not None else ''}")
     if interaction:
         info = result["interaction"]
         a, b = info["factors"]
@@ -185,6 +204,15 @@ def stats_meta_lines(result: dict) -> list[str]:
             f"# interaction_definition = {info['definition']}",
         ]
     return lines
+
+
+def code_version_line(stamp: dict) -> str:
+    """書き出したサーバの版の行（`core.version.build_stamp` の dict を渡す。このモジュールは leaf なので
+    呼び出し側が測った値を受ける）。`code_dirty` は未コミットの変更があったか（不明なら `unknown`）。"""
+    dirty = stamp.get("dirty")
+    dirty_text = "unknown" if dirty is None else str(bool(dirty)).lower()
+    return (f"# code_version = {stamp.get('label') or ''}\tcode_commit = {stamp.get('commit') or ''}"
+            f"\tcode_dirty = {dirty_text}")
 
 
 #: `q_value_note`（比較の補正が BH でなく、契約の BH の q を p から計算し直したときだけ）。`=` とタブを含めない。
@@ -217,8 +245,16 @@ def unit_of(subject_source) -> str:
     return _UNIT_OF_SUBJECT_SOURCE.get(subject_source, "injection")
 
 
+def _bool_cell(value) -> str:
+    return "" if value is None else ("true" if value else "false")
+
+
+def _int_cell(value) -> str:
+    return "" if value is None else str(int(value))
+
+
 def format_row(row: dict) -> str:
-    """EXPORT_COLUMNS の順に 1 行を組む。row は 15 列すべてのキーを持つこと。"""
+    """EXPORT_COLUMNS の順に 1 行を組む。row は全列のキーを持つこと。"""
     return "\t".join([
         str(row["spot_id"]),
         row["name"] or "",
@@ -235,4 +271,10 @@ def format_row(row: dict) -> str:
         format_number(row["mean_a"], ".6g"),
         format_number(row["mean_b"], ".6g"),
         "true" if row["significant"] else "false",
+        row["id_evidence"] or "",
+        _bool_cell(row["quantity_judgeable"]),
+        _int_cell(row["detected_a"]),
+        _int_cell(row["detected_b"]),
+        _int_cell(row["n_a"]),
+        _int_cell(row["n_b"]),
     ])

@@ -141,11 +141,19 @@ def build_volcano_plot_payload(
 
     caveats: list[str] = []
     drawable = [point for point in raw if _is_drawable(point)]
+    # 量を判定できない特徴（どちらかの群で実検出が足りない）は量の比較をしていないので点を持たない
+    n_presence_only = sum(1 for row in last_differential.get("results") or []
+                          if row.get("quantity_judgeable") is False)
     dropped_nonfinite = len(raw) - len(drawable)
+    if n_presence_only:
+        caveats.append(
+            f"量を判定できない {n_presence_only} 件（どちらかの群で実検出の割合が足りない）は量の比較をしていない"
+            "ので点を持ちません（効果は検出の比較。dataset_compare の presence_top）。"
+        )
     if dropped_nonfinite:
         caveats.append(
             f"log2fc または p が有限値でない {dropped_nonfinite} 件は描画対象から外しました"
-            "（分散0・欠損・片群のみ検出などで検定不能。有意でないという意味ではありません）。"
+            "（分散0・欠損などで検定不能。有意でないという意味ではありません）。"
         )
 
     significant = [p for p in drawable if p.get("sig") in _SIGNIFICANT]

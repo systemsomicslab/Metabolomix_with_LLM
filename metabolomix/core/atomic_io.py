@@ -144,17 +144,23 @@ def write_new_json(path: Path, payload: dict) -> None:
 
     追記専用の記録（定量・統計の工程の記録）のための書き込み。既存のときにどの
     `DomainError` にするかは呼び出し側が決める（定量は `QUANT_RECORD_EXISTS`）。
+    UTF-8・`allow_nan=False` で直列化し（NaN は ValueError。何も作らない）、`write_new_bytes` で書く。
+    """
+    data = json.dumps(payload, ensure_ascii=False, separators=(",", ":"),
+                      allow_nan=False).encode("utf-8")
+    write_new_bytes(path, data)
+
+
+def write_new_bytes(path: Path, data: bytes) -> None:
+    """バイト列を**新しいファイルとして**書く（既存があれば上書きせず `FileExistsError`）。
 
     一時ファイルへ書いて fsync してから `os.link` で本名にする。`os.replace` は上書きして
     しまうので使えない。`os.link` は宛先が在れば FileExistsError になり、書き途中の本名
     ファイルが読まれることも無い。ハードリンクを作れないファイルシステム（`os.link` が
     FileExistsError 以外の OSError）では `O_CREAT | O_EXCL` の直接作成に落とす（やはり
-    上書きしない）。UTF-8・`allow_nan=False` で直列化し（NaN は ValueError。何も作らない）、
-    親フォルダは作る。一時ファイルは成否にかかわらず片付ける。
+    上書きしない）。親フォルダは作る。一時ファイルは成否にかかわらず片付ける。
     """
     path = Path(path)
-    data = json.dumps(payload, ensure_ascii=False, separators=(",", ":"),
-                      allow_nan=False).encode("utf-8")
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp_path: Path | None = None
     try:

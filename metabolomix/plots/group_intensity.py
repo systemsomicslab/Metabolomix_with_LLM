@@ -22,7 +22,7 @@ INTERNAL_STANDARD = re.compile(r"\(d\d+\)")
 STANDARD_ONLY_FOLD = 10.0
 #: 合計のうち gap-fill の値がこの割合を超える点は形を変える。
 GAPFILL_MAJORITY = 0.5
-_PREFIX = re.compile(r"^\s*(?:low score|no MS2|w/o MS2|unsettled)\s*:\s*", re.IGNORECASE)
+_PREFIX = re.compile(r"^\s*(?:low\s*score|no\s*ms2|w/?o\s*ms[12]|unsettled)\s*:\s*", re.IGNORECASE)
 _EXCLUDED_KEYS = ("internal_standard", "manual", "curation", "auto_likely_wrong", "standard_only", "non_lipid")
 
 
@@ -228,6 +228,8 @@ def build_group_intensity_payload(resolved_items, groups, rows_by_spot, *, msms=
             "item": item["item"], "parts": item["parts"], "spots": item["spots"],
             "n_spots": len(sids),
             "n_spots_msms": sum(1 for sid in sids if (msms or {}).get(sid)) if msms is not None else None,
+            # MS/MS の一致に届かない候補のスポットの数（`spots[].id_evidence`。PM レビューの 19）
+            "n_spots_candidate": item.get("n_spots_candidate"),
             "detected": any(s["value"] > 0 for g in out_groups for s in g["samples"]),
             "groups": out_groups,
         })

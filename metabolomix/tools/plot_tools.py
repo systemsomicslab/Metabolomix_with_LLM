@@ -34,6 +34,7 @@ from metabolomix.core.mcp_errors import missing_state, mztab_error
 from metabolomix.core.serialization import json_payload
 from metabolomix.core.tool_helpers import is_stat_pca, stat_pca_rows
 from metabolomix.dataset.artifacts import artifact_path
+from metabolomix.analysis import identity_evidence
 from metabolomix.plots import eic as eic_plot
 from metabolomix.plots import pca_loadings as loadings_plot
 from metabolomix.plots import group_intensity as group_intensity_plot
@@ -361,7 +362,9 @@ def _eic(ds, req: _Request) -> dict:
                          "別の特徴のクロマトグラムを見ているかもしれません。")
     payload = eic_plot.build_eic_plot_payload(spot, path, title=req.title)
     payload["caveats"].extend(notes)
-    name = meta.get("name") or fid
+    # 同定の証拠の水準（MS-DIAL の判定）。MS/MS の一致に届かない名前は候補として書く
+    payload["id_evidence"] = identity_evidence.id_evidence(ds, fid)
+    name = identity_evidence.display_name(ds, fid) or fid
     caption = (f"EIC（feature {fid} {name}、m/z {spot['mz']:.4f}、RT {spot['rt']:.2f} min）: "
                f"{len(payload['series'])} 試料のクロマトグラム。")
     return _record("eic", payload, title=req.title, caption=caption)
@@ -398,6 +401,12 @@ def _eic_compounds(ds, req: _Request) -> dict:
             ontologies=req.ontologies, caveats=caveats, total_matched=total_matched)
     except ValueError as exc:
         raise _bad(str(exc)) from exc
+    # 同定の証拠の水準を系列に並べ、MS/MS の一致に届かない名前は凡例でも候補と分かるように書く
+    for item in payload["series"]:
+        level = identity_evidence.id_evidence(ds, str(item["spot_id"]))
+        item["id_evidence"] = level
+        if level in identity_evidence.LEVEL_TEXT:
+            item["label"] = f"{item['label']}（{identity_evidence.LEVEL_TEXT[level]}）"
     selection = payload["selection"]
     drawn = "、".join(item["label"] for item in payload["series"]) or "なし"
     sample = payload["sample"].get("sample_name") or f"FileID {file_id}"
@@ -434,8 +443,10 @@ def build_figure(ds, kind: str, **args) -> dict:
 SVG_KINDS = ("loadings", "group_intensity", "species", "species_pca")
 
 
-def write_figure_files(ds, record: dict, out_path, title: str | None = None, *, history_dir=None) -> list:
-    """全形式の描画後に置換する。失敗時は元の組を戻し、報告書の場合は変更前の版も残す。"""
+def write_figure_files(ds, record: dict, out_path, title: str | None = None, *, history_dir=None,
+                       caption: str | None = None) -> list:
+    """全形式の描画後に置換する。失敗時は元の組を戻し、報告書の場合は変更前の版も残す。
+    `caption` は図の上端に入れる 1 行（どのデータの図か。`save_figure` が渡す）。"""
     import filecmp
     import os
     import shutil
@@ -447,7 +458,7 @@ def write_figure_files(ds, record: dict, out_path, title: str | None = None, *, 
     out_path = Path(out_path)
     out_path.parent.mkdir(parents=True, exist_ok=True)
     with TemporaryDirectory(dir=out_path.parent) as tmp:
-        staged = _render_figure_files(ds, record, Path(tmp) / out_path.name, title=title)
+        staged = _render_figure_files(ds, record, Path(tmp) / out_path.name, title=title, caption=caption)
         files = {out_path.parent / p.name: p for p in staged}
         destinations = list(files)
         if history_dir is not None and out_path.with_suffix(".svg") not in files:
@@ -487,7 +498,8 @@ def write_figure_files(ds, record: dict, out_path, title: str | None = None, *, 
     return list(files)
 
 
-def _render_figure_files(ds, record: dict, out_path, title: str | None = None) -> list:
+def _render_figure_files(ds, record: dict, out_path, title: str | None = None,
+                         caption: str | None = None) -> list:
     """図の記録をファイルに書き、書いたパス（PNG が先）を返す。
 
     pca / volcano は `save_result_figure`（dpi 120。探索専用・未調整の交絡の但し書きを図に入れる。一時ファイルから
@@ -503,10 +515,10 @@ def _render_figure_files(ds, record: dict, out_path, title: str | None = None) -
     out_path.parent.mkdir(parents=True, exist_ok=True)
     title = title or record.get("title")
     if kind == "pca":
-        save_result_figure(ds, record["payload"], out_path, kind="pca", title=title)
+        save_result_figure(ds, record["payload"], out_path, kind="pca", title=title, caption=caption)
         return [out_path]
     if kind == "volcano":
-        save_result_figure(ds, record["result"], out_path, kind="volcano", title=title)
+        save_result_figure(ds, record["result"], out_path, kind="volcano", title=title, caption=caption)
         return [out_path]
     if kind in SVG_KINDS:
         build = {"loadings": loadings_plot.render_loadings_plot,
@@ -517,10 +529,10 @@ def _render_figure_files(ds, record: dict, out_path, title: str | None = None) -
             title = title or record["payload"]["title"]
         svg = out_path.with_suffix(".svg")
         plot_render.render_files(build, {"png": out_path, "svg": svg}, record["payload"],
-                                 dpi=300, title=title)
+                                 dpi=300, title=title, caption=caption)
         return [out_path, svg]
     plot_render.render_files(eic_plot.render_eic_plot, {"png": out_path}, record["payload"],
-                             dpi=120, title=title)
+                             dpi=120, title=title, caption=caption)
     return [out_path]
 
 

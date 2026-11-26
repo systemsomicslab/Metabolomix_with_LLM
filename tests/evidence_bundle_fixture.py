@@ -1,7 +1,8 @@
-"""massbank-context と共有する根拠バンドル v3 の見本を決定的に作る。
+"""massbank-context と共有する根拠バンドル v4（evidence-v4）の見本を決定的に作る。
 
-`python -m tests.evidence_bundle_fixture <出力先>` で `tests/fixtures/evidence_bundle_v3` を作り直す。
+`python -m tests.evidence_bundle_fixture <出力先>` で `tests/fixtures/evidence_bundle_v4` を作り直す。
 合成の mzTab-M だけから作り、研究室のライブラリ・ローカルの絶対パスは入れない。
+v3 の見本（`tests/fixtures/evidence_bundle_v3`）は massbank-context が v3 も読み続けるので、作り直さずに残す。
 """
 from __future__ import annotations
 
@@ -18,11 +19,13 @@ from tests.reanalysis_fixtures import POS_FEATURES, write_mztab
 
 _SECOND_CANDIDATE = {"name": "Betaine", "inchikey": "KWIUHFFTVRNATP-UHFFFAOYSA-N",
                      "formula": "C5H11NO2", "adduct": "[M+H]1+", "theo": 118.0863}
-# 有意な行（1）・有意でない行（2・3）に加え、SME 候補が 2 件の特徴（1）を持つ。
+# 有意な行（1）・有意でない行（2）・量を判定できない行（3。RA で一度も実検出されない）に加え、
+# SME 候補が 2 件の特徴（1）を持つ。1 は MS-DIAL の判定で MS/MS が一致した（id_evidence = msms_matched。
+# 2 位の候補は msms_low_score）。
 _FEATURES = (
     {**POS_FEATURES[0], "values": [10, 12, 11, 40, 44, 42, 15, 16],
-     "sme": [*POS_FEATURES[0]["sme"], _SECOND_CANDIDATE]},
-    *POS_FEATURES[1:],
+     "sme": [*POS_FEATURES[0]["sme"], _SECOND_CANDIDATE], "matched": True},
+    *({**feature, "matched": None} for feature in POS_FEATURES[1:]),
 )
 
 
@@ -35,6 +38,9 @@ def build_fixture_bundle(output_dir: Path) -> Path:
     ds.source_files = {"fixture.mzTab": next(iter(ds.source_files.values()))}
     mask = np.ones((len(ds.feature_ids), len(ds.sample_names)), dtype=bool)
     mask[ds.feature_ids.index("1"), ds.sample_names.index("RA1")] = False
+    # 特徴 3 は RA で一度も実検出されない（値は埋め値）＝量を判定できない（quantity_judgeable = false）
+    for name in ("RA1", "RA2", "RA3"):
+        mask[ds.feature_ids.index("3"), ds.sample_names.index(name)] = False
     # 付加体の無い行（SME 候補も無い特徴 3）を作る。付加体は SML の adduct_ions から読まれる。
     for row in ds.sml_rows:
         if row.get("SML_ID") == "3":

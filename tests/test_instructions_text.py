@@ -22,10 +22,9 @@ NON_TOOL_IDENTIFIERS = {
     "matrix_id",  # `dataset_preprocess` が返す行列の ID（`dataset_compare` / `dataset_pca` の引数）
     "retry_tools",  # `needs_input` の封筒の欄
     "rerun_upstream",  # `pipeline_resume` の引数
-    "wait_seconds",  # `load_dataset` の引数
     "load_id",  # `load_dataset` が返す受付番号（`dataset_load_status` の引数）
     "matrix_source",  # `dataset_compare` / `dataset_pca` の戻り値の欄（どの行列を使ったか）
-    "job_id",  # 長い呼び出しが返す受付番号（`job_status` の引数）
+    "job_id",  # 20 秒で終わらなかった呼び出しが返す受付番号（`job_status` の引数）
 }
 WILDCARD_RE = re.compile(r"^(dataset|library|curation|dcl|pathway|console|pipeline)_\*$")
 #: バッククォートの中身が「名前」か「名前(...)」か「名前=...」のどれかで、名前に `_` を含むもの。
@@ -102,9 +101,9 @@ def test_removed_sections_are_gone():
         assert word not in text
 
 
-def test_parallel_reanalysis_names_the_surviving_handle_tools():
+def test_handles_section_names_the_surviving_handle_tools():
     text = mcp_core.MCP_INSTRUCTIONS
-    section = text[text.index("PARALLEL REANALYSIS"):]
+    section = text[text.index("HANDLES"):]
     for name in ("load_dataset", "dataset_list", "dataset_close", "dataset_handle"):
         assert name in section
 

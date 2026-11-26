@@ -398,7 +398,10 @@ def test_two_concurrent_resumes_of_the_same_run_launch_console_once(pipeline_har
     assert record["request"]["revision"] == 2
     receipt = pipeline_harness.receipt(run)
     assert receipt["request_revision"] == 2
-    assert receipt["units"]["negative"]["samples"]["manifest"]["path"] == manifest.name
+    # 表は run の中の写し（場所は run の相対、元の名前は name。r2 の 11）。
+    assert receipt["units"]["negative"]["samples"]["manifest"]["path"] == (
+        f"negative/source/samples/{manifest.name}")
+    assert receipt["units"]["negative"]["samples"]["manifest"]["name"] == manifest.name
     assert {w.returncode for w in pipeline_harness.worker_processes(run)[1:]} <= {0, 1}
 
 

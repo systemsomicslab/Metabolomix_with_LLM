@@ -52,6 +52,7 @@ from typing import Callable
 
 from metabolomix.core.atomic_io import DomainError
 from metabolomix.core.process_control import file_lock, process_identity
+from metabolomix.core.version import build_stamp
 from metabolomix.pipeline import request as request_mod
 from metabolomix.pipeline import store
 
@@ -609,6 +610,10 @@ def _run_stage_loop(pipeline_path: Path, handlers: dict) -> dict:
         {"pipeline_root": str(pipeline_path)})
 
 
+#: `worker_history`（前の worker の `{started_at, code_version}`）に残す数。古いものから捨てる。
+WORKER_HISTORY_MAX = 20
+
+
 def _record_worker_identity(pipeline_path: Path, worker_job: dict | None = None) -> None:
     """自分（現在プロセス）のidentityをrunへ刻む（spec §9.3「ロックにはowner
     identityを記録し」の実体）。`recovery.read_status`/`prepare_resume`がこれを読み、
@@ -628,7 +633,16 @@ def _record_worker_identity(pipeline_path: Path, worker_job: dict | None = None)
     outer_note = worker_outer_jobs_note(in_job=in_job, nearest_job=nearest_job)
 
     def _apply(current: dict) -> dict:
-        worker = {"identity": process_identity(os.getpid()), "started_at": _now_iso()}
+        # この worker が動かすコードの版（起動の時に測った値）。run の途中で配布の写しが進んでも、
+        # どの版で工程を回したかが記録に残る。再開で起きた worker は前の worker の版を `worker_history` に
+        # 残してから置き換える（前の工程をどの版で回したかを消さない。PM レビューの 18）。
+        previous = current.get("worker") or {}
+        if previous.get("code_version") is not None:
+            history = list(current.get("worker_history") or [])
+            history.append({key: previous[key] for key in ("started_at", "code_version") if key in previous})
+            current["worker_history"] = history[-WORKER_HISTORY_MAX:]
+        worker = {"identity": process_identity(os.getpid()), "started_at": _now_iso(),
+                  "code_version": build_stamp()}
         if in_job is not None:
             worker["in_job"] = bool(in_job)
             worker["nearest_job"] = nearest_job

@@ -123,3 +123,69 @@ def test_main_succeeds_and_writes_both_files(repo, monkeypatch):
     assert setup_finish.main(["--root", str(repo)]) == 0
     assert (repo / ".mcp.json").is_file()
     assert (repo / "lipidmix.local.toml").is_file()
+
+
+def test_config_option_points_the_entry_at_a_shared_settings_file(repo, tmp_path, monkeypatch):
+    """配布の写し（scripts/deploy.ps1）は開発の木の設定ファイルを指し、雛形を写さない。"""
+    shared = tmp_path / "dev" / "lipidmix.local.toml"
+    entry = setup_finish.server_entry(repo, shared)
+    assert entry["env"]["LIPIDMIX_CONFIG"] == shared.resolve().as_posix()
+    assert setup_finish.server_entry(repo)["env"] == {"PYTHONIOENCODING": "utf-8"}
+    monkeypatch.setattr(setup_finish, "missing_imports", lambda names, importer=None: [])
+    assert setup_finish.main(["--root", str(repo), "--config", str(shared)]) == 0
+    assert not (repo / "lipidmix.local.toml").exists()
+    written = json.loads((repo / ".mcp.json").read_text(encoding="utf-8"))
+    assert written["mcpServers"]["ms-data-parser"]["env"]["LIPIDMIX_CONFIG"] == shared.resolve().as_posix()
+    assert "LIPIDMIX_CONFIG" in setup_finish.desktop_snippet(repo, shared)
+
+
+def test_deploy_script_is_bom_prefixed_and_points_to_the_shared_settings():
+    """Windows PowerShell 5.1 は BOM の無い UTF-8 を ANSI と読み、日本語の行で構文が壊れる。"""
+    script = ROOT / "scripts" / "deploy.ps1"
+    data = script.read_bytes()
+    assert data.startswith(b"\xef\xbb\xbf")
+    text = data.decode("utf-8-sig")
+    assert "--detach" in text
+    assert "-ConfigPath" in text and "LIPIDMIX_CONFIG" in text
+
+
+def _powershell():
+    import shutil
+
+    return shutil.which("powershell") or shutil.which("pwsh")
+
+
+@pytest.mark.skipif(_powershell() is None, reason="PowerShell が無い")
+def test_deploy_script_finds_servers_started_with_either_separator():
+    """PM レビューの 5: Claude Desktop の設定の例はスラッシュで書くので、逆スラッシュの写しのパスと区切りをそろえて
+    比べる（見落とすと、写しで動くサーバの下で git checkout --detach する）。隣のフォルダは拾わない。"""
+    import subprocess
+
+    lib = ROOT / "scripts" / "deploy_process.ps1"
+    assert lib.read_bytes().startswith(b"\xef\xbb\xbf")
+    assert "deploy_process.ps1" in (ROOT / "scripts" / "deploy.ps1").read_text(encoding="utf-8-sig")
+    deploy = r"C:\Users\me\ms-data-parser-deploy"
+    cases = [
+        ("C:/Users/me/ms-data-parser-deploy/.venv/Scripts/python.exe -u C:/Users/me/ms-data-parser-deploy/server.py", True),
+        (r'"C:\Users\me\ms-data-parser-deploy\.venv\Scripts\python.exe" -u server.py', True),
+        ("c:/users/ME/MS-DATA-PARSER-DEPLOY/server.py", True),
+        ("python.exe C:/Users/me/ms-data-parser-deploy", True),
+        ("C:/Users/me/ms-data-parser-deploy2/server.py", False),
+        ("C:/Users/me/Metabolomix_with_LLM/server.py", False),
+        ("", False),
+    ]
+    script = ". '{}'; ".format(str(lib).replace("'", "''")) + "; ".join(
+        "Write-Output (Test-StartedUnder '{}' '{}')".format(line.replace("'", "''"), deploy) for line, _ in cases)
+    out = subprocess.run([_powershell(), "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", script],
+                         capture_output=True, text=True, timeout=120)
+    assert out.returncode == 0, out.stderr
+    got = [line.strip() for line in out.stdout.splitlines() if line.strip()]
+    assert got == [str(expected) for _, expected in cases]
+
+
+
+def test_deploy_history_is_appended_without_a_bom():
+    """PM レビューの 18: 配布の記録は BOM なしの UTF-8 で足す（Add-Content -Encoding UTF8 は 5.1 で BOM を書く）。"""
+    text = (Path(__file__).resolve().parents[1] / "scripts" / "deploy.ps1").read_text(encoding="utf-8-sig")
+    assert "UTF8Encoding $false" in text and "AppendAllText" in text
+    assert "Add-Content -LiteralPath (Join-Path $historyDir 'deploy-history.jsonl')" not in text

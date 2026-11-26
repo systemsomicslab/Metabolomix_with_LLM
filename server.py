@@ -63,7 +63,6 @@ from metabolomix.tools.overview_tools import *  # dataset_overview（最初の�
 from metabolomix.tools.plot_tools import *  # dataset_plot（dataset 系と reports の後。save_figure が遅延 import する）
 from metabolomix.tools.pipeline_tools import *  # pipeline_plan, pipeline_run, pipeline_status, pipeline_resume, pipeline_cancel
 from metabolomix.tools.sample_sheet_tools import *  # pipeline_sample_sheet（ISA / mwTab から実験情報シートを書く）
-from metabolomix.tools.maintenance import *  # server_update
 from metabolomix.tools.curation_tools import *  # curation_review, curation_suggest, curation_submit, curation_flags, curation_view_data
 from metabolomix.pathway.tools import *  # pathway_project, pathway_plot（MSLipidMapper 連携）
 from metabolomix.tools.handle_tools import *  # load_dataset / dataset_load_status / dataset_list / dataset_close
@@ -76,12 +75,19 @@ from metabolomix.core import handle_dispatch as _handle_dispatch
 
 _handle_dispatch.install(mcp)
 
+# 廃止した引数（r2 の直し）を渡されたら、黙って捨てずに戻り値の notes に書く
+from metabolomix.core import retired_arguments as _retired_arguments
+
+_retired_arguments.install(mcp)
+
 
 if __name__ == "__main__":
-    # origin/main からの遅れを裏で 1 回だけ確認する（通知のみ・自動 pull はしない）。
-    # import 副作用にしないのは、テストが server を import しただけで
-    # ネットワークを叩き始めないようにするため。
-    from metabolomix.core.version import start_update_check
+    # 起動の時に版（コミットと未コミットの変更の有無）を 1 度だけ測る。記録はすべてこの値を書く
+    # （途中で作業ツリーが動いても変えない）。続けて origin/main からの遅れを裏で 1 回だけ確認する
+    # （通知のみ・自動 pull はしない）。import 副作用にしないのは、テストが server を import しただけで
+    # git やネットワークを叩き始めないようにするため。
+    from metabolomix.core.version import capture_build_info, start_update_check
+    capture_build_info()
     start_update_check()
 
     # 既定は stdio（ローカル開発: Claude がサブプロセスとして起動）。

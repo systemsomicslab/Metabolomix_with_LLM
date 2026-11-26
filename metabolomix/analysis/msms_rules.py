@@ -468,4 +468,4 @@ def candidate_rows(scored, precursor_mz: float, rules: dict, *, ms2_tol: float,
 def query_window(query: dict) -> dict:
     """照合に使った前駆体の窓（`score_candidates` の `query` から）。`mz_tol` は m/z 500 以下の Da の幅、
     `mz_window` は実際に使った Da の幅（m/z 500 を超えたら ppm で広がる）、`mz_tol_ppm` は重ねた ppm の絞り込み。"""
-    return {k: query[k] for k in ("mz_tol", "mz_window", "mz_tol_ppm")}
+    return {k: query.get(k) for k in ("mz_tol", "mz_window", "mz_tol_ppm", "mz_center_ppm")}

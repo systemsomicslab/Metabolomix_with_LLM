@@ -212,15 +212,16 @@ def test_inchikey_claim_rule_hash_is_pinned():
     # merge_split=false は v7 と同じ規則。`msms` があると MS/MS の規則の既定（2026-11-14 に変えた）が
     # hash に入るので、v7 の値（fb5977…）から変わった。既定（true）は merge_split が規則に入る。
     # 陽イオンの既定の付加体の第 2 層に [M+CH3OH+H]+ と [M+H-2H2O]+ を足したとき（A12）にも段の並びが
-    # 変わったので値を書き直した（旧い段では 9be780…・c17e3e… が再現することを確かめた）
+    # 変わったので値を書き直した（旧い段では 9be780…・c17e3e… が再現することを確かめた）。r2 の 4 で目標の ppm を
+    # 質量の窓 mz_window（較正）に、走査の ppm を較正の中心のまわりの幅に替えたので書き直した（旧 518eae…・0c2297…）
     normalized = C.normalize_claim_spec({**spec, "merge_split": False}, dataset_polarity="positive")
     assert C.rule_hash(normalized) == \
-        "518eae70c026ef5bf94fd511bfa7127d281d5cc8798400b954f63cc206b28e7e"
+        "fa63449e084fadbc01560e1d36971128080ee50382636a69e25a67414d8a0441"
     # `msms` が無ければ MS/MS の既定は hash に入らない（付加体の段の変更だけを受ける）
     no_msms = {k: v for k, v in spec.items() if k != "msms"}
     assert C.rule_hash(C.normalize_claim_spec({**no_msms, "merge_split": False},
                                               dataset_polarity="positive")) == \
-        "0c2297849bae893d85d724a03a45b55a062792a0492d05365d1618938e63d7fb"
+        "08a72091d83c2863280480aa51acde2e369c217110826a1803b8733cbe33448d"
     merged = C.normalize_claim_spec(spec, dataset_polarity="positive")
     assert merged["merge_split"] is True
     assert C.rule_hash(merged) != C.rule_hash(normalized)

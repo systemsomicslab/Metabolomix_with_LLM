@@ -81,13 +81,20 @@ def _first_writable_dir(candidates: list[Path]) -> Path:
 
 
 def _build_report_meta(analysis_id: str, dataset: str, status: str) -> dict:
-    """レポートの frontmatter メタを組み立てる。"""
+    """レポートの frontmatter メタを組み立てる。
+
+    `server` は起動の時に測ったサーバの版（`version.build_stamp`。どの版の道具で書いた報告か）。
+    """
+    from metabolomix.core.version import build_stamp
+
+    stamp = build_stamp()
     return {
         "type": "report",
         "analysis_id": analysis_id,
         "dataset": dataset,
         "date": _date.today().isoformat(),
         "status": status,
+        "server": {"version": stamp["label"], "commit": stamp["commit"], "dirty": stamp["dirty"]},
     }
 
 
@@ -96,23 +103,23 @@ def _build_report_meta(analysis_id: str, dataset: str, status: str) -> dict:
 MCP_INSTRUCTIONS = """
 Parses and analyzes MS-DIAL output (lipidomics and general metabolomics).
 
-MEANINGS — `lipidmix://docs/output-format` (core) and `.../output-format/{topic}` define every field; topics: `dataset` `dcl` `eic` `identity` `mztab` `library` `curation` `pathway` `reanalysis` `quant`. `docs_read(topic=..., section=...)` returns the same text. Do not infer a field from its name. A row is a feature (alignment spot) or one sample's value of it; gap-filled values are not detected peaks; EIC `peak_top` is a coordinate, not an intensity.
+MEANINGS — `lipidmix://docs/output-format` (core) and `.../output-format/{topic}` define every field; topics: `dataset` `dcl` `eic` `identity` `mztab` `library` `curation` `pathway` `reanalysis` `quant`. `docs_read(topic=...)` returns the same text. Do not infer a field from its name. A row is a feature (alignment spot) or one sample's value of it; gap-filled values are not detected peaks; EIC `peak_top` is a coordinate, not an intensity.
 
 ENTRY POINT — two equal entries meet at an MS-DIAL analysis folder. Start with `list_data_files(directory)` (`all_files=True` adds raw files).
-1. MS-DIAL output present (.arf/.arf2/.dcl, mzTab-M, a completed job or pipeline run), even beside raw files: `load_dataset(directory=...)` (or `mztab_path=` / `job_path=` / `pipeline_path=`). Each load opens a handle that becomes current; mixed processing batches are fine (the latest is used). On `status: "loading"`, poll `dataset_load_status`. `dataset_overview` and `dataset_status` (groups, roles) show what was loaded.
-2. Only raw files (.d and Waters .raw are folders): `pipeline_run` runs MS-DIAL Console (tens of minutes per polarity; writes a run folder); poll `pipeline_status`; at `completed`/`partial`, `load_dataset(pipeline_path=..., polarity=...)`. On `needs_input`, fix the sample sheet via `pipeline_resume`; `rerun_upstream=true` re-runs Console. To reprocess with other Console settings (peak height, filters), call `pipeline_run` again with `request.method_overrides` (a new run). Helpers: `pipeline_plan`, `pipeline_sample_sheet` (from ISA/mwTab), `console_method_candidates` / `console_method_template`.
+1. MS-DIAL output present (.arf/.arf2/.dcl, mzTab-M, a completed job or pipeline run), even beside raw files: `load_dataset(directory=...)` (or `mztab_path=` / `job_path=` / `pipeline_path=`). Each load opens a handle; mixed processing batches are fine (the latest is used). On `status: "loading"`, poll `dataset_load_status`. `dataset_overview` and `dataset_status` (groups, roles) show what was loaded.
+2. Only raw files (.d and Waters .raw are folders): `pipeline_run` runs MS-DIAL Console (tens of minutes per polarity); poll `pipeline_status`; at `completed`/`partial`, `load_dataset(pipeline_path=..., polarity=...)`. On `needs_input`, fix the sample sheet via `pipeline_resume`; `rerun_upstream=true` re-runs Console. To reprocess with other Console settings, give `pipeline_run` the run folder and only `request.method_overrides`. Helpers: `pipeline_plan`, `pipeline_sample_sheet`, `console_method_candidates` / `console_method_template`.
 
 ASSAY KIND — the format does not say lipid or metabolite. AFTER `load_dataset`, decide it from the evidence (annotations, m/z range, what you were given) and store it with `record_objective(assay_kind=...)` (kept per handle). Lipid-name grammar applies only to `lipid`. Send no filename-derived term to external services.
 
 FIRST LOOK — `dataset_overview` returns facts with IDs, quality (`poor`) before differences; its group direction is provisional until `dataset_compare(reference_group=..., test_group=...)`.
 
-RECORDS — `record_objective`, `write_report`, `save_figure` and `pathway_*` write under `[paths] reports_dir` if set, else `reports/` in the loaded dataset's analysis folder; with no dataset they return `missing_state`. Statistics tools log each call under `reports/stats/` (`record`); cite it in `write_report`.
+RECORDS — `record_objective`, `write_report`, `save_figure` and `pathway_*` write under `[paths] reports_dir` if set, else `reports/` in the loaded dataset's analysis folder; with no dataset they return `missing_state`. Statistics tools log each call and all its rows under `reports/stats/` (`record`; `read_report(analysis_id=record_id, table=...)`); cite it.
 
 MS/MS EVIDENCE — `has_msms` only says an MS/MS acquisition exists; spectra are in `.dcl` (`dcl_*`). Score them with `library_match_feature` / `library_msms_qualify`; `dataset_claim_evidence` bundles a claim's numbers with a `rule_hash`. MSI level 2 needs a matched spectrum. `not_found` from `dcl_find_msms` means no MS/MS was acquired, not that fragments are absent.
 
-STATISTICS — `dataset_preprocess` returns a `matrix_id`; `dataset_compare` / `dataset_pca` use the latest one unless given (`matrix_source` says which). Verdicts changed / unchanged / inconclusive rest on q and the CI: "not significant" is not "unchanged". Results carry their warnings (confounding, small n, normalization, drift not corrected). A `needs_input` reply names an ambiguous choice: answer it through a tool in `retry_tools`. A long call may return a `job_id` (`job_status`; meanwhile its handle answers `HANDLE_BUSY`); a long table returns its first rows with `truncated: true` (pass an output path for all).
+STATISTICS — `dataset_preprocess` returns a `matrix_id`; `dataset_compare` / `dataset_pca` use the latest one unless given (`matrix_source` says which). Verdicts changed / unchanged / inconclusive rest on q and the CI ("not significant" is not "unchanged"). Results carry warnings (confounding, moving internal standards, normalization sensitivity, small n, drift). A `needs_input` reply names an ambiguous choice: answer via a tool in `retry_tools`. Calls not done in 20 s return a `job_id` (`job_status`; meanwhile its handle answers `HANDLE_BUSY`); a long table returns its first rows with `truncated: true` (the rest: its record).
 
-PARALLEL REANALYSIS — calls without `dataset_handle` act on the current dataset, which every `load_dataset` switches. When agents share this server, pass `dataset_handle`; `dataset_list` / `dataset_close` manage handles. Spec-driven tools (`dataset_analysis_run`, `dataset_claim_evidence`, `library_msms_qualify`) return numbers and a `rule_hash`, never verdicts. `dataset_alignment_qc` finds one compound split over two spots.
+HANDLES — each `load_dataset` handle is saved as a recipe (input, sample sheet, exclusions, preprocessing, comparisons): evicted or after a restart, passing its ID reloads it (`dataset_list`); no need to `dataset_close`. Omit `dataset_handle` only while one handle is open, else you get `needs_input`. Spec-driven tools (`dataset_analysis_run`, `dataset_claim_evidence`, `library_msms_qualify`) return numbers and a `rule_hash`, never verdicts. `dataset_alignment_qc` finds one compound split over two spots.
 """.strip()
 
 mcp = FastMCP(

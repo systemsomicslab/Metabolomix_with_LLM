@@ -29,6 +29,9 @@ def load_summary_lines(ds, opened) -> list[str]:
         filename = Path(ds.source_files and list(ds.source_files)[-1]
                         or opened.path or "").name or "mzTab-M"
         lines = _summary_text(ds, filename).splitlines()
+    # 質量のずれの較正は読み込みの時に 1 度測り、照合に自動で当てる（r2 の 4）
+    from metabolomix.analysis import mass_calibration
+    lines.append("- " + mass_calibration.summary_line(mass_calibration.calibration_of(ds)))
     lines.append(f"- 出所の裏取り: {ds.source_verification}"
                  + ("（探索専用: 書き出し・図・概観の比較の段に探索専用の印が付きます）"
                     if ds.exploratory_only else ""))
@@ -143,8 +146,11 @@ def dataset_status(dataset_handle: str | None = None, view: str = "summary",
     update = version.update_status()
     payload = {
         # 更新後に MCP サーバを再起動し忘れると古いプロセスが黙って動き続ける。
-        # 「おかしい」と思ったときに 1 回で分かるよう、ここに刻む。
+        # 「おかしい」と思ったときに 1 回で分かるよう、ここに刻む。起動の時に 1 度だけ測った版
+        # （未コミットの変更があれば `.dirty`）。統計の記録・報告の見出し・書き出しにも同じ値が入る。
         "server_version": version.server_version(),
+        "server_build": {key: value for key, value in version.build_info().items()
+                         if key in ("commit", "dirty", "checkout", "captured_at")},
         # 最新なら鍵ごと出さない（戻り値は LLM の文脈をそのまま食う）。
         **({"update_available": update} if update else {}),
         "source_format": ds.source_format,
@@ -426,16 +432,18 @@ def _detection_line(ds) -> str:
 
 
 def _identification_line(ds) -> str:
-    """同定の出所内訳。MS1 注釈と MS/MS 裏付けを入口で区別する。
+    """同定の証拠の水準の内訳（`identity_evidence.level_counts`。MS-DIAL の判定から決める）。
 
-    MCP サーバ指示の「`analytical_checks.msms.band` の PASS と FLAG_ONLY を
-    同一視するな」と同じ趣旨。SML 由来の注釈は m/z 照合だけで付く。
+    SME があるだけでは MS/MS が一致したとは言えない（MS-DIAL の `low score:` の注釈も SME を持つ）。
+    解析フォルダの経路と mzTab-M の経路で同じ行。
     """
-    by = (ds.inchikey_coverage or {}).get("identified_by") or {}
-    return (f"- 同定: MS/MS 証拠あり {by.get('sme', 0)} 件 / "
-            f"MS1 注釈のみ {by.get('sml_only', 0)} 件 / "
-            f"同定なし {by.get('none', 0)} 件"
-            "（MS1 注釈は m/z 照合のみ。MS/MS 裏付けと同一視しないこと）")
+    from metabolomix.analysis import identity_evidence
+
+    counts = identity_evidence.level_counts(ds)
+    return (f"- 同定の水準: MS/MS 一致 {counts['msms_matched']} 件 / "
+            f"MS/MS の一致が弱い {counts['msms_low_score']} 件 / "
+            f"MS1 のみ {counts['ms1_only']} 件 / 同定なし {counts['unannotated']} 件"
+            "（MS-DIAL の判定。一致に届かない名前は候補で、確かな同定と読まない）")
 
 
 def _summary_text(ds, filename: str) -> str:
@@ -472,23 +480,12 @@ def _folder_summary_text(ds, filename: str) -> str:
         f"- サンプル数: {len(ds.sample_names)}",
         f"- 定量種別: {ds.quantification_measure}（.arf の試料ごとの値）",
         f"- InChIKey 付き: {with_inchikey}/{n_features} 件",
-        _folder_identification_line(ds),
+        _identification_line(ds),
         _folder_detection_line(ds),
     ]
     if ds.load_notes:
         lines.append(f"- 読み込みの注記 {len(ds.load_notes)} 件: " + "; ".join(ds.load_notes[:3]))
     return "\n".join(lines)
-
-
-def _folder_identification_line(ds) -> str:
-    """同定の出所内訳（mzTab-M の SME / SML / なしと同じ 3 つに写したもの）。"""
-    sme = {fid for fid, candidates in ds.feature_candidates.items() if candidates}
-    sml_only = {fid for fid, annotation in ds.feature_annotations.items()
-                if fid not in sme and (annotation or {}).get("name")}
-    return (f"- 同定: MS/MS 証拠あり {len(sme)} 件 / "
-            f"MS1 注釈のみ {len(sml_only)} 件 / "
-            f"同定なし {len(ds.feature_ids) - len(sme) - len(sml_only)} 件"
-            "（MS1 注釈は m/z 照合のみ。MS/MS 裏付けと同一視しないこと）")
 
 
 def _folder_detection_line(ds) -> str:

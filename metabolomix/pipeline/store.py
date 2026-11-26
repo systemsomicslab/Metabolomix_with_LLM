@@ -38,6 +38,7 @@ from metabolomix.core.atomic_io import (
     read_text_stable,
 )
 from metabolomix.core.process_control import file_lock, process_identity
+from metabolomix.core.version import build_stamp
 from metabolomix.pipeline import request as request_mod
 from metabolomix.pipeline.request import request_fingerprint
 
@@ -98,7 +99,8 @@ CONSOLE_RUN_SUBDIR = "console"
 
 #: run の記録に絶対パスのまま保存してよいのは、実際に単位のフォルダの外を指す場合だけ
 #: （原本メソッド・LBM・実行体は通常その外にある）。中を指すときだけ相対化する対象。
-_RELATIVIZABLE_INPUT_PATHS = (("method", "source_path"), ("lbm", "path"), ("exe", "path"))
+_RELATIVIZABLE_INPUT_PATHS = (("method", "source_path"), ("lbm", "path"), ("exe", "path"),
+                              ("sample_manifest", "path"))
 
 _SKIP_REUSE = object()  # 索引にあっても再利用できない run
 
@@ -335,6 +337,74 @@ def absolutize_unit_inputs(inputs: dict, unit_root: Path) -> dict:
     return result
 
 
+# ---------- run の中の写し（r2 の 11） ----------
+
+def _copy_checked(src: Path, dst: Path, sha256: str | None, label: str) -> None:
+    """`src` を `dst` へ写し、計画の時の sha256 と同じかを確かめる（計画の後に書き換えられたら止める）。"""
+    import shutil
+
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        shutil.copy2(src, dst)
+    except OSError as exc:
+        raise DomainError("INPUT_CHANGED", f"{label}を run の中へ写せません: {Path(src).name}",
+                          {"which": label, "file": Path(src).name}) from exc
+    if sha256 and _sha256_file(dst) != sha256:
+        raise DomainError("INPUT_CHANGED", f"{label}の内容が受付の後に変わっています: {Path(src).name}",
+                          {"which": label, "file": Path(src).name})
+
+
+def _absolutize_method_references(src: Path, dst: Path, method: dict) -> None:
+    """写したメソッドの相対のパスの宣言（LBM・Text DB・注釈器の設定表など）を、原本のフォルダ基準の絶対パスに書き直す。
+
+    写しは原本と別のフォルダにあるので、相対のままだと写しを読み直す処理し直しの run が参照を解けない。
+    書き直したら `sha256` は写しの値に、原本の値は `source_sha256` に残す（相対の宣言が無ければ写しは原本と
+    同じバイト列で、何も足さない）。
+    """
+    from metabolomix.console import method_file as method_file_mod
+
+    overrides = method_file_mod.relative_path_overrides(method_file_mod.read_method_keys(dst), src)
+    if not overrides:
+        return
+    tmp = dst.with_name(dst.name + ".tmp")
+    method_file_mod.write_effective_method_file(dst, tmp, overrides)
+    os.replace(tmp, dst)
+    method["source_sha256"] = method.get("sha256")
+    method["sha256"] = _sha256_file(dst)
+    method["absolutized_keys"] = sorted(overrides)
+
+
+def copy_sources_into_run(plan: dict, unit_root: Path) -> dict:
+    """単位の入力計画のメソッドと試料の表を、単位の根の `source/` へ写し、計画のパスを写しへ替えた写しを返す。
+
+    run は以後この写しだけを読む（外のファイルが後で書き換えられても、run の条件は変わらない。r2 の 11）。
+    写しの名前は元の名前のまま（`request.SOURCE_METHOD_DIR` / `SOURCE_SAMPLES_DIR` の下）。メソッドの相対の
+    パスの宣言は写しの中で絶対にする（`_absolutize_method_references`）。試料の表が無い
+    （null）計画は `sample_manifest.path` が None のまま。
+    """
+    out = copy.deepcopy(plan)
+    unit_root = Path(unit_root)
+    method = out.get("method") or {}
+    if method.get("source_path"):
+        src = Path(method["source_path"])
+        dst = unit_root / request_mod.SOURCE_METHOD_DIR / src.name
+        _copy_checked(src, dst, method.get("sha256"), "メソッド")
+        _absolutize_method_references(src, dst, method)
+        method["source_path"] = str(dst.resolve())
+        method["source_name"] = src.name
+    manifest = out.get("sample_manifest")
+    if isinstance(manifest, dict) and manifest.get("path"):
+        src = Path(manifest["path"])
+        dst = unit_root / request_mod.SOURCE_SAMPLES_DIR / src.name
+        # 指した表が無いなら写さない（受付の事前検査が `SAMPLE_MANIFEST_NOT_FOUND` で止め、`pipeline_resume`
+        # の `updates.sample_manifest` で表を渡し直す）。写しの場所は空のまま記録する。
+        if src.is_file():
+            _copy_checked(src, dst, manifest.get("sha256"), "試料の表")
+        manifest["path"] = str(dst.resolve())
+        manifest["name"] = src.name
+    return out
+
+
 # ---------- create_run / load_run / save_run ----------
 
 def create_run(source_root: Path, request: dict, inputs: dict, *,
@@ -404,10 +474,11 @@ def create_run(source_root: Path, request: dict, inputs: dict, *,
     units = {}
     for unit in request["units"]:
         polarity = unit["polarity"]
+        plan = copy_sources_into_run(unit_plans[polarity], pipeline_root / polarity)
         units[polarity] = {
             "raw_dir": unit.get("raw_dir") or ".",
             "unit_root": polarity,
-            "inputs": _relativize_inputs_paths(unit_plans[polarity], pipeline_root / polarity),
+            "inputs": _relativize_inputs_paths(plan, pipeline_root / polarity),
             "upstream": {"console_job_path": None, "execution_id": None, "verification": None},
             "outputs": None,
         }
@@ -421,6 +492,11 @@ def create_run(source_root: Path, request: dict, inputs: dict, *,
             "pipeline_root": str(pipeline_root.resolve()),
             "created_at": now,
             "updated_at": now,
+            # run を作ったサーバの版（起動の時に測った値。`version.build_stamp`）。工程を回す worker の
+            # 版は `worker.code_version`、受領は `code_version` に書く。
+            "created_by": build_stamp(),
+            # 処理し直しの run は元の run を指す（`service._derived_request`。r2 の 11）。
+            **({"derived_from": dict(request["derived_from"])} if request.get("derived_from") else {}),
         },
         "request": {
             "revision": 1,

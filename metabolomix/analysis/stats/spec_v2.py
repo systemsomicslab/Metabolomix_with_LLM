@@ -1,7 +1,8 @@
 """analysis-spec.v2 の正規化と実行（統計エンジン spec §8・§12）。
 
 宣言的な入口: 前処理を 1 回だけ回し、spec の順に compare / composition / pca / plsda を実行して
-**全部**を載せて返す（選んだものだけにしない）。`primary` は報告の主役を指すだけ（compare / composition）。
+**全部**を載せて返す（選んだものだけにしない）。`primary` は報告の主役を指すだけ（どの解析でもよい。省けば compare /
+composition が 1 つのときそれ）。
 丸めはここでは行わない（配線層の仕事）。v1（analysis_spec）とは独立で、v1 の schema は拒否する。
 """
 from __future__ import annotations
@@ -27,7 +28,8 @@ RESULT_SCHEMA_V2 = "analysis-result.v2"
 _INVALID = "ANALYSIS_SPEC_INVALID"
 _ID_RE = re.compile(r"^[A-Za-z0-9_.\-]+$")
 _KINDS = ("compare", "composition", "pca", "plsda")
-#: primary に選べる解析（検定の行を持つもの）。pca / plsda は報告の主役にしない。
+#: primary を省いたときに主役に数える解析（検定の行を持つもの）。名指しならどの解析でもよい（primary は印にすぎない。
+#: r2 の MTBLS6039 で plsda を主役に書けなかった）。
 _STAT_KINDS = ("compare", "composition")
 _PCA_SCALING = ("autoscale", "pareto")
 _PCA_IMPUTE = ("half_min", "knn", "none")
@@ -59,6 +61,29 @@ def _ident(value, path: str) -> str:
     if not isinstance(value, str) or not _ID_RE.match(value):
         raise _fail(f"{path} は英数字と _ . - の文字列", field=path, value=repr(value))
     return value
+
+
+#: 記録の表の名前として予約したもの（結果の全量の JSON の表）。
+RESERVED_ANALYSIS_IDS = ("result",)
+
+
+def check_table_names(aids, fail) -> None:
+    """解析 ID は記録の表の名前になる（`<解析 ID>`・`<解析 ID>.ftests`・`<解析 ID>.clr` など）。`result`（結果の全量の表）、
+    大文字小文字だけが違う ID（Windows では同じファイル）、別の解析 ID に `.` でつながる ID（`x` と `x.ftests`）は表の
+    名前がぶつかって片方を上書きするので断る（PM レビューの 19）。`fail(message, field)` が例外を作る。"""
+    folded = [a.casefold() for a in aids]
+    reserved = [a for a in aids if a.casefold() in RESERVED_ANALYSIS_IDS]
+    if reserved:
+        raise fail(f"analysis_id に {reserved} は使えない（記録の表 result と同じ名前）", "analyses")
+    if len(set(folded)) != len(folded):
+        raise fail(f"analysis_id が大文字小文字の違いだけで重なる（記録の表の名前がぶつかる）: {aids}", "analyses")
+    clash = sorted({b for a in aids for b in aids if b != a and b.casefold().startswith(a.casefold() + ".")})
+    if clash:
+        raise fail(f"analysis_id {clash} は別の解析 ID に「.」でつながり、記録の表の名前がぶつかる", "analyses")
+
+
+def _check_table_names(aids) -> None:
+    check_table_names(aids, lambda message, field: _fail(message, field=field))
 
 
 def _text(value, path: str) -> str:
@@ -300,6 +325,7 @@ def normalize_spec_v2(spec, *, notes: list[str] | None = None) -> dict:
     aids = [a["analysis_id"] for a in analyses]
     if len(set(aids)) != len(aids):
         raise _fail(f"analysis_id が重複している: {aids}", field="analyses")
+    _check_table_names(aids)
     stat_ids = [a["analysis_id"] for a in analyses if a["kind"] in _STAT_KINDS]
     primary = spec.get("primary")
     if primary is None:
@@ -307,9 +333,9 @@ def normalize_spec_v2(spec, *, notes: list[str] | None = None) -> dict:
             raise _fail("compare / composition の解析が 2 つ以上あるので primary が要る",
                         field="primary", candidates=stat_ids)
         primary = stat_ids[0] if stat_ids else None
-    elif primary not in stat_ids:
-        raise _fail("primary は compare / composition の analysis_id", field="primary",
-                    value=repr(primary), candidates=stat_ids)
+    elif primary not in aids:
+        raise _fail("primary は analyses の analysis_id", field="primary",
+                    value=repr(primary), candidates=aids)
     return {"schema": ANALYSIS_SCHEMA_V2, "input": inp, "preprocess": pre,
             "design": design, "comparisons": comparisons, "analyses": analyses,
             "primary": primary}

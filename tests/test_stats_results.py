@@ -234,7 +234,8 @@ def test_as_two_group_single_contrast_matches_rows():
     assert view["statistics"] == {
         "test": "moderated_t", "ci_level": 0.95, "verdict_rule": engine["verdict_rule"],
         "bh_population": {"name": "matrix", "n": engine["bh_population"]["n_by_contrast"]["T_vs_C"],
-                          "q_interpretation": "discovery_fdr"},
+                          "q_interpretation": "discovery_fdr", "n_features_matrix": 10, "narrowed_by": [],
+                          "excluded_feature_ids": [], "feature_ids": None},
         "subject_source": "subject_id", "n_units_a": 4, "n_units_b": 4,
         "p_adjust_method": "bh"}                                       # 記録に宣言が無ければ BH
     assert view["contrast_kind"] == "simple" and "interaction" not in view
@@ -242,8 +243,9 @@ def test_as_two_group_single_contrast_matches_rows():
     assert len(view["results"]) == len(rows) == 10
     for got, row in zip(view["results"], rows):
         assert set(got) == {"feature", "mean_a", "mean_b", "log2fc", "t", "p", "q",
-                            "ci_low", "ci_high", "verdict", "significant", "presence_p",
-                            "presence_q", "detected_units_a", "detected_units_b",
+                            "ci_low", "ci_high", "verdict", "verdict_reason", "significant", "presence_p",
+                            "presence_q", "presence_verdict", "quantity_judgeable", "effect_kind",
+                            "detected_units_a", "detected_units_b", "n_units_a", "n_units_b",
                             "detection_driven"}
         # 検出の有無は記録の値（個体単位）をそのまま写す
         assert (got["presence_p"], got["presence_q"]) == (row["presence_p"], row["presence_q"])
@@ -288,7 +290,9 @@ def test_as_two_group_carries_presence_and_detection_driven():
     gap = rows["f3"]
     assert (gap["detected_units_a"], gap["detected_units_b"]) == (0, 4)   # 個体の数（注入は 8）
     assert gap["presence_p"] == pytest.approx(scipy_stats.fisher_exact([[4, 0], [0, 4]])[1])
-    assert gap["detection_driven"] is True                    # 低い側の検出が 0
+    # C で一度も検出されない＝量の比較をしていない（効果は検出の比較。detection_driven は量の行だけ）
+    assert gap["effect_kind"] == "presence" and gap["log2fc"] is None and gap["q"] is None
+    assert (gap["n_units_a"], gap["n_units_b"]) == (4, 4) and gap["detection_driven"] is None
     both = rows["f0"]
     assert (both["detected_units_a"], both["detected_units_b"]) == (4, 4)
     assert both["presence_p"] == pytest.approx(1.0) and both["detection_driven"] is False

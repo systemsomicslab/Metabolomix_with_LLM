@@ -466,10 +466,16 @@ def _run_match(holder, dataset_handle, *, precursor_mz, spot_id, rt, ion_mode, d
     # 許容幅の解決（明示 → store の search_params → 既定）・候補の検索・採点・並べ替えは
     # library/matching.py が唯一の実装。採点の関数はこの module の名前を渡す
     # （既存のテストがここの match_spectrum を差し替えて順位付けを確かめている）。
+    center = 0.0
+    if mz_tol_ppm is not None and holder.dataset is not None:
+        # ppm の絞り込みの中心はデータの質量のずれの較正（r2 の 4。データセットが無ければ 0）
+        from metabolomix.analysis import mass_calibration
+        center = mass_calibration.center_ppm(mass_calibration.calibration_of(holder.dataset),
+                                             float(precursor_mz), ion_mode)
     matched = matching.score_candidates(
         holder.library.store, precursor_mz=precursor_mz, rt=rt, ion_mode=ion_mode,
         measured=measured, mz_tol=mz_tol, ms2_tol=ms2_tol, rt_tol=rt_tol, mz_tol_ppm=mz_tol_ppm,
-        match_fn=match_spectrum)
+        mz_center_ppm=center, match_fn=match_spectrum)
     if matched["status"] == "no_candidates":
         _clear_last_match(holder)
         window = matched["query"]["mz_window"]
@@ -482,7 +488,8 @@ def _run_match(holder, dataset_handle, *, precursor_mz, spot_id, rt, ion_mode, d
                 # **文字列へ焼いた数値には届かない**（成功時の query.mz_tol は
                 # 構造の中の float なので丸まる——だからここだけ素の値が出ていた）。
                 f"precursor m/z={precursor_mz}±{window:.4g}"
-                + (f"（かつ ±{mz_tol_ppm:g} ppm）" if mz_tol_ppm is not None else "")
+                + (f"（かつ較正の中心 {center:+.1f} ppm から ±{mz_tol_ppm:g} ppm）"
+                   if mz_tol_ppm is not None else "")
                 + (f", ion_mode={ion_mode}" if ion_mode else "")
                 + " に該当する参照レコードが見つかりませんでした。"
             ),
@@ -563,7 +570,8 @@ def library_match_feature(
         同じ ppm に広げる。実際の幅は `query.mz_window`）。`.dcl` から測定 MS/MS を引く窓は固定（0.01 Da・0.2 分）で、
         引数にも `search_params` にも左右されない。足切り（`relative_amp_cutoff` / `absolute_amp_cutoff`）と質量範囲
         （`mass_range_begin` / `mass_range_end`）も `search_params` から採点に渡す。
-    mz_tol_ppm: 窓に重ねる追加の絞り込み（窓は広げない）。参照との差が ±`mz_tol_ppm` ppm を超える候補を落とす
+    mz_tol_ppm: 窓に重ねる追加の絞り込み（窓は広げない）。参照との差がデータの質量のずれの較正の中心（`query.mz_center_ppm`。
+        データセットが無ければ 0）から ±`mz_tol_ppm` ppm を超える候補を落とす
         （省けば絞らない。0 より大きい有限の数でなければ `invalid_arguments`）。既定の窓 0.01 Da は低い m/z では
         数十 ppm に当たるので、候補の `delta_ppm` を見る。
     top_n: 返す上位の件数（既定 5。負値は全件）。

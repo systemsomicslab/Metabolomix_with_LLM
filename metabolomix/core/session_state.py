@@ -270,7 +270,7 @@ class AnalysisSession:
                 self.current_handle_id = None
             return
         current = self._handle()
-        if current is not None and current.dataset is value:
+        if current is not None and current.loaded_dataset is value:
             return
         from metabolomix.core import handles
         from metabolomix.mztab.polarity import dataset_polarity
@@ -282,7 +282,7 @@ class AnalysisSession:
         # ロックの順は `_current_lock` → 登録簿のロック（登録簿は session のロックを取らない）。
         with self._current_lock:
             current = self._handle()
-            if current is not None and current.dataset is value:
+            if current is not None and current.loaded_dataset is value:
                 return
             own = self._library
             move = current is None and _PINNED_HANDLE_ID.get() is None and own.store is not None

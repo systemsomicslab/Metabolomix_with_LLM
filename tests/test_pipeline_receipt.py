@@ -204,3 +204,32 @@ def test_a_manifest_that_vanished_is_a_receipt_warning_not_a_crash(tmp_path):
     assert run_engine(path, synthetic_handlers())["status"] == "completed"
     receipt = read_receipt(path, load_run(path))
     assert [w["code"] for w in receipt["warnings"]] == ["SAMPLE_MANIFEST_INVALID"]
+
+
+def test_run_and_receipt_record_the_code_version(tmp_path):
+    """run を作ったサーバ・工程を回した worker・受領を書いた worker の版を残す（起動の時に測った値）。"""
+    from metabolomix.core.version import build_stamp
+
+    path = create_synthetic_run(tmp_path)
+    run_engine(path, synthetic_handlers())
+    record = load_run(path)
+    assert record["identity"]["created_by"] == build_stamp()
+    assert record["worker"]["code_version"] == build_stamp()
+    receipt = read_receipt(path, record)
+    assert receipt["code_version"]["receipt"] == build_stamp()
+    assert receipt["code_version"]["created_by"] == build_stamp()
+
+
+
+def test_a_resumed_worker_keeps_the_previous_workers_version(tmp_path, monkeypatch):
+    """PM レビューの 18: 再開で起きた worker は、前の worker の版を `worker_history` に残してから置き換える。"""
+    from metabolomix.pipeline import engine
+
+    path = create_synthetic_run(tmp_path)
+    monkeypatch.setattr(engine, "build_stamp", lambda: {"label": "old", "commit": "aaa"})
+    engine._record_worker_identity(path)
+    monkeypatch.setattr(engine, "build_stamp", lambda: {"label": "new", "commit": "bbb"})
+    engine._record_worker_identity(path)
+    record = load_run(path)
+    assert record["worker"]["code_version"] == {"label": "new", "commit": "bbb"}
+    assert [h["code_version"] for h in record["worker_history"]] == [{"label": "old", "commit": "aaa"}]

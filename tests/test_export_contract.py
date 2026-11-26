@@ -6,12 +6,14 @@
 
 
 def test_export_columns_are_frozen():
-    """列と順序は下流との契約。変更は contract_version の上げ方とセット。"""
-    from metabolomix.analysis.export_contract import EXPORT_COLUMNS
+    """列と順序は下流との契約。変更は contract_version の上げ方とセット（v2: v1 の 15 列の後に 6 列）。"""
+    from metabolomix.analysis.export_contract import CONTRACT_VERSION, EXPORT_COLUMNS
+    assert CONTRACT_VERSION == 2
     assert EXPORT_COLUMNS == [
         "spot_id", "name", "name_source", "ontology", "inchikey",
         "inchikey_source", "msi_level", "mz", "rt", "log2fc",
         "p_value", "q_value", "mean_a", "mean_b", "significant",
+        "id_evidence", "quantity_judgeable", "detected_a", "detected_b", "n_a", "n_b",
     ]
 
 
@@ -36,7 +38,7 @@ def _meta(**over):
 def test_build_meta_has_mandatory_lines():
     lines = _meta()
     joined = "\n".join(lines)
-    assert "# contract_version = 1" in joined
+    assert "# contract_version = 2" in joined
     assert "# log2fc_sign = positive means group_b is higher" in joined
     assert "n_a = 4" in joined and "n_b = 4" in joined
     assert "n_unannotated = 20" in joined
@@ -211,3 +213,14 @@ def test_q_value_line_names_the_method_of_the_q_value_column():
     assert q_value_line({"statistics": {"p_adjust_method": "bh"}, "q_value_method": "bh",
                          "q_value_source": "comparison"}) == "# q_value_method = bh\tq_value_source = comparison"
     assert q_value_line({"statistics": stats}) == "# q_value_method = holm\tq_value_source = comparison"
+
+
+def test_code_version_line_does_not_collide_and_writes_dirty():
+    from metabolomix.analysis.export_contract import code_version_line
+
+    line = code_version_line({"label": "0.1.0+abc1234.dirty", "commit": "abc" * 13 + "a", "dirty": True})
+    assert line.startswith("# code_version = 0.1.0+abc1234.dirty	")
+    assert "code_dirty = true" in line
+    assert "code_dirty = unknown" in code_version_line({"label": "0.1.0", "commit": None, "dirty": None})
+    existing = _meta_keys(_meta(source_lines=_DATASET_SOURCE_LINES, preprocess_line="# preprocess = x"))
+    assert not set(_meta_keys([line])) & set(existing)
