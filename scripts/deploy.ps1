@@ -171,8 +171,10 @@ try {
         requested = $Commit
         forced = [bool]($Force -and $procs.Count -gt 0)
     }
-    Add-Content -LiteralPath (Join-Path $historyDir 'deploy-history.jsonl') `
-        -Value ($entry | ConvertTo-Json -Compress) -Encoding UTF8
+    # BOM なしの UTF-8 で 1 行足す（Windows PowerShell 5.1 の Add-Content -Encoding UTF8 は新しいファイルの先頭に
+    # BOM を書き、1 行目が JSON として読めなくなる。PM レビューの 18）
+    [System.IO.File]::AppendAllText((Join-Path $historyDir 'deploy-history.jsonl'),
+        (($entry | ConvertTo-Json -Compress) + "`n"), (New-Object System.Text.UTF8Encoding $false))
 } catch {
     Write-Host "[deploy] 注意: 進めた記録を書けませんでした（$historyDir）。" -ForegroundColor Yellow
 }

@@ -101,7 +101,9 @@ The script:
 ### Switch Claude Desktop to the copy (once)
 
 Replace the `ms-data-parser` entry in `claude_desktop_config.json` with the block the script
-prints, then restart Claude Desktop:
+prints, then restart Claude Desktop. Replacing the entry replaces its `env` too: the printed block
+sets only `PYTHONIOENCODING` and `LIPIDMIX_CONFIG`, so copy over any other variable the old entry
+had (for example `LIPIDMIX_PLOT_OUTPUT`) before you save:
 
 ```json
 {

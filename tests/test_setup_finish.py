@@ -182,3 +182,10 @@ def test_deploy_script_finds_servers_started_with_either_separator():
     got = [line.strip() for line in out.stdout.splitlines() if line.strip()]
     assert got == [str(expected) for _, expected in cases]
 
+
+
+def test_deploy_history_is_appended_without_a_bom():
+    """PM レビューの 18: 配布の記録は BOM なしの UTF-8 で足す（Add-Content -Encoding UTF8 は 5.1 で BOM を書く）。"""
+    text = (Path(__file__).resolve().parents[1] / "scripts" / "deploy.ps1").read_text(encoding="utf-8-sig")
+    assert "UTF8Encoding $false" in text and "AppendAllText" in text
+    assert "Add-Content -LiteralPath (Join-Path $historyDir 'deploy-history.jsonl')" not in text
