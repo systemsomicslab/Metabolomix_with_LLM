@@ -403,6 +403,8 @@ def test_bh_population_annotated_uses_annotated_features():
     assert res["bh_population"]["n_by_contrast"] == {"BvsA": 4}
     rows = _rows(res)
     assert rows["f00"]["q"] is None and rows["f01"]["q"] is not None
+    assert all((r["q_interpretation"], r["bh_population"], r["bh_n"]) ==
+               ("reproduction_only", "annotated", 4) for r in rows.values())
     inside = ["f01", "f02", "f05", "f09"]
     assert [rows[f]["q"] for f in inside] == approx(spec_statistics.bh([rows[f]["p"] for f in inside]))
     assert all(rows[f]["q"] is None for f in rows if f not in inside)
@@ -670,7 +672,7 @@ def test_result_states_definitions():
             "detected_reference", "detected_test", "gap_filled_reference", "gap_filled_test",
             "quantity_judgeable", "log2fc", "se",
             "ci_low", "ci_high", "ci_unavailable_reason", "rules_out_up_fc", "rules_out_down_fc", "auc",
-            "statistic", "df", "p", "in_bh_population", "q",
+            "statistic", "df", "p", "in_bh_population", "q", "q_interpretation", "bh_population", "bh_n",
             "presence_p", "presence_q", "presence_verdict", "verdict", "verdict_reason", "mean_reference",
             "mean_test", "constant_in_group", "confounded"}
     assert all(set(r) == keys for r in res["rows"])

@@ -154,9 +154,12 @@ def dataset_export_differential(output_path: str,
 @mcp.tool(annotations=ToolAnnotations(
     readOnlyHint=False, destructiveHint=False, idempotentHint=True),
     structured_output=False)
-def dataset_set_sample_metadata(manifest_path: str, dataset_handle: str | None = None) -> str:
+def dataset_set_sample_metadata(manifest_path: str | None = None, dataset_handle: str | None = None,
+                                updates: dict[str, dict] | None = None) -> str:
     """実験情報シート（sample-manifest.v1 / v2）を読み込み、全件を検証してから DatasetState へ一括適用する。
 
+    manifest_path か updates の片方を指定する。ファイルのないセッションでは
+    updates={"既存の試料ID": {"subject_id": "個体ID", "covariates": {"AGE": 42}}} で指定した欄だけを更新できる。
     上流の Console をやり直さずに、群・バッチ・注入順・qc_pool などの誤記入を訂正できる。シートに不備があればデータセットを一切
     変えずにエラーを返す（一部だけ適用される状態は作らない）。v2 のシートは既知の列（と任意の `subject_id`）の後ろに因子の列
     （`Genotype`・`Treatment` など）を足せる（列名が空か、既知の列・足した列どうしと重なれば `SAMPLE_MANIFEST_INVALID`）。値は
@@ -184,10 +187,12 @@ def dataset_set_sample_metadata(manifest_path: str, dataset_handle: str | None =
     if ds is None:
         return _missing("dataset", "DatasetState がありません。先に load_dataset を実行してください。")
 
-    from metabolomix.analysis.sample_manifest import apply_sample_manifest
+    from metabolomix.analysis.sample_manifest import apply_sample_manifest, apply_sample_updates
 
+    if (manifest_path is None) == (updates is None):
+        return mztab_error("SAMPLE_MANIFEST_INVALID", "manifest_path と updates の一方だけを指定してください。")
     try:
-        summary = apply_sample_manifest(ds, manifest_path)
+        summary = apply_sample_updates(ds, updates) if updates is not None else apply_sample_manifest(ds, manifest_path)
     except DomainError as exc:
         return mztab_error(exc.code, exc.message, exc.details or None)
     except OSError as exc:

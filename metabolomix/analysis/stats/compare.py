@@ -548,7 +548,8 @@ def compare(prepared: PreparedMatrix, *, factors: list[str], comparisons: list[d
             effect_size: str = "log2_mean_difference", bh_population: str = "matrix",
             reported_feature_ids: list[str] | None = None, q_threshold: float = 0.05,
             equivalence_fc: float = 1.2, min_detected_fraction: float = 0.5,
-            allow_confounded: bool = True, p_adjust: str = "bh") -> dict:
+            allow_confounded: bool = True, p_adjust: str = "bh",
+            member_detection: dict[str, tuple[list[str], np.ndarray]] | None = None) -> dict:
     """前処理済みの行列で、指定の対比ごとに量と出方を検定し、判定まで付ける（spec §5〜§9）。"""
     factors, comparisons, covariates = list(factors), list(comparisons), [dict(c) for c in covariates]
     method = p_adjust
@@ -631,6 +632,25 @@ def compare(prepared: PreparedMatrix, *, factors: list[str], comparisons: list[d
                        np.logical_and.reduce([cell_judgeable[c] for c in
                                               info[cid]["reference_cells"] + info[cid]["test_cells"]]))
                  for cid in cids}
+    # クラスの集計（composition）: どれかのメンバーが検出された個体ならクラスは「検出」だが、それだけでは量を判定
+    # できない。対比のすべての cell で同じメンバーが判定の割合を満たすときだけ、クラスの量を判定できるとする。
+    member_counts = {}
+    member_ok = {}
+    if member_detection is not None:
+        for cell, indices in cell_idx.items():
+            original_indices = np.asarray(keep, dtype=int)[indices]
+            member_counts[cell] = [member_detection[fid][1][original_indices].sum(axis=0) for fid in feature_ids]
+            # 上の cell_judgeable と同じ式（割合で比べる。個体数 × 割合の浮動小数で比べると境で食い違う）
+            member_ok[cell] = [counts / max(len(indices), 1) >= min_detected_fraction
+                               for counts in member_counts[cell]]
+            cell_judgeable[cell] = np.array([mask.any() for mask in member_ok[cell]], dtype=bool)
+        def supporting_members(cells):
+            return [np.logical_and.reduce([member_ok[c][j] for c in cells]).sum().item()
+                    for j in range(n_feat)]
+        support = {cid: supporting_members(info[cid]["reference_cells"] + info[cid]["test_cells"])
+                   for cid in cids}
+        judgeable = {cid: np.array(counts) > 0 for cid, counts in support.items()}
+
     # 量を判定できない特徴は量の比較として計算しない（当てはめ・事前分布・補正の母集団のどれにも入れない）
     testable = {cid: np.logical_and.reduce([cell_ok[c] for c in
                                             info[cid]["reference_cells"] + info[cid]["test_cells"]])
@@ -639,6 +659,8 @@ def compare(prepared: PreparedMatrix, *, factors: list[str], comparisons: list[d
     omnibus_ok = np.logical_and.reduce([cell_ok[c] for c in base.cells])
     if cell_judgeable is not None:
         omnibus_ok = omnibus_ok & np.logical_and.reduce([cell_judgeable[c] for c in base.cells])
+    if member_detection is not None:
+        omnibus_ok &= np.array(supporting_members(base.cells)) > 0
 
     # 量
     want_omnibus = test == "moderated_t" and (len(base.cells) >= 3 or len(cids) >= 2)
@@ -699,6 +721,7 @@ def compare(prepared: PreparedMatrix, *, factors: list[str], comparisons: list[d
     presence_n: dict[str, int] = {}
     constant_n: dict[str, int] = {}
     constant_features: list[str] = []
+    interpretation = _q_interpretation(bool(population_info["narrowed_by"]), method)
     for cid in cids:
         ref_cells, test_cells = info[cid]["reference_cells"], info[cid]["test_cells"]
         ref_rows = [i for c in ref_cells for i in cell_idx[c]]
@@ -768,7 +791,15 @@ def compare(prepared: PreparedMatrix, *, factors: list[str], comparisons: list[d
                 row["mean_reference"] = row["mean_test"] = None
             row["q"] = _num(qs[j]) if judgeable_j is not False else None
             # この行の p が補正の母集団に入ったか（q を持つ行。母集団の外・検定していない行は false）
-            row["in_bh_population"] = ps[j] is not None
+            row.update(in_bh_population=ps[j] is not None, q_interpretation=interpretation,
+                       bh_population=bh_population, bh_n=bh_n[cid])
+            if member_detection is not None:
+                member_ids = member_detection[fid][0]
+                row["n_members"] = len(member_ids)
+                row["n_judgeable_members"] = support[cid][j]
+                row["member_detection_by_cell"] = {
+                    c: {"n_units": group_n[c], "detected_by_member": dict(zip(member_ids, member_counts[c][j].tolist()))}
+                    for c in dict.fromkeys(ref_cells + test_cells)}
             row["presence_p"], row["presence_q"] = _num(pres_p[j]), _num(pres_q[j])
             row["presence_verdict"] = (None if row["presence_q"] is None
                                        else "changed" if row["presence_q"] <= q_threshold else "inconclusive")
@@ -831,7 +862,7 @@ def compare(prepared: PreparedMatrix, *, factors: list[str], comparisons: list[d
                           # 量を判定できず、量の補正の母集団から外した特徴の数（検出の比較は presence の母集団）
                           "n_not_judgeable_by_contrast": not_judgeable_n,
                           "p_adjust_method": method,
-                          "q_interpretation": _q_interpretation(bool(population_info["narrowed_by"]), method),
+                          "q_interpretation": interpretation,
                           **population_info},
         "presence": presence,
         "prior": prior,

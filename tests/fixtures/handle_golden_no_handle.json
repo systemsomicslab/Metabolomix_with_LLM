@@ -158,7 +158,7 @@
   "status": "success",
   "subject_source": "injection",
   "test": "moderated_t",
-  "top": "contrast_id\tfeature_id\tname\tid_evidence\tsignal_group\tdetected_ref\tdetected_test\tlog2fc\tci_low\tci_high\tq\tverdict\nRA_vs_HC\t1\tCholine\tmsms_matched\t\t\t\t0.8361\t0.6745\t0.9976\t2.89e-07\tchanged",
+  "top": "contrast_id\tfeature_id\tname\tid_evidence\tsignal_group\tdetected_ref\tdetected_test\tlog2fc\tci_low\tci_high\tq\tverdict\tq_interpretation\tbh_population\tbh_n\nRA_vs_HC\t1\tCholine\tmsms_matched\t\t\t\t0.8361\t0.6745\t0.9976\t2.89e-07\tchanged\tdiscovery_fdr\tmatrix\t3",
   "verdict_rule": {
    "equivalence_fc": 1.2,
    "equivalence_log2": 0.263034,

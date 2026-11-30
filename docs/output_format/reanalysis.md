@@ -489,6 +489,8 @@ preprocess: {steps, warnings, subject_source}, primary, analyses: [{analysis_id,
     注釈の無い特徴がある `annotated`・行列の一部だけの `reported`）方法によらず `reproduction_only`（探索の FDR ではない）。
     狭めていなければ `discovery_fdr`（`p_adjust=bh`）・`fwer`（`bonferroni` / `holm`）・`unadjusted`（`none`）。`bh_population` は
     ほかに `n_features_matrix`・`narrowed_by`・`excluded_feature_ids`・`feature_ids`（`dataset.md` §11.2）。
+    `rows` の各行にも `q_interpretation`・`bh_population`（名前）・`bh_n`（その対比の母集団の大きさ）を写す（全行で同じ値。
+    1 行だけを引いても q の素性が残るように）。
   - `omnibus`: cell が 3 つ以上のときの全 cell の F 検定の行 `{feature_id, f, f_p, f_q, df1, df2}`（無ければ null）。`df2` は
     `df_prior + df_residual` で、事前分布の自由度が ∞ なら `"inf"`（F の参照分布は χ²(df1)/df1 の極限）、F を計算していない
     行では null。
@@ -561,6 +563,14 @@ preprocess: {steps, warnings, subject_source}, primary, analyses: [{analysis_id,
   name}}]（多い順）}`。どちらもほかの種別は null（pygoslin が無く判定できなければ null と警告 `lipid_grammar_unavailable`）。`clr` / `absolute` はそれぞれ stats-compare.v1。クラスの合計が 0 以下の個体があるクラスは `clr` から除く
   （`zero_handling.excluded_classes`）。欠測のメンバーは合計に 0 として入り、その件数と警告
   `class_total_includes_missing_members` を出す。
+  - **クラスの量を判定できる条件**（検出状態のあるデータ）: 対比のすべての cell で、同じメンバーが判定の割合
+    （`min_detected_fraction`。検出された個体 ÷ cell の個体）を満たすときだけ、クラスの量を比べる。満たすメンバーが無いクラスは
+    `quantity_judgeable: false`・`reason: quantity_not_judgeable` で、`log2fc`・`p`・`q` を出さず、量の補正の母集団にも入れない
+    （ST004945 の Phenylsulfates のように、合計が gap-fill の値でほぼ決まるクラスの q を出さない）。cell ごとに別のメンバーが
+    検出されているだけ（群 A は cer1、群 B は cer2）でも判定できない。クラスの「検出」はどれかのメンバーが実測された個体で、
+    検出の有無の比較（`presence_p`・`presence_q`）はこれで残る。行に `n_members`（メンバーの数）・`n_judgeable_members`（その
+    対比のすべての cell で割合を満たすメンバーの数。0 なら判定できない）・`member_detection_by_cell`（cell → `{n_units,
+    detected_by_member: {メンバーの特徴 ID: 検出された個体の数}}`）。検出状態の無いデータは今までどおり判定しない（全クラスを量で比べる）。
 - 中の `warnings[]` は `{code, message, ...}`。長い一覧（`samples` など）は要約で切る。
 
 対話の `dataset_compare` / `dataset_pca` が保持する結果は、同じ stats-compare.v1 / stats-pca.v1 を `ds.results[result_id]` の

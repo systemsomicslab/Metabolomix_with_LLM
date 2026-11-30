@@ -42,15 +42,16 @@ RELABEL_RULE = "msdial_lipid_class_from_name_or_class_formula"
 
 
 def _class_prepared(prepared: PreparedMatrix, suffix: str, names: list[str],
-                    values: np.ndarray, raw_values: np.ndarray | None = None) -> PreparedMatrix:
-    """クラスを特徴に見立てた PreparedMatrix（検出マスク・注釈・QC は持たない）。
+                    values: np.ndarray, detected, raw_values: np.ndarray | None = None) -> PreparedMatrix:
+    """クラスを特徴に見立てた PreparedMatrix。各個体のクラス検出は、メンバーが1つ以上実測されたことを示す。
 
     `raw_values` は注入ごとの読んだ値のクラスの合計（片群一定の印が読む）。渡さなければ持たない（compare は
     個体の値で調べる）。注入ごとの線形値（`sample_values`）は特徴の列なので持ち越さない。
     """
     return dataclasses.replace(
         prepared, matrix_id=f"{prepared.matrix_id}:{suffix}", log2=values,
-        feature_ids=list(names), detected_units=None, qc_log2=np.empty((0, len(names))),
+        feature_ids=list(names), detected_units=(None if detected is None else
+            np.column_stack([detected[c][1].any(axis=1) for c in names])), qc_log2=np.empty((0, len(names))),
         annotated_features=frozenset(), feature_classes={}, feature_names={}, feature_formulas={},
         sample_values=None,
         sample_detected=None, sample_raw_values=raw_values)
@@ -187,12 +188,18 @@ def composition(prepared: PreparedMatrix, *, assay_kind: str, factors, compariso
     excluded = {c: int((~positive[:, k]).sum()) for k, c in enumerate(names) if not positive[:, k].all()}
     keep = [k for k, c in enumerate(names) if c not in excluded]
 
+    # メンバーごとの実検出（クラス → (メンバーの ID, 個体 × メンバーの検出)）。gap-fill の値は検出の根拠にしない。
+    # compare はこれで「対比のすべての cell で判定の割合を満たすメンバーが 1 つ以上あるか」を調べ、無いクラスの量は
+    # quantity_not_judgeable（p・q を出さない）にする。検出の有無の比較（presence）は残る。
+    detected =(None if prepared.detected_units is None else
+                {c: (classes[c], np.asarray(prepared.detected_units, dtype=bool)[:, indices])
+                 for c, indices in members.items()})
     clr = None
     if len(keep) >= 2:
         sub = log_total[:, keep]
         clr_values = sub - sub.mean(axis=1, keepdims=True)
-        clr = compare(_class_prepared(prepared, "clr", [names[k] for k in keep], clr_values),
-                      factors=factors, comparisons=comparisons, **compare_kwargs)
+        clr = compare(_class_prepared(prepared, "clr", [names[k] for k in keep], clr_values, detected),
+                      factors=factors, comparisons=comparisons, member_detection=detected, **compare_kwargs)
     else:
         warnings.append({"code": "clr_not_computable",
                          "message": "CLR には、合計が全個体で正のクラスが 2 つ以上要ります"
@@ -201,9 +208,9 @@ def composition(prepared: PreparedMatrix, *, assay_kind: str, factors, compariso
 
     absolute = None
     if names:
-        absolute = compare(_class_prepared(prepared, "class_total", names, log_total,
+        absolute = compare(_class_prepared(prepared, "class_total", names, log_total, detected,
                                            _raw_class_totals(prepared, members, names)),
-                           factors=factors, comparisons=comparisons, **compare_kwargs)
+                           factors=factors, comparisons=comparisons, member_detection=detected, **compare_kwargs)
 
     return {
         "schema": SCHEMA,

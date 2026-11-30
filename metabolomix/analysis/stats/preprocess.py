@@ -878,6 +878,50 @@ def _factor_columns(cfg, kept_ids: list[str], all_ids: list[str],
     return all_values[:, [position[f] for f in use]], record
 
 
+#: `NORMALIZATION_STANDARD_UNDETECTED` の `details.invalid_cells` に載せる最大の数（残りは `n_invalid_cells` で数える）。
+_INVALID_CELLS_SHOWN = 50
+
+
+def _check_factor_detections(study, up, cfg, notes):
+    """`normalization_features` で明示した係数の特徴が、残った試料のすべてで実測されているか確かめる。
+
+    gap-fill の値（値はあるが検出されていない）や欠測の値で割ると、その試料の全特徴が黙って膨らむ・縮む
+    （ST002823 の内部標準）。1 つでもあれば、試料 ID・特徴 ID・理由（`gap_filled` / `missing`）を返して止める。
+    外し方（`normalization_exclude_features` で標準を外す・`dataset_exclude` で試料を外す）は呼ぶ側が明示して選ぶ。
+    検出マスクが無いデータは区別できないので、止めずに注記だけ残す。"""
+    excluded = set(cfg.get("exclude_features") or ())
+    positions = {fid: j for j, fid in enumerate(up.all_ids)}
+    selected = [fid for fid in cfg["features"] if fid not in excluded and fid in positions]
+    if up.blocks is not None:
+        kept = set(up.cols)
+        active = {j for _, indices, _ in up.blocks if kept.intersection(indices) for j in indices}
+        selected = [fid for fid in selected if positions[fid] in active]
+    if not selected:
+        return
+    indices = [positions[fid] for fid in selected]
+    cells = np.ix_(up.source_rows, indices)
+    basis = np.asarray(study.values)[cells]
+    valid = np.isfinite(basis) & (basis > 0)
+    if study.detected is not None:
+        valid &= np.asarray(study.detected, dtype=bool)[cells]
+    bad = [{"sample_id": up.samples[i].sample_id, "feature_id": selected[j],
+            "reason": "gap_filled" if np.isfinite(basis[i, j]) and basis[i, j] > 0 else "missing"}
+           for i, j in zip(*np.nonzero(~valid))]
+    if bad:
+        by_feature: dict[str, int] = {}
+        for item in bad:
+            by_feature[item["feature_id"]] = by_feature.get(item["feature_id"], 0) + 1
+        raise DomainError("NORMALIZATION_STANDARD_UNDETECTED",
+                          f"正規化に指定した特徴が実測されていない試料があります（{len(bad)} か所）。gap-fill や欠測の値で"
+                          "割ると、その試料の全特徴がずれます。normalization_exclude_features でその特徴を外すか、"
+                          "dataset_exclude でその試料を外してから、もう一度呼んでください。",
+                          {"invalid_cells": bad[:_INVALID_CELLS_SHOWN], "n_invalid_cells": len(bad),
+                           "invalid_by_feature": by_feature, "field": "normalize.features"})
+    if study.detected is None:
+        notes.append({"code": "normalization_detection_unknown", "feature_ids": selected,
+                      "message": "検出マスクが無く、正規化に指定した特徴の実測と gap-fill を区別できません。"})
+
+
 def _has_qc(samples) -> bool:
     return any(s.role == "qc" for s in samples)
 
@@ -1304,6 +1348,7 @@ class _Upstream:
     raw: np.ndarray
     detected: np.ndarray | None
     drifted: np.ndarray
+    source_rows: list[int]
     all_ids: list
     feature_ids: list
     cols: np.ndarray
@@ -1401,6 +1446,7 @@ def _upstream(study: StudyData, config: dict) -> _Upstream:
     narrowing, dropped_anyway = _excluded_narrowing(study, config)
     return _Upstream(cfg=cfg, steps=steps, notes=notes, extras=extras, blocks=blocks, samples=samples,
                      values=values, raw=raw, detected=detected, drifted=drifted, all_ids=all_ids,
+                     source_rows=[keep_rows[k] for k in rows],
                      feature_ids=feature_ids, cols=cols, excluded_narrowing=narrowing,
                      excluded_dropped=dropped_anyway)
 
@@ -1415,6 +1461,9 @@ def _finish(study: StudyData, up: _Upstream, cfg: dict, *,
     standards = frozenset(study.internal_standards)
     given = (None if normalization_from is None or normalization_from.get("status") != "applied"
              else _given_factors(values, samples, normalization_from, blocks, cols))
+    norm = cfg["normalize"]
+    if given is None and norm.get("features") and _resolved_method(norm, study.quant, samples) != "none":
+        _check_factor_detections(study, up, norm, notes)
     if given is not None:
         values, step = given
     elif blocks is None:

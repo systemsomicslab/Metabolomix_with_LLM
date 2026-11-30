@@ -79,14 +79,18 @@ def test_two_groups_default_moderated_t_summary_shape(ds):
     assert c["presence"]["available"] is True
     lines = out["top"].splitlines()
     assert lines[0].split("\t") == ["contrast_id", "feature_id", "name", "id_evidence", "signal_group", "detected_ref",
-                                    "detected_test", "log2fc", "ci_low", "ci_high", "q", "verdict"]
+                                    "detected_test", "log2fc", "ci_low", "ci_high", "q", "verdict",
+                                    "q_interpretation", "bh_population", "bh_n"]
     assert c["verdict_reasons"].get("q_below_threshold", 0) == c["verdicts"]["changed"]
     assert sum(c["verdict_reasons"].values()) == 10
     assert c["presence"]["n_presence_only"] == 0 and "presence_top" not in out
     assert 1 < len(lines) <= 11
     first = lines[1].split("\t")
     # 合成データの名前は判定の欄も SME も無い＝MS1 のみの候補（m/z と RT が無いので「候補 F0（MS1 のみ）」の形）
-    assert first[0] == "T_vs_C" and first[-1] == "changed" and first[2].startswith("候補 F")
+    header = lines[0].split("\t")
+    assert first[0] == "T_vs_C" and first[header.index("verdict")] == "changed" and first[2].startswith("候補 F")
+    # 1 行だけを写しても q の読み方（母集団と大きさ）が残る
+    assert first[-3:] == ["discovery_fdr", "matrix", "10"]
     assert first[2].endswith("（MS1 のみ）")
     assert first[3] == "ms1_only"                              # 判定の欄も印も SME も無い、名前だけ
     assert out["record"]["written"] is True and "next" in out

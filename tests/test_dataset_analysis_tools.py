@@ -330,6 +330,23 @@ def test_dataset_set_sample_metadata_guidance_matches_the_engine():
         assert phrase in source.split('"next":')[1]
 
 
+def test_inline_sample_updates_preserve_ids_and_validate_before_applying(tmp_path):
+    from metabolomix.tools.dataset_analysis_tools import dataset_set_sample_metadata
+    from metabolomix.analysis.sample_manifest import resolve_metadata
+    ds = _load_ds_with_raws(tmp_path)
+    previous = resolve_metadata(ds, None)
+    first, second = [r["sample_id"] for r in previous[:2]]
+    patch = {first: {"subject_id": "mouse1", "covariates": {"AGE": 4}}, second: {"subject_id": "mouse1"}}
+    bad = json.loads(dataset_set_sample_metadata(updates={**patch, "missing": {"subject_id": "x"}}))
+    assert bad["error"]["code"] == "SAMPLE_MANIFEST_INVALID" and ds.sample_metadata_rows is None
+    result = json.loads(dataset_set_sample_metadata(updates=patch))
+    assert result["sample_ids"] == [r["sample_id"] for r in previous]
+    assert ds.sample_metadata_rows[0]["AGE"] == "4"
+    assert ds.sample_metadata_rows[0]["source_file"] == previous[0]["source_file"]
+    assert ds.sample_metadata_rows[1]["subject_id"] == "mouse1"
+    assert json.loads(dataset_set_sample_metadata(updates=patch))["changed_fields"] == []
+
+
 def test_dataset_set_sample_metadata_invalid_sheet_does_not_touch_session(tmp_path):
     ds = _load_ds_with_raws(tmp_path)
     manifest = tmp_path / "bad-manifest.tsv"

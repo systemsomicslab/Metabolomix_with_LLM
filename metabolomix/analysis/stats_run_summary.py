@@ -17,7 +17,8 @@ LIST_LIMIT = 20
 
 ROW_COLUMNS = ("contrast_id", "feature_id", "status", "reason", "log2fc", "ci_low", "ci_high",
                "rules_out_up_fc", "rules_out_down_fc", "auc", "p", "q", "verdict", "verdict_reason",
-               "detected_reference", "n_units_reference", "detected_test", "n_units_test", "presence_q")
+               "detected_reference", "n_units_reference", "detected_test", "n_units_test", "presence_q",
+               "q_interpretation", "bh_population", "bh_n")
 _VERDICTS = ("changed", "unchanged", "inconclusive")
 
 
@@ -225,7 +226,8 @@ def inline_rows(entry: dict, rows_table, limit: int | None = None) -> str:
         rows += [{**r, "table": name} for r in items] if composition else items
     if limit is not None:
         rows = first_by_p(rows, limit)
-    columns = (("table",) + ROW_COLUMNS) if composition else ROW_COLUMNS
+    columns = (("table",) + ROW_COLUMNS + ("quantity_judgeable", "n_judgeable_members", "n_members")
+               if composition else ROW_COLUMNS)
     return rows_table(rows, columns) if rows else ""
 
 

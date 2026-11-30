@@ -63,6 +63,25 @@ def test_clr_rows_sum_to_zero_per_unit():
     assert [got[k] for k in res["classes"]] == approx(list(want), abs=1e-9)
 
 
+def test_class_requires_a_common_quantifiable_member_and_keeps_presence():
+    prep = _prep(_data(), 5)
+    detected = np.ones_like(prep.log2, dtype=bool)
+    detected[:5, 6] = False
+    detected[5:, 7] = False  # Cer is present in every unit, via different members
+    detected[:5, 0] = False  # PC still has two supported members
+    prep.detected_units = detected
+    res = composition(prep, assay_kind="lipid", factors=["group"], comparisons=BVA)
+    for output in (res["absolute"], res["clr"]):
+        rows = {r["feature_id"]: r for r in output["rows"]}
+        cer = rows["Cer"]
+        assert cer["quantity_judgeable"] is False
+        assert cer["p"] is None and cer["q"] is None and cer["log2fc"] is None
+        assert cer["presence_p"] == 1 and cer["n_judgeable_members"] == 0
+        assert cer["member_detection_by_cell"]["A"] == {"n_units": 5, "detected_by_member": {"cer1": 0, "cer2": 5}}
+        assert rows["PC"]["q"] is not None and rows["PC"]["n_judgeable_members"] == 2
+        assert rows["PC"]["bh_n"] == 2
+
+
 def test_class_with_zero_total_is_excluded_and_reported():
     x = _data()
     x[[1, 7], 6] = np.nan          # Cer は 2 個体で全メンバー欠測

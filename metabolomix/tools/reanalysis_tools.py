@@ -492,7 +492,8 @@ def _v2_tables(ds, result: dict) -> list:
             for name in ("clr", "absolute"):
                 sub = res.get(name)
                 if sub is not None:
-                    tables.append(tsv_table(f"{aid}.{name}", ("contrast_id", "feature_id", *compare_table.STAT_COLUMNS),
+                    tables.append(tsv_table(f"{aid}.{name}", ("contrast_id", "feature_id", *compare_table.STAT_COLUMNS,
+                                                              "n_members", "n_judgeable_members", "member_detection_by_cell"),
                                             sub["rows"], meta=compare_table.compare_meta(sub, steps)))
     return tables
 

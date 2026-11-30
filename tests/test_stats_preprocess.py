@@ -476,6 +476,20 @@ def test_normalization_subset_can_use_a_feature_dropped_by_filters():
     assert step["factor_features_filtered_out"] == ["f3"]
 
 
+def test_normalization_denominator_checks_detection_and_names_the_cell():
+    mask = np.ones((9, 3), dtype=bool)
+    mask[2, 1] = False
+    cfg = {"normalize": {"method": "median", "features": ["f1"]}, "filters": OFF_FILTERS}
+    with pytest.raises(DomainError) as error:
+        P.preprocess(_simple(detected=mask), cfg)
+    assert error.value.code == "NORMALIZATION_STANDARD_UNDETECTED"
+    assert error.value.details["invalid_cells"] == [{"sample_id": "a2", "feature_id": "f1", "reason": "gap_filled"}]
+    assert _warning(P.preprocess(_simple(), cfg), "normalization_detection_unknown")
+    valid = _simple(detected=np.ones_like(mask))
+    assert _step(P.preprocess(valid, cfg), "normalize")["factors"] == pytest.approx(
+        _step(P.preprocess(_simple(), cfg), "normalize")["factors"])
+
+
 def test_normalization_subset_rejects_unknown_or_empty():
     base = _simple(n_feat=3)
     with pytest.raises(DomainError) as e:

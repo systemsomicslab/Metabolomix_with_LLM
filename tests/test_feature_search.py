@@ -816,8 +816,9 @@ def test_unannotated_feature_gets_its_statistics():
     assert row["status"] == "tested"
     assert (row["log2fc"], row["p"], row["q"]) == (-0.5, 0.2, 0.4)
     assert (row["mean_a"], row["mean_b"]) == (1.0, 2.0)
-    assert list(row) == ["feature_id", "result_id", "status", "log2fc", "p", "q", "mean_a",
-                         "mean_b", "detected_a", "detected_b", "detected_units_a", "detected_units_b",
+    assert list(row) == ["feature_id", "result_id", "status", "log2fc", "p", "q",
+                         "q_interpretation", "bh_population", "bh_n", "mean_a", "mean_b",
+                         "detected_a", "detected_b", "detected_units_a", "detected_units_b",
                          "presence_p", "detection_driven"]
     # 行は特徴が外側、結果が内側の順
     other = _two_group(ds, [_row_of("1")], result_id="diff_2")
