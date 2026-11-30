@@ -145,7 +145,8 @@ def load_dataset(directory: str | None = None, mztab_path: str | None = None,
                  polarity: str | None = None,
                  allow_incomplete: bool = False, source: str = "auto",
                  measure: str = "peak_height", arf2_path: str | None = None,
-                 library: str = "auto", overview: bool = False) -> str:
+                 library: str = "auto", overview: bool = False,
+                 record_tag: str | None = None) -> str:
     """データセットを読み込み、新しいハンドル（`dh_…`）として開いて直近にする。
 
     入口（どれか 1 つ。全省略・2 つ以上は誤り）:
@@ -190,6 +191,11 @@ def load_dataset(directory: str | None = None, mztab_path: str | None = None,
     overview: True なら最後に最初の概観（`dataset_overview` と同じ）を計算して `overview` に載せる（既定 False。
         bool 以外は `DATASET_BAD_REQUEST`）。概観が失敗しても読み込みは成功し、`overview` に
         `status:"unavailable"` と理由が載る。
+    record_tag: ふつうの解析では渡さない。同じ解析フォルダに別の目的の統計の記録（例: 研究をまたぐ回し直し）を
+        置くときの印（英小文字で始まる英小文字・数字・`-`、32 文字まで。違えば `DATASET_BAD_REQUEST`）。このハンドルの
+        統計の記録は ID とファイル名の末尾に `_<タグ>` が付く（`s_<時刻>_<乱数>_<タグ>.json`）。タグはハンドルに残り
+        （追い出し・再起動の後も）、このハンドルでは報告・目的・図・パスウェイ・定量の記録を書かない
+        （`RECORD_TAG_UNSUPPORTED`）。戻り値の `record_tag`。
     20 秒（`handle_dispatch.CALL_WAIT_SECONDS`）で終わらなければ読み込みを続け、`{"status": "loading",
     "load_id": "ld_…", "next": "dataset_load_status(load_id=…)"}` を返す（待つ秒数の引数は無い）。
     ハンドルの登録と直近の切り替えは読み込みが終わったときに 1 回だけ（受付の後に失敗すれば登録しない。
@@ -212,7 +218,7 @@ def load_dataset(directory: str | None = None, mztab_path: str | None = None,
     で掘れるが直近の結果にはしない。欄の意味、ハンドルの並行・待ち、種別の引き継ぎは
     `docs_read(topic="reanalysis", section="データセットのハンドル")`。
     """
-    bad = _argument_error(overview, library)
+    bad = _argument_error(overview, library, record_tag)
     if bad is not None:
         return bad
     try:
@@ -226,7 +232,7 @@ def load_dataset(directory: str | None = None, mztab_path: str | None = None,
                 _load_reserved, reservation, ticket, directory=directory, mztab_path=mztab_path,
                 job_path=job_path, pipeline_path=pipeline_path, polarity=polarity,
                 allow_incomplete=allow_incomplete, source=source, measure=measure,
-                arf2_path=arf2_path, library=library, overview=overview),
+                arf2_path=arf2_path, library=library, overview=overview, record_tag=record_tag),
                 tool="load_dataset",
                 label=_input_label(directory, mztab_path, job_path, pipeline_path, polarity),
                 announced=False)
@@ -301,8 +307,14 @@ def _load_reserved(reservation, ticket, **kwargs) -> str:
         reservation.release()  # 登録で使った枠なら何もしない
 
 
-def _argument_error(overview, library) -> str | None:
+def _argument_error(overview, library, record_tag=None) -> str | None:
     """すぐに分かる引数の誤り（受け付ける前に返す）。無ければ None。"""
+    from metabolomix.analysis import stats_records
+
+    try:
+        stats_records.check_tag(record_tag)
+    except DomainError as exc:
+        return mztab_error("DATASET_BAD_REQUEST", exc.message, {"field": "record_tag"})
     if not isinstance(overview, bool):
         return mztab_error("DATASET_BAD_REQUEST", f"overview は true / false です: {overview!r}",
                            {"field": "overview"})
@@ -404,6 +416,7 @@ def _load_now(*, directory: str | None = None, mztab_path: str | None = None,
               source: str = "auto", measure: str = "peak_height",
               arf2_path: str | None = None, library: str = "auto",
               overview: bool = False,
+              record_tag: str | None = None,
               ticket: _CurrentTicket | None = None,
               reservation: handles.Reservation | None = None) -> str:
     """`load_dataset` の本体（受付のスレッドで回る）。戻り値は `load_dataset` の JSON の文字列
@@ -411,7 +424,7 @@ def _load_now(*, directory: str | None = None, mztab_path: str | None = None,
 
     `ticket` があれば直近にするかはその判定に従い、直近にしなかったら戻り値に `current: false` と
     `note` を足す（ほかの欄は変えない）。`reservation` は受付で取った枠で、登録と同時に消える。"""
-    bad = _argument_error(overview, library)
+    bad = _argument_error(overview, library, record_tag)
     if bad is not None:
         return bad
 
@@ -435,7 +448,9 @@ def _load_now(*, directory: str | None = None, mztab_path: str | None = None,
             source={"kind": opened.kind, "path": opened.path,
                     **({"polarity": opened.polarity} if opened.polarity else {}),
                     "allow_incomplete": bool(allow_incomplete),
-                    "adapter": opened.adapter, "measure": measure, "library": library},
+                    "adapter": opened.adapter, "measure": measure, "library": library,
+                    # 統計の記録のタグ（読み込みの指定に持たせ、追い出し・再起動の後も残す）。無ければ欄ごと無い
+                    **({"record_tag": record_tag} if record_tag is not None else {})},
             arf2_path=arf2, dcl_path=dcl)
         # 種別はハンドル（データセット）ごと。目的ファイルに記録があれば読み戻す（登録の前に）。
         recalled, kind_note = _recall_assay_kind(handle)
@@ -489,6 +504,7 @@ def _load_now(*, directory: str | None = None, mztab_path: str | None = None,
         "dataset_handle": handle.handle_id,
         **({} if made_current else {"current": False, "note": _NOT_CURRENT_NOTE}),
         "assay_kind": handle.assay_kind,
+        **({"record_tag": handle.record_tag} if handle.record_tag is not None else {}),
         "adapter": opened.adapter,
         "polarity": polarity,
         "polarity_source": polarity_source,

@@ -14,6 +14,12 @@
 （数は有効 10 桁、真偽は `true` / `false`、無い値は空欄、一覧は `,` で結ぶ、無限大は `inf`）。
 チャットは `read_report(analysis_id=<record_id>, table=...)` で読み戻す（`read_record` / `read_table`）。
 表は記録の JSON より先に書き、どれかが書けなければ記録も書かない（指す先の無い記録を残さない）。
+
+**記録のタグ**（`tag`。ハンドルの `record_tag`、`load_dataset(record_tag=...)`）: 同じ解析フォルダに別の目的の記録（例: 研究を
+またぐ回し直し）を置くときの印。記録の ID の末尾に `_<タグ>` を付け（`s_<時刻>_<乱数>_<タグ>`）、表のファイル名も記録の ID から
+作るので、タグはファイル名・記録の `record_id`・TSV の前提の行 `record_id` のどれにも同じ形で残る（名前を後から替えない）。
+記録には `tag` の欄も付く（タグの無い記録には欄が無い）。区切りを `_` にするのは、表のファイル（`<record_id>.<表の名前>.json`）と
+見分けるため。タグは英小文字で始まる英小文字・数字・`-` の 32 文字まで（`RECORD_TAG`）。
 """
 from __future__ import annotations
 
@@ -30,15 +36,17 @@ from metabolomix.core.atomic_io import DomainError, write_new_bytes, write_new_j
 from metabolomix.core.serialization import json_safe
 from metabolomix.core.version import build_stamp
 
-__all__ = ["RECORD_SCHEMA", "STEPS", "TABLE_SCHEMA", "RecordTable", "cell", "find_record",
-           "json_table", "list_records", "read_table", "record_dir", "tsv_table", "write_stats_record",
-           "written_info"]
+__all__ = ["RECORD_SCHEMA", "RECORD_TAG", "STEPS", "TABLE_SCHEMA", "RecordTable", "cell", "check_tag",
+           "find_record", "json_table", "list_records", "read_table", "record_dir", "record_id_tag",
+           "tsv_table", "write_stats_record", "written_info"]
 
 RECORD_SCHEMA = "lipidmix.stats-record.v1"
 TABLE_SCHEMA = "lipidmix.stats-table.v1"
 STEPS = ("preprocess", "compare", "pca", "overview", "analysis_run", "mass_accuracy",
          "novel_candidates", "claim_evidence")
-_RECORD_ID = re.compile(r"^s_\d{8}T\d{6}Z_[0-9a-f]{8}$")
+#: 記録のタグの形（英小文字で始まる英小文字・数字・`-`、32 文字まで）。
+RECORD_TAG = re.compile(r"^[a-z][a-z0-9-]{0,31}$")
+_RECORD_ID = re.compile(r"^s_\d{8}T\d{6}Z_[0-9a-f]{8}(?:_(?P<tag>[a-z][a-z0-9-]{0,31}))?$")
 _TABLE_NAME = re.compile(r"[^A-Za-z0-9_.-]")
 
 
@@ -47,9 +55,26 @@ def record_dir(reports_dir: Path) -> Path:
     return Path(reports_dir) / "stats"
 
 
-def _new_record_id() -> str:
+def check_tag(tag) -> str | None:
+    """記録のタグを確かめて返す（None はタグなし）。形が違えば DomainError(`RECORD_TAG_INVALID`)。"""
+    if tag is None:
+        return None
+    if not isinstance(tag, str) or not RECORD_TAG.match(tag):
+        raise DomainError("RECORD_TAG_INVALID",
+                          f"記録のタグは英小文字で始まる英小文字・数字・- の 32 文字まで: {tag!r}",
+                          {"field": "record_tag"})
+    return tag
+
+
+def record_id_tag(record_id: str) -> str | None:
+    """記録の ID のタグ（無ければ None。記録の ID の形でなくても None）。"""
+    found = _RECORD_ID.match(record_id) if isinstance(record_id, str) else None
+    return found.group("tag") if found else None
+
+
+def _new_record_id(tag: str | None = None) -> str:
     stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
-    return f"s_{stamp}_{uuid.uuid4().hex[:8]}"
+    return f"s_{stamp}_{uuid.uuid4().hex[:8]}" + (f"_{tag}" if tag else "")
 
 
 def cell(value) -> str:
@@ -105,7 +130,7 @@ def _meta_lines(record_id: str, step: str, meta: dict) -> bytes:
 
 
 def write_stats_record(reports_dir: Path, step: str, *, inputs: dict, parent_ids: list[str],
-                       settings: dict, summary: dict, tables=()) -> dict:
+                       settings: dict, summary: dict, tables=(), tag: str | None = None) -> dict:
     """記録を 1 件 `<reports_dir>/stats/<record_id>.json` に書き、その内容（と `path`）を返す。
 
     `reports_dir` は解析フォルダ配下の `reports/`（解析フォルダそのものではない。
@@ -116,11 +141,14 @@ def write_stats_record(reports_dir: Path, step: str, *, inputs: dict, parent_ids
     （解析フォルダを動かしても記録の中身は変わらない）。
     `tables`（`RecordTable` の並び）は記録の隣に `<record_id>.<name>.<format>` として先に書き、記録の `tables` に
     `{name: {file, format, n_rows, sha256}}` を載せる（表が無ければ欄ごと無い）。
+    `tag`（呼び出し側はハンドルの `record_tag` を渡す）は記録の ID の末尾 `_<タグ>` と記録の `tag` の欄になる
+    （形が違えば `RECORD_TAG_INVALID`）。
     """
     if step not in STEPS:
         raise DomainError("STATS_RECORD_STEP_INVALID", f"未知の工程: {step}",
                           {"step": step, "steps": list(STEPS)})
-    record_id = _new_record_id()
+    tag = check_tag(tag)
+    record_id = _new_record_id(tag)
     directory = record_dir(reports_dir)
     files: dict[str, dict] = {}
     for table in tables:
@@ -139,6 +167,7 @@ def write_stats_record(reports_dir: Path, step: str, *, inputs: dict, parent_ids
     record = json_safe({
         "schema": RECORD_SCHEMA,
         "record_id": record_id,
+        **({"tag": tag} if tag else {}),
         "step": step,
         "created_at": datetime.now(timezone.utc).isoformat(),
         "server": build_stamp(),

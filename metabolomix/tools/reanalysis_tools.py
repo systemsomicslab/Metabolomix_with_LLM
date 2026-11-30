@@ -533,9 +533,10 @@ def _write_run_record(holder, spec, result: dict, returned: dict, tables=()) -> 
     from metabolomix.core import mcp_core
 
     try:
-        reports_dir = mcp_core._resolve_report_dir(holder)
+        reports_dir = mcp_core._resolve_report_dir(holder, tagged_ok=True)
         written = stats_records.write_stats_record(
             reports_dir, "analysis_run",
+            tag=mcp_core.record_tag_of(holder),
             inputs={**_handle_identity(holder), "input_fingerprint": result["input_fingerprint"]},
             parent_ids=[],
             settings={"spec": spec, "normalized_spec": result["spec"], "rule_hash": result["rule_hash"]},
@@ -555,9 +556,10 @@ def _write_tool_record(holder, ds, step: str, settings: dict, summary: dict, tab
     from metabolomix.core.serialization import json_safe
 
     try:
-        reports_dir = mcp_core._resolve_report_dir(holder)
+        reports_dir = mcp_core._resolve_report_dir(holder, tagged_ok=True)
         written = stats_records.write_stats_record(
             reports_dir, step,
+            tag=mcp_core.record_tag_of(holder),
             inputs={**_handle_identity(holder), "dataset_hash": dataset_fingerprint(ds)},
             parent_ids=[], settings=json_safe(settings), summary=json_safe(summary), tables=tables)
     except DomainError as exc:

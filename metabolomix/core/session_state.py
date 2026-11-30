@@ -245,6 +245,12 @@ class AnalysisSession:
         return handle.dcl_path if handle is not None else None
 
     @property
+    def record_tag(self):
+        """直近のハンドルの統計の記録のタグ（`DatasetHandle.record_tag`。無い・ハンドルが無ければ None）。"""
+        handle = self._handle()
+        return handle.record_tag if handle is not None else None
+
+    @property
     def dataset(self):
         """直近のハンドルの DatasetState（無い・閉じられていれば None）。"""
         handle = self._handle()

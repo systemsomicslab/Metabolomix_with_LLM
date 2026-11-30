@@ -234,6 +234,12 @@ class DatasetHandle:
         return f"{self.input_name} ({self.polarity})" if self.polarity else self.input_name
 
     @property
+    def record_tag(self) -> str | None:
+        """統計の記録に付けるタグ（`load_dataset(record_tag=...)`。読み込みの指定 `source` に持つので、追い出し・再起動の
+        後も残る）。無ければ None。"""
+        return (self.source or {}).get("record_tag")
+
+    @property
     def summary_assay_kind(self) -> str:
         """種別（追い出したハンドルは記録の値。読み直さない）。"""
         if self._dataset is not None:

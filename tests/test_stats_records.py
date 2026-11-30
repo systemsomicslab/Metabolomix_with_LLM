@@ -41,7 +41,7 @@ def test_stats_record_append_only_and_strict_json(tmp_path, monkeypatch):
     assert "created_at" in data and "path" not in data   # 置き場所はファイルに書かない
     assert {k: v for k, v in r.items() if k != "path"} == data
     # 追記専用: 同じ ID の記録は上書きしない
-    monkeypatch.setattr(stats_records, "_new_record_id", lambda: r["record_id"])
+    monkeypatch.setattr(stats_records, "_new_record_id", lambda tag=None: r["record_id"])
     with pytest.raises(DomainError) as exc:
         _write(reports, summary={"other": 1})
     assert exc.value.code == "STATS_RECORD_EXISTS"

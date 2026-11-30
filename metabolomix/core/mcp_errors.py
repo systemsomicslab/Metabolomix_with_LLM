@@ -298,6 +298,8 @@ def config_invalid_as_envelope(fn):
     - `CONFIG_INVALID`（設定ファイルが読めない）: そのままの封筒。以前は例外のまま落ちていた。
     - `NO_REPORT_DIR`（設定の置き場所が無く、データセットも無い）: `missing_state("dataset",
       ["load_dataset"])`。
+    - `RECORD_TAG_UNSUPPORTED`（記録のタグを付けたハンドルで統計の記録のほかを書こうとした。
+      `mcp_core._resolve_report_dir`）: そのままの封筒。
     ほかのコードの DomainError はそのまま送出する。`@mcp.tool` の内側に付ける
     （`functools.wraps` が引数の形と docstring を保つ）。
     """
@@ -308,7 +310,7 @@ def config_invalid_as_envelope(fn):
         except DomainError as exc:
             if exc.code == "NO_REPORT_DIR":
                 return missing_state("dataset", ["load_dataset"], exc.message)
-            if exc.code != "CONFIG_INVALID":
+            if exc.code not in ("CONFIG_INVALID", "RECORD_TAG_UNSUPPORTED"):
                 raise
             return json_payload({"error": {"code": exc.code, "message": exc.message,
                                            "details": exc.details}})
