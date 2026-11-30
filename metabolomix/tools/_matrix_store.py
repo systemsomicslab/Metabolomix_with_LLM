@@ -70,7 +70,7 @@ def _warning_summary(warnings: list[dict]) -> list[dict]:
 def _write_record(holder, ds, study, prepared, config, inputs, summary) -> dict:
     """記録と特徴の表を書く。書き先が決まらない・書けないときは `{"written": False, "reason": ...}`。"""
     try:
-        reports_dir = mcp_core._resolve_report_dir(holder)
+        reports_dir = mcp_core._resolve_report_dir(holder, tagged_ok=True)
         parents = []
         record_id = (getattr(ds, "quant_state", None) or {}).get("record_id")
         if record_id:
@@ -79,6 +79,7 @@ def _write_record(holder, ds, study, prepared, config, inputs, summary) -> dict:
                                                   inputs.get("exclude_features") or ())
         written = stats_records.write_stats_record(
             reports_dir, "preprocess",
+            tag=mcp_core.record_tag_of(holder),
             inputs={"dataset_hash": prepared.dataset_hash, "matrix_id": prepared.matrix_id},
             parent_ids=parents,
             settings={"config": config, "group_overrides": inputs["group_overrides"],

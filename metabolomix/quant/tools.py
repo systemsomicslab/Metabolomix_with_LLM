@@ -55,6 +55,20 @@ def _context(dataset_handle, polarity):
     return holder, ds, resolved, _parent_id(dataset_handle)
 
 
+def _refuse_tagged(*holders) -> str | None:
+    """記録のタグを付けたハンドル（`load_dataset(record_tag=...)`）は定量の記録（`reports/quant/`。タグを持たない）を
+    書かない。断る封筒（`RECORD_TAG_UNSUPPORTED`）か None。"""
+    from metabolomix.core import mcp_core
+
+    for holder in holders:
+        tag = mcp_core.record_tag_of(holder)
+        if tag is not None:
+            return quant_error(mcp_core.RECORD_TAG_UNSUPPORTED,
+                               f"このハンドルは記録のタグ {tag!r} 付きで開いたので、定量の記録（reports/quant/）を書かない。"
+                               "タグなしで開いたハンドルで回す。", {"record_tag": tag})
+    return None
+
+
 def _reference(reference_path, method, concentrations, solvent_volume, cells_millions, unit):
     try:
         return reference_input(reference_path, method=method, concentrations=concentrations,
@@ -119,6 +133,9 @@ def dataset_quant_apply(reference_path: str | None = None, bindings: dict | None
     if isinstance(ctx, str):
         return ctx
     holder, ds, resolved, parent = ctx
+    refused = _refuse_tagged(holder)
+    if refused is not None:
+        return refused
     ref = None
     if not skip:
         ref = _reference(reference_path, method, concentrations, solvent_volume,
@@ -164,6 +181,9 @@ def dataset_merge_polarities(positive_handle: str, negative_handle: str,
     neg = resolve_holder(negative_handle)
     if isinstance(neg, str):
         return neg
+    refused = _refuse_tagged(pos, neg)
+    if refused is not None:
+        return refused
     return merge.merge_tool(pos, neg, mapping_csv, record_folder)
 
 
@@ -188,6 +208,9 @@ def dataset_select_features(skip_adduct_filter: bool = False, apply_curation: bo
     holder = resolve_holder(dataset_handle)
     if isinstance(holder, str):
         return holder
+    refused = _refuse_tagged(holder)
+    if refused is not None:
+        return refused
     return select_mod.select_tool(holder, parent_handle_id=_parent_id(dataset_handle),
                                   skip_adduct_filter=skip_adduct_filter,
                                   apply_curation=apply_curation, polarity=polarity)

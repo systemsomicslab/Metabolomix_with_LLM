@@ -991,7 +991,8 @@ ci_high verdict_total clr_log2fc verdict_clr` の TSV（`changed` と `unchanged
 要約で、確かめに使う数はいつも記録の表から読む（mzTab-M や `.arf` から計算し直さない）。`output_path` の引数は無い（統計のツールは
 任意の場所に書かない。チャットはそのファイルを読めない）。
 
-- **記録**（`lipidmix.stats-record.v1`）: `record_id`（`s_<UTC 時刻>_<乱数 8 桁>`）・`step`・`created_at`・`server`（計算した
+- **記録**（`lipidmix.stats-record.v1`）: `record_id`（`s_<UTC 時刻>_<乱数 8 桁>`。記録のタグ付きのハンドルなら末尾に `_<タグ>`）・
+  `tag`（記録のタグ。タグの無い記録には欄が無い）・`step`・`created_at`・`server`（計算した
   サーバの版）・`inputs`（データの指紋・行列 ID・結果 ID・ハンドルの身元）・`parent_ids`・`settings`・`summary`（戻り値の要約）・
   `tables`（`{表の名前: {file, format, n_rows, sha256}}`。`format` は `tsv` / `json`、JSON の表の `n_rows` は null）。表は記録より
   先に書き、どれかが書けなければ記録も書かない（戻り値は `record.written=false` と `reason`。計算は成功している）。データセットも
@@ -1000,6 +1001,11 @@ ci_high verdict_total clr_log2fc verdict_clr` の TSV（`changed` と `unchanged
   列名の行と値の行。値は数が有効 10 桁、真偽が `true` / `false`、無い値が空欄、一覧が `,` 区切り、dict が JSON、無限大が `inf`。
   特徴の行の同定の列 `name` は MS-DIAL の確からしさの印を外した名前で、**いつも `id_evidence`（同定の証拠の水準。`identity.md`
   §12.7）と組で読む**。
+- **記録のタグ**: `load_dataset(record_tag=...)` で開いたハンドル（英小文字で始まる英小文字・数字・`-` の 32 文字まで）の記録は
+  `s_<UTC 時刻>_<乱数 8 桁>_<タグ>.json`、表は `s_<UTC 時刻>_<乱数 8 桁>_<タグ>.<表の名前>.tsv`。タグは記録の ID の一部なので、
+  ファイル名・記録の `record_id`・`parent_ids`・TSV の前提の行 `record_id` のどれにも同じ形で残る。区切りが `_` なのは、表の
+  ファイル（`<record_id>.<表の名前>.json`）と見分けるため。同じ解析フォルダに別の目的の記録を置くときの印で、ふつうの解析では
+  付けない（`reanalysis.md` §1「記録のタグ」）。
 - **読み戻し**: `read_report(analysis_id=<record_id>)` は記録（設定・要約・表の一覧）、`table=<名前>` を足すとその表の行
   （`meta` に前提の行、`rows` に列名つきの TSV、`n_rows`・`truncated`・`next_offset`）。`offset` / `limit`（既定 50 行、上限 500）・
   `feature_ids`（`feature_id` 列のある表）・`columns` で絞る。`read_report()`（ID なし）の索引に新しい順に 20 件の記録が並ぶ。

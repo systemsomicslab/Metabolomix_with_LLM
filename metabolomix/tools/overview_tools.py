@@ -172,9 +172,10 @@ def _compare(ds, study, prepared, config, inputs, comps):
 def _write_record(holder, entry, oid, matrix_id, settings, summary, tables=()) -> dict:
     """概観の記録を書く。`tables` は中の比較の全行の表（`rows` / `ftests`。比較を回したときだけ）。"""
     try:
-        reports_dir = mcp_core._resolve_report_dir(holder)
+        reports_dir = mcp_core._resolve_report_dir(holder, tagged_ok=True)
         written = stats_records.write_stats_record(
             reports_dir, "overview",
+            tag=mcp_core.record_tag_of(holder),
             inputs={"dataset_hash": entry.get("dataset_hash"), "matrix_id": matrix_id, "result_id": oid},
             parent_ids=[entry["record_id"]] if entry.get("record_id") else [],
             settings=settings, summary=summary, tables=tables)

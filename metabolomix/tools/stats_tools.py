@@ -722,12 +722,13 @@ def _write_compare_record(holder, ds, entry, record, spec, summary, matrix_sourc
     """比較の記録と全行の表（`rows` / `ftests` と、正規化の感度の `sensitivity`）を書く（親は行列の前処理の記録）。
     書けないときは `{"written": False, "reason"}`。"""
     try:
-        reports_dir = mcp_core._resolve_report_dir(holder)
+        reports_dir = mcp_core._resolve_report_dir(holder, tagged_ok=True)
         parents = [entry["record_id"]] if entry.get("record_id") else []
         tables = [*compare_table.record_tables(ds, record["engine"], steps=entry["prepared"].steps),
                   *extra_tables]
         written = stats_records.write_stats_record(
             reports_dir, "compare",
+            tag=mcp_core.record_tag_of(holder),
             inputs={"dataset_hash": entry["dataset_hash"], "matrix_id": record["matrix_id"],
                     "result_id": record["result_id"]},
             parent_ids=parents,
@@ -984,10 +985,11 @@ def dataset_compare(
 def _write_pca_record(holder, ds, entry, record, result, labels, settings, summary) -> dict:
     """PCA の記録とスコア・ローディングの表を書く（親は行列の前処理の記録）。書けないときは `{"written": False, "reason"}`。"""
     try:
-        reports_dir = mcp_core._resolve_report_dir(holder)
+        reports_dir = mcp_core._resolve_report_dir(holder, tagged_ok=True)
         parents = [entry["record_id"]] if entry.get("record_id") else []
         written = stats_records.write_stats_record(
             reports_dir, "pca",
+            tag=mcp_core.record_tag_of(holder),
             inputs={"dataset_hash": entry["dataset_hash"], "matrix_id": record["matrix_id"],
                     "result_id": record["result_id"]},
             parent_ids=parents, settings=settings, summary=summary,

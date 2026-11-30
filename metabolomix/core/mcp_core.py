@@ -167,6 +167,26 @@ def _report_dir_candidates(holder=None) -> list[Path]:
 NO_REPORT_DIR = "NO_REPORT_DIR"
 
 
-def _resolve_report_dir(holder=None) -> Path:
-    """候補順に書き込み可能なレポートディレクトリを返す。"""
+#: 記録のタグを付けたハンドルで、統計の記録のほかの記録を書こうとしたときの `DomainError` のコード。
+RECORD_TAG_UNSUPPORTED = "RECORD_TAG_UNSUPPORTED"
+
+
+def record_tag_of(holder) -> str | None:
+    """`holder`（ハンドルか対話のセッション）の統計の記録のタグ（`load_dataset(record_tag=...)`。無ければ None）。"""
+    return getattr(holder, "record_tag", None)
+
+
+def _resolve_report_dir(holder=None, *, tagged_ok: bool = False) -> Path:
+    """候補順に書き込み可能なレポートディレクトリを返す。
+
+    記録のタグを付けたハンドル（`record_tag_of`）は、統計の記録（呼び出し側が `tagged_ok=True` で呼び、タグを
+    記録の ID に付ける）だけを書く。報告・目的・図・パスウェイの記録はタグを持たないので、同じ `reports/` に
+    混ざらないよう `RECORD_TAG_UNSUPPORTED` で断る（`mcp_errors.config_invalid_as_envelope` が封筒にする）。"""
+    tag = record_tag_of(holder)
+    if tag is not None and not tagged_ok:
+        raise DomainError(
+            RECORD_TAG_UNSUPPORTED,
+            f"このハンドルは記録のタグ {tag!r} 付きで開いたので、統計の記録のほかは書かない"
+            "（報告・目的・図・パスウェイの記録はタグを持たない）。タグなしで開いたハンドルで書く。",
+            {"record_tag": tag})
     return _first_writable_dir(_report_dir_candidates(holder))
