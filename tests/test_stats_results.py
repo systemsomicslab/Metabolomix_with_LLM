@@ -246,7 +246,10 @@ def test_as_two_group_single_contrast_matches_rows():
                             "ci_low", "ci_high", "verdict", "verdict_reason", "significant", "presence_p",
                             "presence_q", "presence_verdict", "quantity_judgeable", "effect_kind",
                             "detected_units_a", "detected_units_b", "n_units_a", "n_units_b",
-                            "detection_driven"}
+                            "detection_driven", "q_interpretation", "bh_population", "bh_n"}
+        # 1 行だけを引いても q の読み方が残る（比較の補正の母集団と同じ）
+        assert (got["q_interpretation"], got["bh_population"], got["bh_n"]) == (
+            "discovery_fdr", "matrix", engine["bh_population"]["n_by_contrast"]["T_vs_C"])
         # 検出の有無は記録の値（個体単位）をそのまま写す
         assert (got["presence_p"], got["presence_q"]) == (row["presence_p"], row["presence_q"])
         assert (got["detected_units_a"], got["detected_units_b"]) == (

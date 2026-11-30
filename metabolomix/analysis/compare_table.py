@@ -39,7 +39,7 @@ STAT_COLUMNS = ("reference", "test", "status", "reason", "effect_kind", "n_refer
                  "quantity_judgeable", "constant_in_group",
                  "confounded", "mean_reference", "mean_test", "log2fc", "se", "ci_low", "ci_high",
                  "ci_unavailable_reason", "rules_out_up_fc", "rules_out_down_fc", "auc",
-                 "statistic", "df", "p", "in_bh_population", "q",
+                 "statistic", "df", "p", "in_bh_population", "q", "q_interpretation", "bh_population", "bh_n",
                  "presence_p", "presence_q", "presence_verdict", "verdict", "verdict_reason")
 COLUMNS = ("contrast_id", "feature_id", *IDENTITY_COLUMNS, *STAT_COLUMNS)
 FTEST_COLUMNS = ("kind", "effect", "feature_id", "name", "id_evidence", "f", "df1", "df2", "f_p", "f_q")

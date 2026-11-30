@@ -325,6 +325,10 @@ TSV の契約は `docs/output_format/dataset.md` の 11.4。
 8. └─ metabolomix/analysis/stats/data.py  merged_feature_polarity()（陽陰を統合したデータセットなら戻り値に `notes`）
 9.    └─ metabolomix/analysis/stats/preprocess.py  run_remedy()（陰イオンの測定を入れ直す手順の文面）
 
+`manifest_path` の代わりに `updates`（試料 ID → `subject_id`・`covariates`）を渡すと、シートを読まずに今の行のその欄だけを
+書き換える（ファイルを書けないセッションの口。2. 〜 5. の代わりに `apply_sample_updates()` が今の行〔無ければ
+`resolve_metadata()`〕を写して直し、6. 以降は同じ）。
+
 陽陰を統合したデータセット（意味は `docs/output_format/dataset.md` の 10.2）: シートは陽イオンの raw を挙げるので、`batch`・
 `injection_order` は陽イオンの測定だけを決める。陰イオンの測定は `quant_state.polarity_runs.negative` のままで、変えるなら陰イオンの
 ハンドルにシートを当ててから統合し直す。手順 8・9 が戻り値の `notes` にそう書き、統合し直すと統合したハンドルへ当てたシートと除外

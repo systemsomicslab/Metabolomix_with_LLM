@@ -154,6 +154,7 @@ def dataset_preprocess(
         （`normalization_exclude_features` でその信号を係数から外せる）。
         ドリフト補正は、バッチごとに QC が 4 本以上あり、QC が試料の注入の両端を挟むときだけ当たる。
     normalization_features: 正規化の係数をこの特徴 ID だけから計算する（足切りで落ちた特徴も使える。内部標準など）。
+        指定した分母が未検出・欠測なら試料 ID と特徴 ID を返して計算を止める。検出マスクが無い場合は警告を返す。
     normalization_exclude_features: 係数の計算から外す特徴 ID。
         どちらも係数の計算だけで、外した特徴も行列には残り、係数で割られる。正規化しないとき（"none" と、"none" に決まった "auto"）は
         使わず、warnings の `normalization_features_ignored` に書く（matrix_id は渡さないときと同じ）。空のリストは渡さないのと同じ
@@ -209,7 +210,7 @@ def dataset_preprocess(
 #: 戻り値・記録の警告で、長い一覧を切るキー（エンジンの注意が持つ一覧）。
 _WARNING_LIST_KEYS = ("samples", "sample_ids", "unit_ids", "examples", "subjects")
 _TOP_COLUMNS = ["contrast_id", "feature_id", "name", "id_evidence", "signal_group", "detected_ref", "detected_test",
-                "log2fc", "ci_low", "ci_high", "q", "verdict"]
+                "log2fc", "ci_low", "ci_high", "q", "verdict", "q_interpretation", "bh_population", "bh_n"]
 #: 量を判定できず、検出の比較が効果の行（presence_q の小さい順）の列。
 _PRESENCE_TOP_COLUMNS = ["contrast_id", "feature_id", "name", "id_evidence", "detected_ref", "detected_test",
                          "presence_p", "presence_q"]
@@ -571,7 +572,8 @@ def _top_table(ds, rows, cids, limit: int, group_of: dict | None = None) -> tupl
                                 ident["id_evidence"], group_of.get(str(r["feature_id"]), ""),
                                 _detected(r, "reference"), _detected(r, "test"),
                                 _fmt(r["log2fc"]), _fmt(r["ci_low"]), _fmt(r["ci_high"]),
-                                _fmt(r["q"], ".3g"), r["verdict"]]))
+                                _fmt(r["q"], ".3g"), r["verdict"], r.get("q_interpretation", "unknown"),
+                                r.get("bh_population", ""), str(r.get("bh_n", ""))]))
     return ("\n".join(["\t".join(_TOP_COLUMNS), *lines]) if lines else ""), more
 
 

@@ -721,7 +721,10 @@ def as_two_group(record: dict, contrast_id: str | None = None, *,
     recomputed = contract_q and method != CONTRACT_Q_METHOD
     if recomputed:
         engine_rows = contract_bh_rows(engine_rows, engine["verdict_rule"])
-    rows = [{"feature": r["feature_id"], "mean_a": r["mean_reference"], "mean_b": r["mean_test"],
+    bh = engine["bh_population"]
+    q_scope = {"bh_population": bh["name"], "bh_n": (bh.get("n_by_contrast") or {}).get(contrast_id),
+               "q_interpretation": q_interpretation(bh, CONTRACT_Q_METHOD if contract_q else method)}
+    rows = [{**q_scope, "feature": r["feature_id"], "mean_a": r["mean_reference"], "mean_b": r["mean_test"],
              "log2fc": r["log2fc"], "t": r["statistic"], "p": r["p"], "q": r["q"],
              "ci_low": r["ci_low"], "ci_high": r["ci_high"], "verdict": r["verdict"],
              "verdict_reason": r.get("verdict_reason"),
@@ -743,7 +746,6 @@ def as_two_group(record: dict, contrast_id: str | None = None, *,
         row["significant"] = export_contract.row_significant(
             row, q_threshold=q_threshold, log2fc_threshold=log2fc_threshold)
     finite = [r for r in rows if r["p"] is not None and math.isfinite(r["p"])]
-    bh = engine["bh_population"]
     caveats = [w.get("message") or str(w.get("code"))
                for w in engine.get("warnings") or [] if w.get("message") or w.get("code")]
     provenance = record["provenance"]

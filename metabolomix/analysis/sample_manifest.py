@@ -49,6 +49,7 @@
 from __future__ import annotations
 
 import csv
+import math
 import os
 import re
 from pathlib import Path
@@ -924,6 +925,44 @@ def apply_defaults_and_inputs(ds, rows: list[dict]) -> None:
     ds.roles, ds.sample_meta = pp_inputs_from_rows(list(ds.sample_names), rows)
 
 
+def apply_sample_updates(ds, updates: dict) -> dict:
+    """ファイルを介さずに、試料 ID ごとの `subject_id` と共変量（v2 の後ろに足す列）だけを書き換えて一括適用する。
+
+    `updates` は `{試料 ID: {"subject_id": 値, "covariates": {列名: 値}}}`。ほかの欄（試料 ID・ファイル・群・役割など）は
+    今の行のまま残す（シートを書き直すと試料 ID が付け直されうる。ST002959）。全件を検証してから適用し、1 件でも不正なら
+    データセットに触れない。新しい共変量の列は、指定しなかった試料では null（値なし）として全行に足す。
+    出所は `provenance` の `inline_metadata`。"""
+    if not isinstance(updates, dict) or not updates:
+        raise DomainError("SAMPLE_MANIFEST_INVALID", "updates に試料 ID と更新する値を指定してください。")
+    current = getattr(ds, "sample_metadata_rows", None) or resolve_metadata(ds, None)
+    rows = [dict(row, provenance=dict(row["provenance"])) for row in current]
+    by_id = {row["sample_id"]: row for row in rows}
+    for sample_id, patch in updates.items():
+        if sample_id not in by_id or not isinstance(patch, dict) or not patch or patch.keys() - {"subject_id", "covariates"}:
+            raise DomainError("SAMPLE_MANIFEST_INVALID", "試料 ID または更新する欄が不正です。", {"sample_id": sample_id})
+        covariates = patch.get("covariates", {})
+        if not isinstance(covariates, dict) or (not covariates and "subject_id" not in patch):
+            raise DomainError("SAMPLE_MANIFEST_INVALID", "covariates には列名と値を指定してください。")
+        _check_factor_columns(list(covariates))
+        fields = dict(covariates)
+        if "subject_id" in patch:
+            fields["subject_id"] = patch["subject_id"]
+        for key, value in fields.items():
+            if (value is not None and not isinstance(value, (str, int, float))
+                    or isinstance(value, bool) or isinstance(value, float) and not math.isfinite(value)):
+                raise DomainError("SAMPLE_MANIFEST_INVALID", "値は文字列・有限の数・null のいずれかです。",
+                                  {"sample_id": sample_id, "column": key})
+            value = str(value).strip() or None if value is not None else None
+            row = by_id[sample_id]
+            row[key] = value
+            row["provenance"][key] = {"value": value, "source": "inline_metadata", "confidence": "confirmed"}
+    # 列の集合を全行で揃える（指定しなかった試料の新しい列は値なし）
+    for column in _factor_columns_of(rows):
+        for row in rows:
+            row.setdefault(column, None)
+    return _apply_resolved_sheet(ds, rows)
+
+
 def apply_sample_manifest(ds, manifest_path: str) -> dict:
     """実験情報シート(sample-manifest.v1)を読み込み、検証してから一括適用する（spec §7.3）。
 
@@ -939,7 +978,10 @@ def apply_sample_manifest(ds, manifest_path: str) -> dict:
     source_root, expected_sources = _raw_manifest_layout(ds)
     rows = parse_manifest(Path(manifest_path), source_root=source_root,
                           expected_sources=expected_sources)
-    resolved = resolve_metadata(ds, rows)
+    return _apply_resolved_sheet(ds, resolve_metadata(ds, rows))
+
+
+def _apply_resolved_sheet(ds, resolved: list[dict]) -> dict:
     summary = apply_metadata(ds, resolved)
     # 前処理の行列（`dataset_analysis` が試料の表の行から役割を組み直す）と、`ds.roles` を読む道具
     # （pathway_project の受け渡し・根拠バンドルなど）が同じ役割を見るよう、ここでも組み直す。
