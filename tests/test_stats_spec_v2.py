@@ -339,3 +339,70 @@ def test_analysis_ids_that_clash_as_table_names_are_refused(ids):
     """PM レビューの 19: 解析 ID は記録の表の名前になるので、`result`・`.` でつながる ID・大文字小文字だけの違いは断る。"""
     err = _code(spec_v2.normalize_spec_v2, _spec(analyses=[{"analysis_id": a, "kind": "compare"} for a in ids]))
     assert "analysis_id" in err.message
+
+
+def test_merge_split_default_is_omitted_true_is_kept_and_non_bool_refused():
+    """`input.merge_split`（既定 false）。既定は正規化した spec に書かない（口の前の spec と同じ rule_hash）。"""
+    n = normalize_spec_v2(_spec())
+    assert "merge_split" not in n["input"]
+    off = normalize_spec_v2(_spec(input={"merge_split": False}))
+    assert off == n and rule_hash_v2(off) == rule_hash_v2(n)
+    on = normalize_spec_v2(_spec(input={"merge_split": True}))
+    assert on["input"]["merge_split"] is True and rule_hash_v2(on) != rule_hash_v2(n)
+    assert normalize_spec_v2(copy.deepcopy(on)) == on
+    for bad in ("yes", 1, None):
+        e = _code(normalize_spec_v2, _spec(input={"merge_split": bad}))
+        assert e.code == "ANALYSIS_SPEC_INVALID" and e.details["field"] == "input.merge_split"
+
+
+def _split_dataset():
+    """割れた 1 組（interleaved、陰イオンの FA 20:3 401/403 の形）と、割れていない特徴 4 つ。群は注入順で前半 A・後半 B。"""
+    from tests.test_alignment_qc import ALL, N, _make_ds
+    owned = {i for i in range(N) if i % 3 == 0}
+    feats = [("401", 305.2464, 3.000, ALL - owned, "FA 20:3", "[M-H]1-"),
+             ("403", 305.2495, 3.088, owned, "FA 20:3", "[M-H]1-")]
+    feats += [(f"9{k}", 200.0 + 37 * k, 5.0 + k, ALL, None, "[M-H]1-") for k in range(4)]
+    return _make_ds(feats, detected=True)
+
+
+_AB = {"comparisons": [{"id": "B_vs_A", "factor": "group", "reference": "A", "test": "B"}],
+       "preprocess": {"drift": {"mode": "off"},
+                      "filters": {"blank_ratio": None, "d_ratio": None, "qc_rsd": None}}}
+
+
+def test_merge_split_merges_the_split_pair_into_one_column_before_preprocessing():
+    ds = _split_dataset()
+    on = normalize_spec_v2(_spec(**_AB, input={"merge_split": True}))
+    study, merge = spec_v2._study_and_merge(on, ds)
+    assert merge == {"enabled": True, "source": "find_split_pairs", "groups": [["401", "403"]],
+                     "groups_hash": spec_v2.canonical_hash([["401", "403"]]), "skipped": []}
+    assert "403" not in study.feature_ids and study.feature_ids[0] == "401"
+    col = list(study.feature_ids).index("401")
+    expected = np.maximum(ds.feature_matrix[0], ds.feature_matrix[1])
+    assert np.allclose(np.asarray(study.values)[:, col], expected)          # 試料ごとに大きい方
+    assert np.asarray(study.detected)[:, col].all()                         # 検出は組の OR
+
+    r = run_spec_v2(on, ds)
+    assert r["merge_split"] == merge
+    rows = r["analyses"][0]["result"]["rows"]
+    assert {row["feature_id"] for row in rows} == {"401", "90", "91", "92", "93"}
+
+    # 既定（false）はまとめない。少数側の 403（試料の 1/3 で検出）は検出の足切りで落ち、401 は gap-fill の値のまま
+    off = run_spec_v2(normalize_spec_v2(_spec(**_AB)), ds)
+    assert "merge_split" not in off
+    off_rows = {row["feature_id"]: row for row in off["analyses"][0]["result"]["rows"]}
+    assert set(off_rows) == {"401", "90", "91", "92", "93"}
+    on_rows = {row["feature_id"]: row for row in rows}
+    assert on_rows["401"]["detected_reference"] > off_rows["401"]["detected_reference"]
+    assert on_rows["401"]["mean_reference"] > off_rows["401"]["mean_reference"]
+
+
+def test_merge_split_skips_a_pair_whose_partner_was_excluded():
+    """組の片方を `exclude_features` で落とせば、まとめは飛ばし（`skipped`）、残る列はそのまま。"""
+    ds = _split_dataset()
+    on = normalize_spec_v2(_spec(**_AB, input={"merge_split": True, "exclude_features": ["403"]}))
+    study, merge = spec_v2._study_and_merge(on, ds)
+    assert merge["groups"] == [] and merge["skipped"] == [["401", "403"]]
+    assert "403" not in study.feature_ids
+    col = list(study.feature_ids).index("401")
+    assert np.allclose(np.asarray(study.values)[:, col], ds.feature_matrix[0])

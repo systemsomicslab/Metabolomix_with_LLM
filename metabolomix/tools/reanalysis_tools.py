@@ -191,6 +191,8 @@ def dataset_analysis_run(spec: dict, dataset_handle: str | None = None) -> str:
       `dataset_exclude` の除外は読まない（spec に無い除外があれば注意 `dataset_exclusions_not_in_spec`。v1 も読まず、除外が
       あれば `notes` に書く）。割れたスポットの
       まとめ（`features.merge_split`、既定 true。外部の行列では何もしない）は `dataset_alignment_qc` がハンドルに持つ結果を使わない。
+      v2 のまとめは `input.merge_split`（既定 false）。真なら前処理の前に、データセットの全試料から見つけた mergeable な
+      割れの組を 1 列にまとめ（v1 と同じ組）、戻り値と表 `result` の `merge_split` に組を残す。
     - `aggregate` と `features.feature_ids` は併用できない（`ANALYSIS_SPEC_INVALID`。種ごとの行は aggregate の無い別の spec で回す）。
     - 効かない設定は誤りにせず `notes` に書く。v2 の `bh_population` が reported でない解析の `reported_feature_ids`・
       `normalize.method="none"` の `features` / `exclude_features`・`drift.mode="off"` の `loess_degree`、v1 の `steps` に無い段の
@@ -469,6 +471,11 @@ def _analysis_run_v2(spec: dict, holder) -> str:
                 truncated.append(item["analysis_id"])
     if truncated:
         notes.append(_truncated_note(truncated))
+    merge = result.get("merge_split")
+    if merge is not None:   # input.merge_split の要約（まとめた組の全量は表 `result` の merge_split）
+        summary["merge_split"] = {"enabled": merge["enabled"], "source": merge["source"],
+                                  "n_groups_used": len(merge["groups"]), "n_groups_skipped": len(merge["skipped"]),
+                                  "groups_hash": merge["groups_hash"]}
     payload = json_safe(round_floats({"status": "success", "assay_kind": assay_kind, **summary}))
     tail = {**({"notes": notes} if notes else {}),
             "note": "判定（再現したか）は返さない。状態は変えていない（記録は record）。"}
