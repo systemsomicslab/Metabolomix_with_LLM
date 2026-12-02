@@ -92,7 +92,7 @@ def _spot_ids(ds) -> tuple[dict[int, int], int]:
     skipped = 0
     for position, fid in enumerate(ds.feature_ids):
         try:
-            index[int(fid)] = position
+            index[gi.plot_spot_id(fid)] = position
         except (TypeError, ValueError):
             skipped += 1
     return index, skipped
@@ -212,6 +212,9 @@ def resolve_selection(ds, items, *, apply_curation: bool = True, exclude_auto_li
                    "データセットだけ）。")
     if skipped:
         caveats.append(f"ID が整数でない特徴 {skipped} 件は選べないため除きました。")
+    if any(isinstance(sid, str) for sid in index) and (apply_curation or exclude_auto_likely_wrong):
+        caveats.append("統合データでは単一極性のスポット番号によるキュレーション判断を適用していません。")
+        apply_curation = exclude_auto_likely_wrong = False
     curation = _curation(ds, apply_curation=apply_curation,
                          exclude_auto_likely_wrong=exclude_auto_likely_wrong, caveats=caveats)
     manual = {sid for sid in index if ds.feature_ids[index[sid]] in (ds.excluded_features or {})}
@@ -299,7 +302,7 @@ def expand_spots(ds, resolved: Resolved, *, require_msms: bool = False):
     for item in resolved.items:
         ordered = sorted(item["spots"], key=lambda s: (display_name(s["name"]).casefold(), s["spot_id"]))
         for spot in ordered:
-            sid = int(spot["spot_id"])
+            sid = spot["spot_id"]
             if sid in seen:
                 continue
             seen.add(sid)
@@ -356,7 +359,7 @@ def rows_by_spot(ds, feature_ids, *, groups: list[str], low_reliability_samples=
     mask = ds.detected_mask
     out: dict[int, list[dict]] = {}
     for fid in feature_ids:
-        sid = int(fid)
+        sid = gi.plot_spot_id(fid)
         i = index[sid]
         rows = []
         for j, name in columns:

@@ -39,13 +39,13 @@ def build_species_payload(spots, groups, rows_by_spot, *, value, basis_spots=Non
     basis_ids = []
     zero = []
     if value == "share":
-        basis_ids = [int(s["spot_id"]) for s in (basis_spots if basis_spots is not None else spots)]
+        basis_ids = [s["spot_id"] for s in (basis_spots if basis_spots is not None else spots)]
         denominators = {name: sum(height(sid, name) for sid in basis_ids) for name in samples}
         zero = [name for name in samples if denominators[name] <= 0]
 
     out = []
     for spot in spots:
-        sid = int(spot["spot_id"])
+        sid = spot["spot_id"]
         out_groups = []
         for group in groups:
             entries = []

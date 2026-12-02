@@ -30,6 +30,13 @@ def _candidate_names(name: str) -> set[str]:
     return {_PREFIX.sub("", part).strip().casefold() for part in (name or "").split("|") if part.strip()}
 
 
+def plot_spot_id(value):
+    """Keep the polarity namespace of a merged feature, or use a native integer ID."""
+    if isinstance(value, str) and re.fullmatch(r"(?:positive|negative):[0-9]+", value):
+        return value
+    return int(value)
+
+
 def resolve_items(items, catalog, *, curation=None, standard_only=frozenset(), manual=frozenset(),
                   assay_kind: str | None = None):
     """項目（クラス・名前、`+` で合算）をスポット集合に解決する。spec §3.1 / §5。
@@ -48,12 +55,12 @@ def resolve_items(items, catalog, *, curation=None, standard_only=frozenset(), m
     wrong = set(curation.get("wrong") or ()) | set(curation.get("redundant") or ())
     auto = set(curation.get("auto_likely_wrong") or ())
     assign = curation.get("assign") or {}
-    manual = {int(s) for s in (manual or ())}
+    manual = {plot_spot_id(s) for s in (manual or ())}
 
     spots = []
     formula_of: dict[int, str | None] = {}
     for row in catalog:
-        sid = int(row["MasterAlignmentID"])
+        sid = plot_spot_id(row["MasterAlignmentID"])
         name, ontology = row.get("Name") or "", (row.get("Ontology") or "").strip()
         formula_of[sid] = row.get("Formula") or None
         if sid in assign:

@@ -964,3 +964,16 @@ def test_class_sums_show_the_id_evidence_of_their_spots(loaded):
     assert [s["id_evidence"] for s in item["spots"]] == ["msms_low_score"]
     assert item["n_spots_candidate"] == 1
     assert any("候補" in c and "PC 1/1" in c for c in p["caveats"])
+
+
+def test_merged_polarity_plots_keep_both_spot_namespaces(loaded):
+    ds = loaded["ds"]
+    ids = {fid: f"{'negative' if i % 2 else 'positive'}:{i // 2}"
+           for i, fid in enumerate(ds.feature_ids)}
+    ds.feature_ids = list(ids.values())
+    ds.feature_metadata = {ids[k]: v for k, v in ds.feature_metadata.items()}
+    for kind in ("group_intensity", "species", "species_pca"):
+        payload = _p(kind, items=["PG"], groups=["ctrl", "ko"])
+        result = ds.results[payload["result_id"]]["loadings_rows"] if kind == "species_pca" else payload
+        serialized = json.dumps(result, ensure_ascii=False)
+        assert "positive:0" in serialized and "negative:0" in serialized, payload
