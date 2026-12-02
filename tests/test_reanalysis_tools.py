@@ -1763,3 +1763,22 @@ def test_v1_rows_table_keeps_the_effect_and_its_ci():
     """PM レビューの 19: v1 の行の表（戻り値と記録）は効果と CI と、CI を出せなかった理由を持つ（文書の行の欄の順）。"""
     cols = list(R.ROW_COLUMNS)
     assert cols[cols.index("effect"):cols.index("effect") + 4] == ["effect", "ci_low", "ci_high", "ci_unavailable_reason"]
+
+
+def test_analysis_run_v2_merge_split_summary_and_record(tmp_path):
+    """v2 の `input.merge_split`: 戻り値に組の要約、表 `result` に組の全量。既定（false）では何も足さない。"""
+    from tests.test_stats_spec_v2 import _split_dataset
+    state = _split_dataset()
+    state.analysis_dir = str(tmp_path / "analysis")
+    session_state.session.dataset = state
+    spec = _v2_spec(comparisons=[{"id": "B_vs_A", "factor": "group", "reference": "A", "test": "B"}],
+                    input={"merge_split": True})
+    out = _strict_loads(R.dataset_analysis_run(spec))
+    assert out["status"] == "success"
+    assert out["merge_split"] == {"enabled": True, "source": "find_split_pairs", "n_groups_used": 1,
+                                  "n_groups_skipped": 0, "groups_hash": out["merge_split"]["groups_hash"]}
+    full = result_json(out)
+    assert full["merge_split"]["groups"] == [["401", "403"]]
+    plain = _strict_loads(R.dataset_analysis_run(_v2_spec(
+        comparisons=[{"id": "B_vs_A", "factor": "group", "reference": "A", "test": "B"}])))
+    assert "merge_split" not in plain

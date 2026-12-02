@@ -266,9 +266,12 @@ def _plsda_analysis(raw: dict, aid: str, path: str, notes: list[str]) -> dict:
 
 
 def _input(raw) -> dict:
-    """input の既定（source=dataset・除外なし）を埋める。試料・特徴は順序を保って重複を落とす。"""
+    """input の既定（source=dataset・除外なし・割れをまとめない）を埋める。試料・特徴は順序を保って重複を落とす。
+
+    `merge_split`（既定 false）が真なら、割れた 2 スポットを前処理の前に 1 列にまとめる（`_merge_split`）。既定の false は
+    正規化した spec に書かない（書けば、この口の前の spec と同じ規則なのに rule_hash が食い違う）。"""
     inp = _keys({"source": "dataset"} if raw is None else raw,
-                {"source", "exclude_samples", "exclude_features", "group_overrides"}, set(),
+                {"source", "exclude_samples", "exclude_features", "group_overrides", "merge_split"}, set(),
                 "input")
     if inp.get("source", "dataset") != "dataset":
         raise _fail("input.source は dataset だけ", field="input.source")
@@ -286,6 +289,11 @@ def _input(raw) -> dict:
         raise _fail("input.group_overrides は 試料 → 群 の辞書（どちらも空でない文字列）",
                     field="input.group_overrides")
     out["group_overrides"] = dict(sorted((k.strip(), v.strip()) for k, v in over.items()))
+    merge = inp.get("merge_split", False)
+    if not isinstance(merge, bool):
+        raise _fail("input.merge_split は true / false", field="input.merge_split")
+    if merge:
+        out["merge_split"] = True
     return out
 
 
@@ -358,20 +366,53 @@ def _sample_table_hash(study) -> str:
 
 
 def _study_of(normalized: dict, source) -> StudyData:
-    """`source` が StudyData ならそのまま使う（spec の input の除外・上書きは**再適用しない**。
-    作った側がすでに反映している前提）。DatasetState 相当なら input の除外・上書きを当てて作る。"""
-    if isinstance(source, StudyData):
-        return source
+    """`source` が StudyData ならそのまま使う（spec の input の除外・上書き・割れのまとめは**再適用しない**。
+    作った側がすでに反映している前提）。DatasetState 相当なら input の除外・上書きを当てて作り、
+    `input.merge_split` が真なら割れをまとめる（`_merge_split`）。"""
+    return _study_and_merge(normalized, source)[0]
+
+
+def _study_and_merge(normalized: dict, source) -> tuple[StudyData, dict | None]:
+    """`(StudyData, 割れのまとめの記述)`。記述は `input.merge_split` が真のときだけ（偽なら None）。"""
     inp = normalized["input"]
-    return from_dataset(source, exclude_samples=inp["exclude_samples"],
-                        exclude_features=inp["exclude_features"],
-                        group_overrides=inp["group_overrides"])
+    if isinstance(source, StudyData):
+        if not inp.get("merge_split"):
+            return source, None
+        # 作った側がまとめる（`feature_search.retest_merged` と同じ）。ここでは足さない
+        groups = [list(g) for g in source.feature_merges]
+        return source, {"enabled": False, "source": "study_data", "groups": groups,
+                        "groups_hash": canonical_hash(groups), "skipped": []}
+    study = from_dataset(source, exclude_samples=inp["exclude_samples"],
+                         exclude_features=inp["exclude_features"],
+                         group_overrides=inp["group_overrides"])
+    if not inp.get("merge_split"):
+        return study, None
+    return _merge_split(source, study)
+
+
+def _merge_split(ds, study: StudyData) -> tuple[StudyData, dict]:
+    """割れた 2 スポットを、前処理の前に試料ごとの大きい方の値の 1 列にまとめる（v1 の `features.merge_split` と同じ組）。
+
+    まとめるのは `alignment_qc.find_split_pairs` の `merge_groups` の mergeable な組のうち、行列（除いた特徴の後）に
+    2 つ以上そろうものだけ（`alignment_qc.usable_merge_groups`。相補の検出・互いに最も近い・注釈の両立を確かめた組）。
+    組はデータセットの全試料から見つける（比べる群によらない）。前処理の前にまとめるのは、割れの少数側が検出の足切りで
+    落ちてまとめを打ち消すのと、正規化が 1 つの物質を 1 列として見るため。まとめた列の検出状態は「どちらかで検出」、
+    残す ID は受け持ちの多い側（`merge_groups` の `keep`）。"""
+    from metabolomix.analysis import alignment_qc
+    from metabolomix.analysis.stats.data import merge_feature_columns
+
+    qc = alignment_qc.find_split_pairs(ds)
+    usable, skipped = alignment_qc.usable_merge_groups(qc, study.feature_ids)
+    merged = merge_feature_columns(study, usable)
+    groups = [list(g) for g in merged.feature_merges[len(study.feature_merges):]]
+    return merged, {"enabled": True, "source": "find_split_pairs", "groups": groups,
+                    "groups_hash": canonical_hash(groups), "skipped": [list(g) for g in skipped]}
 
 
 def prepare_spec_v2(normalized: dict, source) -> PreparedMatrix:
     """StudyData を作り（`source` が DatasetState 相当のとき）、spec の前処理設定で前処理する。
 
-    `source` が StudyData のときはそれをそのまま使い、spec の `input`（除外・群の上書き）は
+    `source` が StudyData のときはそれをそのまま使い、spec の `input`（除外・群の上書き・割れのまとめ）は
     再適用しない。結果は `run_spec_v2(..., prepared=)` へ渡して前処理のやり直しを省ける。
     """
     return preprocess(_study_of(normalized, source), normalized["preprocess"])
@@ -389,7 +430,7 @@ def run_spec_v2(normalized: dict, source, *, assay_kind: str = "unknown",
     """
     spec = copy.deepcopy(normalized)
     rule_hash = rule_hash_v2(spec)
-    study = _study_of(spec, source)
+    study, merge = _study_and_merge(spec, source)
     if prepared is None:
         prepared = preprocess(study, spec["preprocess"])
     design = spec["design"]
@@ -417,10 +458,13 @@ def run_spec_v2(normalized: dict, source, *, assay_kind: str = "unknown",
             res = (compare(prepared, **kw) if kind == "compare"
                    else composition(prepared, assay_kind=assay_kind, **kw))
         results.append({"analysis_id": a["analysis_id"], "kind": kind, "result": res})
-    return {"schema": RESULT_SCHEMA_V2, "spec": spec, "rule_hash": rule_hash,
-            "input_fingerprint": {"dataset_hash": prepared.dataset_hash,
-                                  "sample_table_hash": _sample_table_hash(study)},
-            "matrix_id": prepared.matrix_id,
-            "preprocess": {"steps": prepared.steps, "warnings": prepared.warnings,
-                           "subject_source": prepared.subject_source},
-            "primary": spec["primary"], "analyses": results}
+    out = {"schema": RESULT_SCHEMA_V2, "spec": spec, "rule_hash": rule_hash,
+           "input_fingerprint": {"dataset_hash": prepared.dataset_hash,
+                                 "sample_table_hash": _sample_table_hash(study)},
+           "matrix_id": prepared.matrix_id,
+           "preprocess": {"steps": prepared.steps, "warnings": prepared.warnings,
+                          "subject_source": prepared.subject_source},
+           "primary": spec["primary"], "analyses": results}
+    if merge is not None:
+        out["merge_split"] = merge
+    return out
