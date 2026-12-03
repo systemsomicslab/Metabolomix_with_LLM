@@ -634,6 +634,10 @@ def library_msms_qualify(rules: dict, spot_id: int | None = None,
     数える。`checks` に設定した検査を並べ、`verdict` は `qualified` / `not_qualified` / `not_evaluable`（MS/MS が無ければ
     `not_evaluable`。「断片が合わなかった」ではない）。「明らかに別物か」は判断しない。断片と前駆体の組成が両立するか（断片の
     組成が前駆体の組成に含まれるか）は見ない。`rule_hash` は正規化した規則から作る。
+    MS-DIAL が付けた `msms_matched` は、類似度の低い一致や少ない断片の一致を含むことがある（研究横断の例: dot 0.21・断片 4 本で
+    「セラミド」）。名前を MS/MS で裏付けたと書く前に、この道具で判定し直す。付加体は確かめない: 前駆体の窓の中で別の付加体の
+    別の物質が重なることがある（LPC 18:1 の [M+Na]⁺ 544.3374 と LPC 20:4 の [M+H]⁺ 544.3398 は 4.4 ppm）。付加体は、その付加体に
+    固有の断片（PC・LPC の [M+H]⁺ は m/z 184.07 が基準ピーク）と、同じ m/z の別のスポットとの比べで確かめる。
     `target_rank` と `top1_is_target`（1 位が目標か）を返し、`spot_id` のスポットに MS-DIAL の注釈があれば `msdial_name`・
     `msdial_rank`・`top_differs_from_msdial` も返す。
     `spot_id` で判定したとき、目標が今の同定（InChIKey の先頭ブロックか脂質の種）と同じなら、判定はデータセットの同定の
@@ -898,6 +902,10 @@ def dataset_feature_relations(feature_id: str | int, rt_window: float = 0.05, mz
     `as_ion_of`（この特徴が相手のイオン）と `ions_of_this`（相手がこの特徴のイオン）を TSV で返す。付加体の決め方・同位体の
     期待比・`strong` / `ambiguous` / `informational` の条件は `docs_read(topic="reanalysis", section="特徴どうしの関係")`。
     既定の `mz_tol` では Cl の M+2（37Cl）と 13C2 の M+2 が同じ窓に入り、`ambiguous` になる。
+    MS-DIAL は同位体のピーク（M+1、37Cl の M+2）や二量体に、別の物質の名前を付けることがある（研究横断で、LPC 18:1 の M+1・
+    薬物の 37Cl 体・二量体の例）。名前の付いた特徴を別の物質として数える前に `as_ion_of` を見る。同じ分子の同位体・付加体・
+    二量体の行は、互いに独立の裏付けにならない。二量体（[2M+H]⁺ など）と Na 付加体の行の倍率は分子の倍率ではない（強度が
+    線形でなく、研究横断の 6 組では二量体の倍率が単量体の 1.2〜4.2 倍）。倍率は主のイオンの行で言う。
     """
     from metabolomix.analysis import claim_evidence, feature_search
 
@@ -1525,6 +1533,10 @@ def dataset_alignment_qc(output_path: str | None = None, ppm: float = 15.0,
     `interleaved`。`mergeable` は注釈が両立する `injection_block` と、ΔRT ≤ max_interleaved_rt_gap（既定 0.15 分）の
     `interleaved`。そのうち互いに |ΔRT| が最も近い 2 スポット（`merge_groups`）だけを、統計の側が試料ごとに大きい方の値で
     1 つにまとめる。受け持ち・型・注入順の出所・欄の意味は `docs_read(topic="reanalysis", section="割れたアライメントスポット")`。
+    型は群と注入順だけから決まり、測定のセッション（日・バッチ）は見ない。セッションに沿う割れでも、少数の試料が逆のスポットに
+    入れば `interleaved` になる（研究横断の例: `both_detected_fraction` が 0、ΔRT 0.07 分の組）。名前の両立しない組
+    （`names_compatible` が false）と、最も近い相手でない組はまとめられず、2 つのスポットのまま比べられる。群の差を言う特徴が
+    組に入るときは、試料ごとの受け持ちを群・注入順・セッションと照らす。
 
     output_path: 全体（組・連結成分・試料ごとの受け持ち）を JSON でここへ書く（長いリストは要素ごとに改行する）。戻り値は要約と
         `group_aligned` の組（先頭 50 組。`n_group_aligned` が全件、超えれば `group_aligned_truncated: true`）だけ。
