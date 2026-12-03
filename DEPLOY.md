@@ -47,7 +47,8 @@ configuration or in a shell when testing manually:
 
 External assets (MS-DIAL Console, reference libraries, MSLipidMapper), where reports and the
 library cache go (`[paths] reports_dir` / `library_cache`), the open dataset-handle limit
-(`[server] max_dataset_handles`) and the semantics digest (`[server] caveat_mode`) are set in
+(`[server] max_dataset_handles`), the semantics digest (`[server] caveat_mode`) and the optional
+output limits for small-context clients (`[output] max_table_rows` / `max_read_chars`) are set in
 `lipidmix.local.toml` (copy `lipidmix.example.toml`), not in environment variables. So is the
 free-commit floor checked before each MS-DIAL Console run (`[msdial] min_free_commit_gb`,
 default 8 GB, `0` turns the check off; below it the pipeline only records a

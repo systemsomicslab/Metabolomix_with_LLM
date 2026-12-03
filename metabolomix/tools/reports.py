@@ -14,7 +14,7 @@ import json
 from metabolomix.analysis import stats_records
 from metabolomix.core.atomic_io import DomainError
 from metabolomix.tools import notes
-from metabolomix.core import handles, mcp_errors
+from metabolomix.core import handles, mcp_errors, output_limits
 from metabolomix.core.mcp_errors import config_invalid_as_envelope
 from mcp.types import ToolAnnotations
 from metabolomix.core.serialization import json_payload
@@ -96,9 +96,13 @@ def write_report(
 @config_invalid_as_envelope
 def read_report(analysis_id: str | None = None, dataset_handle: str | None = None,
                 table: str | None = None, offset: int = 0, limit: int = 50,
-                feature_ids: list[str] | None = None, columns: list[str] | None = None) -> str:
+                feature_ids: list[str] | None = None, columns: list[str] | None = None,
+                count_by: list[str] | None = None) -> str:
     """レポートか統計の記録を読み戻す。analysis_id を省くと索引（レポートの `analysis_id / date / status` と、統計の記録の
     新しい順の 20 件）。
+
+    件数を知りたいだけなら行を読まずに `count_by` で数える（例: 比較の表 `rows` を
+    `count_by=["verdict", "log2fc:sign"]` で、判定 × 向きの件数）。
 
     analysis_id: レポートの ID か、統計の記録の ID（`s_…`。統計のツールの戻り値の `record.record_id`）。記録の ID なら、
         table を省くと記録（設定・要約・表の一覧 `tables`）を、table を渡すとその表の行（TSV。先頭の前提の行は `meta`）を返す。
@@ -106,8 +110,13 @@ def read_report(analysis_id: str | None = None, dataset_handle: str | None = Non
         `dataset_analysis_run` は解析 ID ごとの表と全量の JSON `result`、質量精度と候補は `rows`）。列の意味は
         `docs_read(topic="dataset", section="統計の記録")`。
     offset / limit: 表の行の範囲（既定 0 から 50 行。上限 500 で、超える値は 500 に下げて notes に書く）。続きは
-        `next_offset` から。JSON の表は行（改行）の範囲。
+        `next_offset` から。JSON の表は行（改行）の範囲。行の文字数が上限（既定 20,000 字。設定ファイルの
+        `[output] max_read_chars`）を超えると、その手前の行で切って `truncated` と `next_offset` を返し、notes に書く
+        （全列の行は 1 行が長い。`columns` で列を絞る）。
     feature_ids: 表の行を特徴で絞る（`feature_id` 列のある表）。columns: 返す列（省けば全列。無い列名は notes に書く）。
+    count_by: 表の行を返さず、列の値の組ごとの件数を返す（`counts`: 渡した列と `n` の TSV。多い順、100 組まで）。
+        全行（`feature_ids` で絞った後）が対象で、offset / limit / columns は使わない。要素は列名か `<列名>:sign`
+        （数値の列を符号 `+` / `-` / `0` で数える）。無い列・JSON の表は `STATS_TABLE_BAD_COUNT`。
     dataset_handle: 解析フォルダを決めるハンドル（省けば直近）。
     候補の置き場所（解析フォルダ配下と退避先）に同じ analysis_id が複数あれば mtime が最新のものを使う。
     上書きの前の版（`.history/`）は読まない。
@@ -119,7 +128,7 @@ def read_report(analysis_id: str | None = None, dataset_handle: str | None = Non
         return _list_reports(holder)
     record_path = stats_records.find_record(_report_dir_candidates(holder), analysis_id)
     if record_path is not None:
-        return _read_record(record_path, table, offset, limit, feature_ids, columns)
+        return _read_record(record_path, table, offset, limit, feature_ids, columns, count_by)
     slug = notes.make_slug(analysis_id)
     matches = [d / f"{slug}.md" for d in _report_dir_candidates(holder)]
     matches = [p for p in matches if p.is_file()]
@@ -135,13 +144,24 @@ _TABLE_ROW_LIMIT = 500
 _RECORD_INDEX_LIMIT = 20
 
 
-def _read_record(path, table, offset, limit, feature_ids, columns) -> str:
-    """統計の記録（table を省けば記録そのもの、渡せばその表の行の範囲）。"""
+def _read_record(path, table, offset, limit, feature_ids, columns, count_by=None) -> str:
+    """統計の記録（table を省けば記録そのもの、渡せばその表の行の範囲。count_by を渡せば件数）。"""
     record = json.loads(path.read_text(encoding="utf-8"))
     if table is None:
         return json_payload({**record, "next": (
             "表の行は read_report(analysis_id=<record_id>, table=<tables のキー>) で読む（offset / limit・feature_ids・"
-            "columns で絞る）。" if record.get("tables") else "この記録は表を持たない（要約と設定だけ）。")})
+            "columns で絞る）。件数だけなら count_by=[<列名>, …] で数える（行は返さない）。"
+            if record.get("tables") else "この記録は表を持たない（要約と設定だけ）。")})
+    if count_by is not None:
+        if (not isinstance(count_by, list) or not count_by
+                or not all(isinstance(c, str) and c for c in count_by)):
+            return mcp_errors.mztab_error("DATASET_BAD_REQUEST", "count_by は列名の空でないリストです。",
+                                          {"field": "count_by"})
+        try:
+            counted = stats_records.count_table(path, record, table, count_by, feature_ids=feature_ids)
+        except DomainError as exc:
+            return mcp_errors.mztab_error(exc.code, exc.message, exc.details)
+        return json_payload({"record_id": record.get("record_id"), "step": record.get("step"), **counted})
     notes_out: list[str] = []
     for name, value in (("offset", offset), ("limit", limit)):
         if isinstance(value, bool) or not isinstance(value, int) or value < (0 if name == "offset" else 1):
@@ -166,6 +186,18 @@ def _read_record(path, table, offset, limit, feature_ids, columns) -> str:
             out["rows"] = "\n".join("\t".join((line.split("\t") + [""] * len(out["columns"]))[i] for i in index)
                                     for line in lines)
             out["columns"] = wanted
+    # 文字数の上限: 全列の行は 1 行が数百字あり、行数の上限（500）だけでは 24 万字を超える
+    char_limit = output_limits.max_read_chars()
+    key = "rows" if out["format"] == "tsv" else "text"
+    has_header = out["format"] == "tsv"
+    body = out[key] if has_header else "\n" + out[key]      # JSON の表には見出し行が無い
+    cut, n_kept = output_limits.cap_rows_by_chars(body, char_limit)
+    if n_kept is not None:
+        out[key] = cut if has_header else cut[1:]
+        out["truncated"], out["next_offset"] = True, offset + n_kept
+        notes_out.append(
+            f"{char_limit} 字の上限で {n_kept} 行で切った（続きは next_offset={offset + n_kept} から）。"
+            + ("列を絞るなら columns、件数だけなら count_by を使う。" if has_header else ""))
     out.pop("columns", None)
     return json_payload({"record_id": record.get("record_id"), "step": record.get("step"), **out,
                          **({"notes": notes_out} if notes_out else {})})

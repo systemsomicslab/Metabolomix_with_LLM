@@ -90,6 +90,14 @@ if __name__ == "__main__":
     capture_build_info()
     start_update_check()
 
+    # LIPIDMIX_CONFIG の指す先に設定ファイルが無ければ、解いた絶対パスを標準エラーに 1 行書く
+    # （止めない。相対パスが作業フォルダ基準で解かれて読まれなかったことに気づけるようにする）。
+    import sys
+    from metabolomix.core import user_config as _user_config
+    _notice = _user_config.missing_override_notice()
+    if _notice:
+        print(f"[ms-data-parser] {_notice}", file=sys.stderr, flush=True)
+
     # 既定は stdio（ローカル開発: Claude がサブプロセスとして起動）。
     # 常駐させて HTTP で待受けるときは LIPIDMIX_TRANSPORT=streamable-http を設定する。
     transport = os.environ.get("LIPIDMIX_TRANSPORT", "stdio")

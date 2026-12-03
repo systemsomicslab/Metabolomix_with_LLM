@@ -638,6 +638,11 @@ def _contrast_summaries(engine: dict, spec: dict, log2fc_threshold: float) -> li
         not_judgeable = [r for r in rows if r.get("quantity_judgeable") is False]
         large = sum(1 for r in rows if r["verdict"] == "changed" and r["log2fc"] is not None
                     and abs(r["log2fc"]) >= log2fc_threshold)
+        # changed の向き（log2fc = test − reference の符号）。件数を戻り値のここで読めるようにする:
+        # 無いと、読む側は全行の表を数えに行く（MALM の多段の測定 2026-11。内訳は感度分析の欄の奥にしか無かった）
+        changed = [r for r in rows if r["verdict"] == "changed"]
+        direction = {"up": sum(1 for r in changed if r["log2fc"] is not None and r["log2fc"] > 0),
+                     "down": sum(1 for r in changed if r["log2fc"] is not None and r["log2fc"] < 0)}
         has_presence = bool(presence["detection_available"]) and cid in presence["bh_n_by_contrast"]
         out.append({
             "contrast_id": cid,
@@ -647,6 +652,7 @@ def _contrast_summaries(engine: dict, spec: dict, log2fc_threshold: float) -> li
             "batch_status": conf.get("batch_status"),
             "n_tested": n_tested, "n_not_tested": len(rows) - n_tested,
             "verdicts": verdicts,
+            "changed_direction": direction,                # up = test が高い / down = test が低い
             # 判定の理由ごとの件数（何件が量を判定できなかったか: quantity_not_judgeable）
             "verdict_reasons": dict(sorted(reasons.items(), key=lambda kv: -kv[1])),
             "large_changes": large,
@@ -779,7 +785,7 @@ def dataset_compare(
     色分け・書き出しの significant 列だけ）。全行は result_id でセッションに保持し、直近の結果（図・書き出しの既定）にもなる。
     どちらかの群で実検出（gap-fill を除く）の割合が半分に届かない特徴は量で比べない: log2fc・q を出さず（status=not_quantified、
     verdict_reason=quantity_not_judgeable）、効果は検出の比較（detected_* / n_units_* と Fisher の presence_q。上位は presence_top）。
-    対比ごとの verdict_reasons が判定の理由ごとの件数。
+    対比ごとの verdict_reasons が判定の理由ごとの件数、changed_direction が changed の向きの件数（up = test が高い）。
     `reports/stats/` に記録を 1 件追記し、その隣に全特徴 × 全対比の全列の表 `rows`（統計量・df・CI・SE・群ごとの n・検出と
     埋め値の個体の数・補正の母集団に入ったか・同定の列。前提の行に正規化と補正の母集団）と、F 検定があれば `ftests` を書く
     （`read_report(analysis_id=record.record_id, table="rows")` で読み戻す。書けないときは record.written=false。比較は成功）。

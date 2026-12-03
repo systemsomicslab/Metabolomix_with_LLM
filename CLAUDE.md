@@ -89,6 +89,9 @@ setup が無ければ作る。追跡されている `.vscode/mcp.json` も `.ven
 **設定ファイルのフォルダ**の `data/.library-cache`）
 `[server] max_dataset_handles`（データセットのハンドルの上限。既定 8）`[server] caveat_mode`
 （意味論ダイジェスト。`digest` 既定 / `off`。他の値は `CONFIG_INVALID`）
+`[output] max_table_rows`（戻り値の中の表に残す行数。未指定が既定で、そのとき戻り値は変わらない。文脈の小さい
+クライアント向け。`core/output_limits.py` が `handle_dispatch.install` の包みの中で全ツールの戻り値に掛ける。
+`read_report` には掛けない）`[output] max_read_chars`（`read_report` が 1 回に返す表の行の文字数の上限。既定 20,000）
 `[msdial] min_free_commit_gb`（Console を起こす前に測る commit の空きの下限。既定 8、0 で測らない。
 下回っても止めず `LOW_COMMIT_MEMORY` の警告だけ）。
 設定ファイルが読めないとき、記録・ハンドル・ライブラリのツールは `CONFIG_INVALID` の封筒を返し
@@ -188,7 +191,10 @@ metabolomix/tools/     形式に紐づかない MCP 公開層（入口・試料�
   別のハンドルへは落ちない。記録（objective・レポート・図・パスウェイ）の置き場所は
   `mcp_core._report_dir_candidates(holder)`（設定の `[paths] reports_dir` → データセットの
   `analysis_dir` 配下 `reports/`。`holder` は呼び出し側が渡す）。例外は定量の記録（`reports/quant/`）で、
-  再開（`quant/resume.py`）が読み直す鎖なので、設定によらずいつも解析フォルダ側に書く。
+  再開（`quant/resume.py`）が読み直す鎖なので、設定によらずいつも解析フォルダ側に書く。キュレーション
+  （`.arf2` の隣の `curation/`。`curation/flags.py` `curation_dir`）も同じ例外: 判断の記録は次の `load_dataset` が
+  `.arf2` の隣から読み戻す鎖で、レビューと候補の保存先もそこに付く。**`reports_dir` を設定しても解析フォルダに
+  書かれる**ので、解析フォルダを使い回す評価は、回ごとに `curation/` に増えたファイルを片付ける。
 - **`metabolomix.core.mcp_core` は leaf**。ここから `metabolomix.<形式>.tools` や `metabolomix.tools.*` を
   import してはならない（循環）。
 - **セッションにパーサ別のスロットは無い**（旧 `session.arf` / `.arf2` / `.pai2` / `.eic` は B-2b で

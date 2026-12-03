@@ -38,6 +38,10 @@
   "contrasts": [
    {
     "batch_status": "not_evaluable",
+    "changed_direction": {
+     "down": 0,
+     "up": 1
+    },
     "confounded": null,
     "contrast_id": "RA_vs_HC",
     "large_changes": 0,
