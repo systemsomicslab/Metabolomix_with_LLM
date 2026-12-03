@@ -791,6 +791,9 @@ def dataset_compare(
     正規化の係数から除いた数・群で動いた行。動けば warning）。`normalization_sensitivity` は同じ前処理で正規化だけ替えた
     （なし・tic・pqn のうち使わなかった方法）同じ対比の、changed の向きの件数と判定が入れ替わる特徴（全行は記録の表
     `sensitivity`）。向きの多数派が入れ替わるか向きが逆になる特徴があれば warnings の `normalization_sensitive`。
+    警告の `injection_order_biased` は、群ごとの注入順の偏り（Kruskal–Wallis）をデータセット全体で 1 回見たもので、同じデータの
+    すべての行に同じく付く。どの特徴がドリフトしたかも、測定のセッション（日・バッチ）の段差も示さない。段差は、内部標準や強い
+    特徴の試料ごとの高さ・m/z・RT を注入順に並べて見る。セッションに群が偏るときは、同じセッションの中の比較と比べる。
     戻り値と needs_input の選択肢は `docs_read(topic="dataset")` の 11.2。
 
     covariates: 試料の表の列名。値がすべて数値なら numeric、さもなくば categorical。`injection_order`（注入順。反復注入を
@@ -815,7 +818,8 @@ def dataset_compare(
         `features.merge_split` か `dataset_feature_search(merge_split=true)`）。top の行が入る**同じ信号の組**（較正の幅と RT 0.1 分で重なる
         スポット・同じ組成式の異性体・割れの組）を `signal_groups` に添える: 組の中のスポット（信号の大きい順。先頭が支配的な
         スポット）と、組の和で比べ直した log2fc・q・判定（足した後の全特徴の BH）を支配的なスポットの値と並べる。全組は記録の表
-        `signal_groups` / `signal_group_sums`。
+        `signal_groups` / `signal_group_sums`。m/z の違う同じ分子のイオン（同位体・付加体・二量体）は組にしない
+        （`dataset_feature_relations` で見る）。
     bh_population: 補正の母集団 "matrix"（既定）/ "annotated" / "reported"（q の読み方 bh_population.q_interpretation は宣言の
         名前でなく実際に補正した集合で決まる: データの全特徴より狭ければ＝dataset_exclude の特徴の除外・注釈の無い特徴がある
         annotated・行列の一部だけの reported なら reproduction_only。母集団の数と ID も bh_population に）。
