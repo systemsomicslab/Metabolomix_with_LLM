@@ -62,6 +62,14 @@ exe = 'C:\MS-DIAL\MSDIALCUI.exe'
 # off はローカルの操作ナビゲータ専用のデプロイ向け。ほかの値は CONFIG_INVALID（解析出力は既定の digest で続き、その旨が 1 行添えられる）。
 # caveat_mode = 'digest'
 
+[output]
+# 戻り値の大きさの上限（任意。書かなければ今までどおり）。文脈の小さいクライアント（手元の小型モデル）向け。
+# 戻り値の中の表（タブ区切り）に残す行数（整数。見出し行は数えない）。省いた行数は表の最後の行に書く。
+# read_report の表の読み戻しには掛けない。
+# max_table_rows = 3
+# read_report が 1 回に返す表の行の文字数の上限（整数。既定 20000）。超える手前の行で切り、next_offset で続きを示す。
+# max_read_chars = 20000
+
 [quant]
 # 定量の工程（任意）。書き方は docs/quant-rules-plugin.md。
 # 規則プラグイン（パッケージ msdial_rules のフォルダ）。書かなければ定量の 4 ツールは

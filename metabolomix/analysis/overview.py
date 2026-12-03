@@ -70,6 +70,13 @@ class _Facts:
         return fid
 
 
+def _direction_text(counts: dict, test) -> str:
+    """changed の向きの内訳。どちらの群が高いのかを書く: 「上昇・下降」だけだと、基準を取り違えたまま
+    そのまま答えにされた（MALM の多段の測定 2026-11。仮の向きの対照は利用者の対照と逆のことがある）。"""
+    who = test if test else "test"
+    return f"{who} が高い {counts['up']}・{who} が低い {counts['down']}"
+
+
 # --- 群の計画 ------------------------------------------------------------------------------
 
 def group_plan(ds, prepared) -> dict:
@@ -421,7 +428,7 @@ def global_facts(*, pca_result: dict | None, labels: dict, record: dict | None, 
         c = _verdict_counts(rows)
         r0 = rows[0] if rows else {}
         f.add(f"{r0.get('test')} vs {r0.get('reference')}（仮の向き）: changed {c['changed']}"
-              f"（上昇 {c['up']}・下降 {c['down']}）/ unchanged {c['unchanged']} / inconclusive {c['inconclusive']}"
+              f"（{_direction_text(c, r0.get('test'))}）/ unchanged {c['unchanged']} / inconclusive {c['inconclusive']}"
               + (f"。{quality_note}" if quality_note else ""), **c)
     else:
         n_tested, n_sig = _omnibus_counts(record)
@@ -498,8 +505,9 @@ def class_facts(*, composition_result: dict | None, gate: str | None, gate_next:
         tot = {r["feature_id"]: r for r in absolute["rows"] if r["contrast_id"] == cid}
         clr_rows = {r["feature_id"]: r for r in (clr or {}).get("rows", []) if r["contrast_id"] == cid}
         c = _verdict_counts(list(tot.values()))
+        test_name = absolute["rows"][0].get("test") if absolute["rows"] else None
         f.add(f"{label}の合計（{len(tot)} クラス、{cid}・仮の向き）: changed {c['changed']}"
-              f"（上昇 {c['up']}・下降 {c['down']}）/ unchanged {c['unchanged']} / inconclusive {c['inconclusive']}"
+              f"（{_direction_text(c, test_name)}）/ unchanged {c['unchanged']} / inconclusive {c['inconclusive']}"
               + (f"。{quality_note}" if quality_note else ""), contrast_id=cid, **c)
         if clr is not None:
             cc = _verdict_counts(list(clr_rows.values()))
@@ -561,7 +569,8 @@ def species_facts(ds, *, record: dict | None, plan: dict, top_n: int, pairs_omit
     if plan["mode"] == "two":
         cid = rows[0]["contrast_id"] if rows else None
         c = _verdict_counts(rows)
-        f.add(f"{cid}（仮の向き）: changed {c['changed']}（上昇 {c['up']}・下降 {c['down']}）/ unchanged {c['unchanged']}"
+        test_name = rows[0].get("test") if rows else None
+        f.add(f"{cid}（仮の向き）: changed {c['changed']}（{_direction_text(c, test_name)}）/ unchanged {c['unchanged']}"
               f" / inconclusive {c['inconclusive']}（{cond}）" + (f"。{quality_note}" if quality_note else ""),
               contrast_id=cid, condition=cond, **c)
         if det:

@@ -51,13 +51,16 @@ def test_settings_table_has_a_kind_per_key():
         "paths.library_cache": "path",
         "server.max_dataset_handles": "int",
         "server.caveat_mode": "text",
+        "output.max_table_rows": "int",
+        "output.max_read_chars": "int",
         "quant.rules": "path",
         "quant.adducts": "path",
     }
     assert user_config.MOVED_KEYS == {"msdial.lbm": "library.lbm"}
     assert user_config.NON_PATH_SETTINGS == frozenset(
         {"mslipidmapper.mslipidmapper_api_url", "mslipidmapper.api_token",
-         "server.max_dataset_handles", "server.caveat_mode", "msdial.min_free_commit_gb"})
+         "server.max_dataset_handles", "server.caveat_mode", "msdial.min_free_commit_gb",
+         "output.max_table_rows", "output.max_read_chars"})
     assert user_config.CHOICES == {"server.caveat_mode": ("digest", "off")}
 
 

@@ -495,7 +495,10 @@ output?, record, next, notes?}`。
   ほかは判定）。全行は記録の表 `sensitivity`。どれかの対比で `majority` が方法で入れ替わるか `n_reversed` が 1 以上なら、`warnings` に
   `normalization_sensitive`（`contrasts`）。差の向きを結論にするなら、正規化しだいであることを書く。
 - `contrasts[]`: `{contrast_id, reference, test, confounded, batch_status, n_tested, n_not_tested, verdicts: {changed,
-  unchanged, inconclusive}, verdict_reasons, large_changes, presence: {available, n_q_below, n_presence_only, n_presence_only_q_below}}`。
+  unchanged, inconclusive}, changed_direction: {up, down}, verdict_reasons, large_changes, presence: {available, n_q_below,
+  n_presence_only, n_presence_only_q_below}}`。
+  `changed_direction` は `changed` の行の向きの件数（`up` = log2fc が正＝ `test` が `reference` より高い、`down` = 低い。
+  2 つの和は `verdicts.changed`）。「何件が増え、何件が減ったか」はここを読む（全行の表を数えない）。
   `verdict_reasons` は判定の理由（`verdict_reason`）ごとの件数（多い順。何件が `quantity_not_judgeable` か）。`presence` は検出の有無
   そのものの検定（gap-fill を除く検出状態があるときだけ `available`）で、`n_presence_only` は量を判定できず効果を検出の比較で返した行の数、
   `n_presence_only_q_below` はそのうち `presence_q ≤ q_threshold` の数。`bh_population.n_not_judgeable_by_contrast` は量の補正の母集団から
@@ -958,7 +961,7 @@ ci_high verdict_total clr_log2fc verdict_clr` の TSV（`changed` と `unchanged
 移し替えの上位（データに `n_features`・`n_rescued`・`moves`）を事実にする。脂質クラスが 1 つも残らなければ段を省き、
 `omitted` にその数を書く。
 
-**分子種（S）** — `changed`（上昇・下降の内訳つき）/ `unchanged` / `inconclusive` の数。**`inconclusive` は「変わっていない」では
+**分子種（S）** — `changed`（向きの内訳つき。「`<test の群>` が高い N・`<test の群>` が低い M」と、どちらの群が高いのかを書く）/ `unchanged` / `inconclusive` の数。**`inconclusive` は「変わっていない」では
 ない**（同等性の幅に収まった `unchanged` だけが変わっていない）。出方（検出の有無）だけに差があり強度の判定は `inconclusive` の特徴の
 数も別に出す（検出の情報が無いデータでは `null`）。2 群は上位の TSV（`contrast_id feature_id name id_evidence log2fc ci_low ci_high q`）、
 多群は F で差のある特徴の中の対ごとの数（`pair n_changed n_up n_down`）、出方だけが違う特徴の数（どれかの対で）と上位
@@ -972,7 +975,8 @@ ci_high verdict_total clr_log2fc verdict_clr` の TSV（`changed` と `unchanged
   使う段（全体・クラス・分子種）の**先頭の事実**が探索専用の印（理由つき。`data` は `{exploratory: true, reason}`）で、欠けた検体が
   「その群には無い」ように見えうるので差は参考。概観の記録の `settings.exploratory`（`{exploratory_only: true, reason}`）にも残る
   （探索専用でなければ欄が無い）。
-- 2 群の向きは**仮**: 試料の表で先に出た群を対照にする（事実に「仮の向き」と付く）。向きを決めるのは
+- 2 群の向きは**仮**: 試料の表で先に出た群を対照にする（事実に「仮の向き」と付く。内訳は対照でない方の群の名前で
+  「`<群>` が高い / 低い」と書くので、対照を入れ替えて読むときは高い・低いを入れ替える）。向きを決めるのは
   `dataset_compare(reference_group=…, test_group=…)`。
 - 3〜6 群は全対、7 群以上は対照との対だけ（と moderated F）。
 - 判定は moderated t、q ≤ 0.05、同等性の幅 1.2 倍（`dataset_compare` の既定と同じ）。
@@ -1009,6 +1013,14 @@ ci_high verdict_total clr_log2fc verdict_clr` の TSV（`changed` と `unchanged
 - **読み戻し**: `read_report(analysis_id=<record_id>)` は記録（設定・要約・表の一覧）、`table=<名前>` を足すとその表の行
   （`meta` に前提の行、`rows` に列名つきの TSV、`n_rows`・`truncated`・`next_offset`）。`offset` / `limit`（既定 50 行、上限 500）・
   `feature_ids`（`feature_id` 列のある表）・`columns` で絞る。`read_report()`（ID なし）の索引に新しい順に 20 件の記録が並ぶ。
+  行の文字数が上限（既定 20,000 字。設定ファイルの `[output] max_read_chars`）を超えると、その手前の行で切って `truncated: true`・
+  `next_offset` を返し、`notes` に書く（全列の行は 1 行が長いので、`columns` で列を絞る）。
+- **件数だけ読む**: `count_by=[<列名>, …]` を足すと、行を返さずに列の値の組ごとの件数を返す
+  （`{name, format: "counts", meta, n_rows, count_by, counts, n_groups, truncated}`。`counts` は渡した列と `n` の TSV で多い順、
+  100 組まで〔超えれば `truncated`〕）。全行（`feature_ids` で絞った後）が対象で、`offset` / `limit` / `columns` は使わない。
+  `<列名>:sign` は数値の列を符号（`+` / `-` / `0`。数でない値・空欄は空）で数える（比較の表 `rows` を
+  `count_by=["verdict", "log2fc:sign"]` で、判定 × 向きの件数）。無い列・JSON の表は `STATS_TABLE_BAD_COUNT`
+  （`details.columns` に表の列名）。
 
 | 工程（`step`） | 表 | 行 | 列・前提の行 |
 |---|---|---|---|

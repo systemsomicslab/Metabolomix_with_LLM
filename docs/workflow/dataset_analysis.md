@@ -85,7 +85,7 @@ QC/blank/unknown/standard・`include=false` を比較群に混ぜない。
 - 手順 34〜36: 全行の表 `rows`（と F 検定の表 `ftests`。前提の行に正規化・補正の母集団）を手順 35 が作り、手順 36 が記録と
   一緒に、親を行列の前処理の記録にして `reports/stats/` へ追記する（表を先に書く。書けなくても比較は成功）。戻り値の `top` /
   `presence_top` / `f_top` の名前（`display_name`）と `id_evidence` は表と同じ `identity_of`（中身は `analysis/identity_evidence.py`）で
-  引く。表は `read_report(analysis_id=<record_id>, table=...)` が `stats_records.read_table()` で読み戻す。
+  引く。表は `read_report(analysis_id=<record_id>, table=...)` が `stats_records.read_table()` で読み戻す（`count_by` を渡せば `stats_records.count_table()` が件数を返す）。
 
 1. metabolomix/tools/stats_tools.py  dataset_compare()
 2. └─ metabolomix/tools/stats_tools.py  _design_and_comparisons()

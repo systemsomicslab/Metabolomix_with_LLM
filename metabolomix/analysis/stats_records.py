@@ -228,6 +228,75 @@ def list_records(reports_dirs, limit: int) -> tuple[list[dict], int]:
     return out, len(paths)
 
 
+def _tsv_parts(lines: list[str], feature_ids) -> tuple[dict, list[str], list[str]]:
+    """TSV の表を、前提の行（`meta`）・列名・行（`feature_ids` で絞った後）に分ける。"""
+    meta: dict[str, str] = {}
+    body = []
+    for line in lines:
+        if not body and line.startswith("# "):
+            key, _sep, value = line[2:].partition(": ")
+            meta[key] = value
+        else:
+            body.append(line)
+    columns = body[0].split("\t") if body else []
+    rows = body[1:]
+    if feature_ids is not None and "feature_id" in columns:
+        wanted = {str(f) for f in feature_ids}
+        index = columns.index("feature_id")
+        rows = [r for r in rows if (r.split("\t") + [""] * len(columns))[index] in wanted]
+    return meta, columns, rows
+
+
+#: `count_table` が返す組の数の上限（値の種類が多い列＝数値や ID を渡したとき、戻り値を肥大させない）。
+COUNT_GROUP_LIMIT = 100
+#: 数値の列を符号で数える書き方（`count_by=["verdict", "log2fc:sign"]`）。
+SIGN_SUFFIX = ":sign"
+
+
+def _sign(text: str) -> str:
+    try:
+        value = float(text)
+    except ValueError:
+        return ""
+    return "+" if value > 0 else "-" if value < 0 else "0"
+
+
+def count_table(record_path: Path, record: dict, name: str, by: list[str], *, feature_ids=None) -> dict:
+    """記録の表の行を、列の値の組ごとに数える（行は返さない）。全行（`feature_ids` で絞った後）が対象。
+
+    `by` の要素は列名か `<列名>:sign`（数値の列を符号 `+` / `-` / `0` で数える。数でない値・空欄は空）。
+    戻り値は `{name, format: "counts", meta, n_rows, count_by, counts, n_groups, truncated}`。`counts` は TSV
+    （`by` の列と `n`。多い順）で、組が `COUNT_GROUP_LIMIT` を超えたら多い順にそこまで（`truncated`）。
+    無い表は `STATS_TABLE_NOT_FOUND`、JSON の表・無い列は `STATS_TABLE_BAD_COUNT`（`details.columns` に表の列名）。
+    """
+    tables = record.get("tables") or {}
+    if name not in tables:
+        raise DomainError("STATS_TABLE_NOT_FOUND", f"記録 {record.get('record_id')} に表 {name!r} はありません",
+                          {"tables": sorted(tables)})
+    info = tables[name]
+    if info.get("format") == "json":
+        raise DomainError("STATS_TABLE_BAD_COUNT", f"表 {name!r} は JSON なので、列で数えられません", {"table": name})
+    lines = (Path(record_path).parent / info["file"]).read_text(encoding="utf-8").splitlines()
+    meta, columns, rows = _tsv_parts(lines, feature_ids)
+    picks = []
+    for item in by:
+        column, sign = (item[:-len(SIGN_SUFFIX)], True) if item.endswith(SIGN_SUFFIX) else (item, False)
+        if column not in columns:
+            raise DomainError("STATS_TABLE_BAD_COUNT", f"表 {name!r} に列 {column!r} はありません",
+                              {"table": name, "columns": columns})
+        picks.append((columns.index(column), sign))
+    counts: dict[tuple, int] = {}
+    for row in rows:
+        cells = row.split("\t") + [""] * len(columns)
+        key = tuple(_sign(cells[i]) if sign else cells[i] for i, sign in picks)
+        counts[key] = counts.get(key, 0) + 1
+    ordered = sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))
+    shown = ordered[:COUNT_GROUP_LIMIT]
+    return {"name": name, "format": "counts", "meta": meta, "n_rows": len(rows), "count_by": list(by),
+            "counts": "\n".join(["\t".join([*by, "n"]), *("\t".join([*key, str(n)]) for key, n in shown)]),
+            "n_groups": len(ordered), "truncated": len(ordered) > len(shown)}
+
+
 def read_table(record_path: Path, record: dict, name: str, *, offset: int = 0, limit: int = 100,
                feature_ids=None) -> dict:
     """記録の表 1 つを読む。TSV は前提の行（`meta`）と、`feature_ids` で絞った行の `offset` から `limit` 行。
@@ -249,20 +318,7 @@ def read_table(record_path: Path, record: dict, name: str, *, offset: int = 0, l
         return {"name": name, "format": "json", "n_lines": len(lines), "offset": offset,
                 "text": "\n".join(shown), "truncated": offset + len(shown) < len(lines),
                 "next_offset": offset + len(shown) if offset + len(shown) < len(lines) else None}
-    meta: dict[str, str] = {}
-    body = []
-    for line in lines:
-        if not body and line.startswith("# "):
-            key, _sep, value = line[2:].partition(": ")
-            meta[key] = value
-        else:
-            body.append(line)
-    columns = body[0].split("\t") if body else []
-    rows = body[1:]
-    if feature_ids is not None and "feature_id" in columns:
-        wanted = {str(f) for f in feature_ids}
-        index = columns.index("feature_id")
-        rows = [r for r in rows if (r.split("\t") + [""] * len(columns))[index] in wanted]
+    meta, columns, rows = _tsv_parts(lines, feature_ids)
     shown = rows[offset:offset + limit]
     more = offset + len(shown) < len(rows)
     return {"name": name, "format": "tsv", "meta": meta, "columns": columns, "n_rows": len(rows),

@@ -48,7 +48,7 @@ import time
 
 import anyio
 
-from metabolomix.core import handles, pending_loads, session_state
+from metabolomix.core import handles, output_limits, pending_loads, session_state
 from metabolomix.core.atomic_io import DomainError
 from metabolomix.core.mcp_errors import handle_busy, missing_state, mztab_error, needs_input
 from metabolomix.core.serialization import json_payload
@@ -356,6 +356,17 @@ def queued_behind(handle_id: str | None, job_id: str) -> dict:
                               **({"tool": running["tool"]} if running.get("tool") else {})}}
 
 
+def _limit_output(runner, name: str):
+    """包んだ道具の戻り値に、設定ファイルの表の行数の上限（`[output] max_table_rows`）を掛ける
+    （`core/output_limits.py`。設定が無ければ何も変えない）。どのツールの戻り値もここを通るので、1 か所で足りる。"""
+
+    @functools.wraps(runner)
+    async def limited(**kwargs):
+        return output_limits.apply(name, await runner(**kwargs))
+
+    return limited
+
+
 def install(mcp) -> list[str]:
     """同期の道具をすべて包む（`OWN_WAIT` はワーカースレッドへ、ほかは受付へ）。包んだツール名を返す
     （2 回目は空）。"""
@@ -369,6 +380,7 @@ def install(mcp) -> list[str]:
             takes_handle = (name in SESSION_READERS
                             or "dataset_handle" in inspect.signature(tool.fn).parameters)
             tool.fn = _wrap_call(tool.fn, name, takes_handle=takes_handle)
+        tool.fn = _limit_output(tool.fn, name)
         tool.is_async = True
         wrapped.append(name)
     return sorted(wrapped)

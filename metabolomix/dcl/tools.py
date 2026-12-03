@@ -28,6 +28,7 @@ def dcl_find_msms(precursor_mz: float, file_path: str | None = None,
                   rt_tol: float = 0.2, top_n_peaks: int | None = None,
                   dataset_handle: str | None = None) -> str:
     """precursor m/z（任意で RT）に一致する MS/MS を `.dcl` から引く（注釈の裏取り: 期待フラグメントが出ているか）。
+
     RT を渡すと同じ m/z の別溶出ピークを分けられる。該当なしは `status="not_found"`。
     file_path: 読む `.dcl`。省けば直近のデータセット（か dataset_handle）の `.dcl`（データフォルダは探さない。
         データセットが無ければ missing_state）。
@@ -85,6 +86,7 @@ def dcl_find_msms(precursor_mz: float, file_path: str | None = None,
 def dcl_spot_spectrum(spot_id: int, arf2_path: str | None = None, dcl_file: str | None = None,
                       dataset_handle: str | None = None) -> str:
     """アラインメントのスポット ID で代表 MS/MS（全ピーク）を引く。
+
     `library_match_feature(spot_id=...)` と同じ規則で、`.arf2` の precursor・RT と照らしたアラインメント `.dcl` の
     `dcl[spot_id]` を返す（precursor m/z で引く `dcl_find_msms` と違い、同じ m/z の別スポットを拾わない）。索引の
     崩れは `dcl_precursor_mismatch`、ID が無ければ `spot_not_found`、MS/MS が無ければ `not_found`。mzTab-M の
@@ -127,6 +129,7 @@ _DIAGNOSTIC_COLUMNS = ["spot_id", "label", "kind", "target_mz", "found", "observ
 def dcl_diagnostic_ions(spot_ids: list[int], ions: list[dict], arf2_path: str | None = None,
                         dcl_file: str | None = None, dataset_handle: str | None = None) -> str:
     """スポットの代表 MS/MS に、診断イオン・中性損失があるかを照会する。
+
     spot_ids: アラインメントのスポット ID（mzTab-M の SMF_ID）。1 回 200 件まで。
     ions: 各要素は `{"mz": 184.0733}`（診断イオン）か `{"neutral_loss": 141.0191}`（前駆体からの中性損失）に、
         任意で `label`・`tol`（Da、既定 0.01）・`min_relative_intensity`（最大ピークに対する比、既定 0。中性損失は

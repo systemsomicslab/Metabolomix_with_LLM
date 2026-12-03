@@ -54,6 +54,10 @@ SETTINGS: dict[str, str] = {
     # サーバの振る舞い（同じく環境変数から移した）。
     "server.max_dataset_handles": "int",
     "server.caveat_mode": "text",
+    # 戻り値の大きさ（`core/output_limits.py`。書かなければ今までどおり）。max_table_rows は戻り値の中の表に
+    # 残す行数、max_read_chars は read_report が 1 回に返す表の行の文字数の上限（既定 20,000）。
+    "output.max_table_rows": "int",
+    "output.max_read_chars": "int",
     # 定量（B-3）。`rules` は任意の規則プラグイン（パッケージ msdial_rules のフォルダ。
     # docs/quant-rules-plugin.md）、`adducts` は付加体の採用表（CSV）。
     "quant.rules": "path",
@@ -133,6 +137,24 @@ def config_file_path() -> Path:
     if override:
         return Path(override).expanduser()
     return REPO_ROOT / CONFIG_FILENAME
+
+
+def missing_override_notice() -> str | None:
+    """`LIPIDMIX_CONFIG` が指すファイルが無いときの、起動の時の 1 行（あれば None）。
+
+    指した先に設定ファイルが無いのは誤りではない（worktree とテストは、まだ無い場所を指す）。ただし黙っていると、
+    相対パスで渡した設定がサーバの作業フォルダ基準で解かれて読まれず、記録が元データのフォルダに書かれても
+    気づけない（MALM の評価ハーネスで起きた。2026-11-27）。解いた絶対パスを名指して、標準エラーに書く。
+    """
+    override = (os.environ.get(CONFIG_ENV) or "").strip()
+    if not override:
+        return None
+    path = config_file_path()
+    if path.is_file():
+        return None
+    relative = "" if path.is_absolute() else "相対パスはサーバの作業フォルダ基準で解く。"
+    return (f"{CONFIG_ENV} の指す設定ファイルがありません: {path.resolve()}（{relative}設定なしの既定で動く: "
+            "記録は解析フォルダ配下 reports/、キャッシュとハンドルの記録はそのパスのフォルダの data/）")
 
 
 def _resolve(value: str, base: Path) -> str:

@@ -162,6 +162,7 @@ def open_dataset(*, directory=None, mztab_path=None, job_path=None, pipeline_pat
             {"field": "measure", "adapter": adapter})
 
     input_path = Path(str(raw)).expanduser().resolve()
+    _reject_wrong_entry(kind, input_path)
     key = f"{kind}:{adapter}:{measure}:{allow_incomplete}:{polarity or ''}:{input_path}"
     cached = handles.registry.cached_base(key)
     if cached is not None and _signature(cached[0]) == cached[1]:
@@ -185,6 +186,48 @@ def open_dataset(*, directory=None, mztab_path=None, job_path=None, pipeline_pat
         else:
             handles.registry.put_base(key, base, signature)
     return _copy(base, reused=False)
+
+
+#: MS-DIAL の解析フォルダの出力の拡張子（小文字）。入口の取り違えの案内に使う。
+_FOLDER_OUTPUT_SUFFIXES = (".arf", ".arf2", ".dcl", ".mddata")
+#: 入口 → そのフォルダにあるはずの記録のファイル名。
+_ENTRY_RECORD = {"job_path": "analysis-job.json", "pipeline_path": "pipeline-run.json"}
+
+
+def _has_folder_output(folder: Path) -> bool:
+    try:
+        return any(p.suffix.lower() in _FOLDER_OUTPUT_SUFFIXES for p in folder.iterdir())
+    except OSError:
+        return False
+
+
+def _reject_wrong_entry(kind: str, input_path: Path) -> None:
+    """入口の取り違えを、読み始める前に名指しで断る（どの入口で開き直すかを `details.use` に書く）。
+
+    解析フォルダ（やその `.arf2`）を別の入口の引数で渡す呼び出しが多い（MALM の多段の測定 2026-11: ツールの
+    エラーの半分が load_dataset）。断らないと、`mztab_path` は `.arf2` を文章として読もうとして UnicodeDecodeError で
+    落ち、`job_path` / `pipeline_path` は「記録が見つからない」としか言わない。
+    """
+    if kind == "mztab_path":
+        folder = input_path if input_path.is_dir() else input_path.parent
+        if input_path.is_dir() or input_path.suffix.lower() in _FOLDER_OUTPUT_SUFFIXES:
+            raise DomainError(
+                "DATASET_BAD_REQUEST",
+                "mztab_path は .mzTab ファイルです（渡されたのは"
+                f"{'フォルダ' if input_path.is_dir() else ' ' + input_path.suffix}）。"
+                "MS-DIAL の解析フォルダとその .arf / .arf2 は directory で開きます。",
+                {"field": "mztab_path", "use": "directory", "directory": str(folder)})
+        return
+    record_name = _ENTRY_RECORD.get(kind)
+    if record_name is None or not input_path.is_dir():
+        return
+    if (input_path / record_name).exists() or not _has_folder_output(input_path):
+        return
+    raise DomainError(
+        "DATASET_BAD_REQUEST",
+        f"{kind} のフォルダに {record_name} がありません。このフォルダには MS-DIAL の出力（.arf / .arf2）が"
+        "あるので、解析フォルダとして directory で開きます（polarity は渡さない）。",
+        {"field": kind, "use": "directory", "directory": str(input_path)})
 
 
 def _changed_during_load(started_ns: int, signature: tuple) -> bool:

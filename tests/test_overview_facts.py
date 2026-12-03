@@ -70,6 +70,9 @@ def test_species_facts_counts_verdicts_and_directions():
     first = sec["facts"][0]
     assert first["id"] == "S1" and first["data"]["up"] == 3 and first["data"]["down"] == 1
     assert "仮の向き" in first["text"]
+    # 内訳は、どちらの群が高いのかを群の名前で書く（「上昇・下降」だけだと対照を取り違えたまま読まれる）
+    test_name = rec["engine"]["rows"][0]["test"]
+    assert f"{test_name} が高い 3・{test_name} が低い 1" in first["text"]
     header = sec["top"].splitlines()[0].split("\t")
     assert header == ["contrast_id", "feature_id", "name", "id_evidence", "log2fc", "ci_low", "ci_high", "q"]
     assert len(sec["top"].splitlines()) == 5          # f0〜f2 と仕込んだ f8
