@@ -897,6 +897,72 @@ def test_record_table_has_all_rows_and_columns(ds, tmp_path):
     assert narrow["rows"].splitlines()[1].startswith("f3\t") and "nope" in narrow["notes"][0]
 
 
+def test_record_table_rows_carry_feature_mz_and_rt(ds, tmp_path):
+    """比較の行の表は特徴の位置（アライメントスポットの代表の m/z と RT〔分〕）の列を持つ。位置の無い特徴は空欄。
+    差次的エクスポートの契約の列は変えない（reanalysis-study の issues.md の 2026-12-04）。"""
+    from metabolomix.analysis import compare_table, export_contract
+    from metabolomix.analysis.dataset_export import export_dataset_result
+
+    ds.feature_metadata["f3"].update(mz=760.58512345678, rt=12.34, inchikey="WTJKGGKOPKCXLL-UHFFFAOYSA-N")
+    ds.feature_metadata["f4"].update(mz=500.1, rt=None)
+    out = _cmp(reference_group="C", test_group="T", matrix_id=_pre()["matrix_id"], top_n=1)
+    got, rows = _table(out)
+    assert compare_table.COLUMNS[:4] == ("contrast_id", "feature_id", "mz", "rt")
+    assert got["rows"].splitlines()[0].split("\t") == list(compare_table.COLUMNS)
+    by = {r["feature_id"]: r for r in rows}
+    assert (by["f3"]["mz"], by["f3"]["rt"]) == ("760.5851235", "12.34")      # 有効 10 桁
+    assert (by["f4"]["mz"], by["f4"]["rt"]) == ("500.1", "")
+    assert (by["f0"]["mz"], by["f0"]["rt"]) == ("", "")
+    # 統計の列はずれていない（列名で読む）
+    engine = {r["feature_id"]: r for r in ds.last_differential["engine"]["rows"]}
+    assert float(by["f3"]["log2fc"]) == pytest.approx(engine["f3"]["log2fc"], rel=1e-9)
+    # 列で絞って読める・m/z の範囲は列名で引ける
+    from metabolomix.tools.reports import read_report
+    narrow = json.loads(read_report(analysis_id=out["record"]["record_id"], table="rows",
+                                    feature_ids=["f3"], columns=["feature_id", "mz", "rt", "q"]))
+    assert narrow["rows"].splitlines()[0] == "feature_id\tmz\trt\tq"
+    assert narrow["rows"].splitlines()[1].startswith("f3\t760.5851235\t12.34\t")
+    # F 検定の表と書き出しの契約は変わらない
+    assert "mz" not in compare_table.FTEST_COLUMNS and "rt" not in compare_table.FTEST_COLUMNS
+    assert export_contract.CONTRACT_VERSION == 2
+    assert export_contract.EXPORT_COLUMNS[:15] == export_contract.V1_COLUMNS
+    target = tmp_path / "diff.tsv"
+    info = export_dataset_result(ds, ds.last_differential, target)
+    body = [line for line in target.read_text(encoding="utf-8").splitlines() if not line.startswith("#")]
+    assert body[0].split("\t") == export_contract.EXPORT_COLUMNS and info["n_with_inchikey"] == 1
+    assert len(body[1].split("\t")) == len(export_contract.EXPORT_COLUMNS)
+
+
+def test_record_table_rows_of_a_loaded_folder_carry_the_alignment_mz_and_rt(tmp_path):
+    """解析フォルダから読んだデータセットでは、行の表の `mz`・`rt` はアライメントスポットの代表の値（`.arf2`）。"""
+    from metabolomix.core import handles
+    from metabolomix.tools import handle_tools
+    from tests.msdial_folder_fixtures import write_msdial_folder
+
+    samples = [{"file_id": i, "name": f"s{i}", "class_id": "A" if i < 4 else "B"} for i in range(8)]
+    spots = [{"name": f"PC 3{i}:1", "mz": 700.0 + i * 10,
+              "heights": [100.0 + i * 5 + j * 3 + (40.0 if j >= 4 and i % 2 == 0 else 0.0) for j in range(8)]}
+             for i in range(6)]
+    write_msdial_folder(tmp_path, spots=spots, samples=samples)
+    loaded = json.loads(handle_tools.load_dataset(directory=str(tmp_path), library="none"))
+    assert loaded["status"] == "success", loaded
+    hid = loaded["dataset_handle"]
+    try:
+        out = _cmp(reference_group="A", test_group="B", dataset_handle=hid)
+        from metabolomix.tools.reports import read_report
+        got = json.loads(read_report(analysis_id=out["record"]["record_id"], table="rows", dataset_handle=hid,
+                                     columns=["feature_id", "mz", "rt"]))
+        lines = got["rows"].splitlines()
+        assert lines[0] == "feature_id	mz	rt" and len(lines) == 7
+        metadata = handles.registry.get(hid).dataset.feature_metadata
+        for line in lines[1:]:
+            fid, mz, rt = line.split("	")
+            assert float(mz) == pytest.approx(metadata[fid]["mz"]) == pytest.approx(700.0 + int(fid) * 10)
+            assert float(rt) == pytest.approx(metadata[fid]["rt"])
+    finally:
+        handles.registry.close(hid)
+
+
 def test_record_table_has_ftests_for_multi_group(tmp_path):
     _install(_ds(groups=("C", "T", "U")), tmp_path)
     out = _cmp(groups=["C", "T", "U"], matrix_id=_pre()["matrix_id"])

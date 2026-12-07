@@ -5,7 +5,9 @@
 あちらの列・版は変えない。こちらは比較の行（`stats-compare.v1` の `rows`）をそのまま全列で、同定の列を
 添えて書く:
 
-- `rows`: 列は `COLUMNS`（対比 × 特徴。行の順はエンジンの行の順）。
+- `rows`: 列は `COLUMNS`（対比 × 特徴。行の順はエンジンの行の順）。`feature_id` の次に特徴の位置の列 `mz`・`rt`
+  （`POSITION_COLUMNS`。アライメントスポットの代表の m/z と RT〔分〕＝`feature_metadata` の値。差次的エクスポートの `mz`・`rt` と
+  同じ出どころ。位置を持たない行〔外部の行列・クラスの集計〕は空欄）。行の表を読む側は列名で読む（位置で読まない）。
 - `ftests`: 多群の omnibus F と要因の F（主効果・交互作用。`stats-compare.v1` の `omnibus` / `factorial`）があるときだけ。
   列は `FTEST_COLUMNS`（`kind` = `omnibus` / `factorial`、`effect` は要因の効果の名前（`group` / `group:B` など）で、
   omnibus では空）。
@@ -25,11 +27,13 @@ MCP・セッションには依存しない（`ds` と比較の結果を受け取
 """
 from __future__ import annotations
 
+import numbers
+
 from metabolomix.analysis import identity_evidence
 from metabolomix.analysis.stats_records import RecordTable, tsv_table
 
-__all__ = ["COLUMNS", "FTEST_COLUMNS", "IDENTITY_COLUMNS", "STAT_COLUMNS", "compare_meta", "identity_of",
-           "normalization_of", "record_tables"]
+__all__ = ["COLUMNS", "FTEST_COLUMNS", "IDENTITY_COLUMNS", "POSITION_COLUMNS", "STAT_COLUMNS", "compare_meta",
+           "identity_of", "normalization_of", "position_of", "record_tables"]
 
 IDENTITY_COLUMNS = ("name", "ontology", "inchikey", "id_evidence", "annotation_source",
                     "msms_assigned", "msi_level")
@@ -41,7 +45,9 @@ STAT_COLUMNS = ("reference", "test", "status", "reason", "effect_kind", "n_refer
                  "ci_unavailable_reason", "rules_out_up_fc", "rules_out_down_fc", "auc",
                  "statistic", "df", "p", "in_bh_population", "q", "q_interpretation", "bh_population", "bh_n",
                  "presence_p", "presence_q", "presence_verdict", "verdict", "verdict_reason")
-COLUMNS = ("contrast_id", "feature_id", *IDENTITY_COLUMNS, *STAT_COLUMNS)
+#: 特徴の位置の列（アライメントスポットの代表の m/z と RT〔分〕。`rows` だけが持つ）。
+POSITION_COLUMNS = ("mz", "rt")
+COLUMNS = ("contrast_id", "feature_id", *POSITION_COLUMNS, *IDENTITY_COLUMNS, *STAT_COLUMNS)
 FTEST_COLUMNS = ("kind", "effect", "feature_id", "name", "id_evidence", "f", "df1", "df2", "f_p", "f_q")
 
 
@@ -60,6 +66,19 @@ def identity_of(ds, fid: str) -> dict:
             "annotation_source": meta.get("annotation_source") or "",
             "msms_assigned": meta.get("msms_assigned"),
             "msi_level": ident.get("msi_level")}
+
+
+def _number(value) -> float | None:
+    """数（numpy のスカラーも）だけを float にする。真偽・文字列・None は None。"""
+    if isinstance(value, bool) or not isinstance(value, numbers.Real):
+        return None
+    return float(value)
+
+
+def position_of(ds, fid: str) -> dict:
+    """特徴 1 つの位置の列（`POSITION_COLUMNS`）: アライメントスポットの代表の m/z と RT（分）。無ければ None（表では空欄）。"""
+    meta = (getattr(ds, "feature_metadata", None) or {}).get(fid) or {}
+    return {"mz": _number(meta.get("mz")), "rt": _number(meta.get("rt"))}
 
 
 def _step(steps, name: str) -> dict | None:
@@ -139,7 +158,14 @@ def record_tables(ds, engine: dict, *, steps=None, prefix: str | None = None) ->
         return cache[fid]
 
     meta = compare_meta(engine, steps)
-    rows = [{**r, **ident(r["feature_id"])} for r in engine["rows"]]
+    position: dict[str, dict] = {}
+
+    def where(fid):
+        if fid not in position:
+            position[fid] = position_of(ds, fid)
+        return position[fid]
+
+    rows = [{**r, **ident(r["feature_id"]), **where(r["feature_id"])} for r in engine["rows"]]
     out = [tsv_table(prefix or "rows", COLUMNS, rows, meta=meta)]
     ftests = _ftest_rows(engine, ident)
     if ftests:

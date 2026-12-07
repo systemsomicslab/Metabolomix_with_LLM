@@ -787,7 +787,8 @@ def dataset_compare(
     verdict_reason=quantity_not_judgeable）、効果は検出の比較（detected_* / n_units_* と Fisher の presence_q。上位は presence_top）。
     対比ごとの verdict_reasons が判定の理由ごとの件数、changed_direction が changed の向きの件数（up = test が高い）。
     `reports/stats/` に記録を 1 件追記し、その隣に全特徴 × 全対比の全列の表 `rows`（統計量・df・CI・SE・群ごとの n・検出と
-    埋め値の個体の数・補正の母集団に入ったか・同定の列。前提の行に正規化と補正の母集団）と、F 検定があれば `ftests` を書く
+    埋め値の個体の数・補正の母集団に入ったか・同定の列・特徴の `mz` と `rt`〔分。アライメントスポットの代表の値〕。前提の行に
+    正規化と補正の母集団）と、F 検定があれば `ftests` を書く
     （`read_report(analysis_id=record.record_id, table="rows")` で読み戻す。書けないときは record.written=false。比較は成功）。
     戻り値の先頭は `ruled_out_change`（対比ごとの「この比較で否定できる変化の大きさ」の分布。changed と判定しなかった検定した行の
     rules_out_up_fc = 2^ci_high・rules_out_down_fc = 2^-ci_low の大きい方の分位点と、同等の幅を下回る行の数。changed の行は
