@@ -5,9 +5,10 @@
 正規化して呼び、戻り値を小さくするだけ。どのツールも `dataset_handle` を受け、省略時は
 対話のセッションのデータセットを読む（書き換えない）。
 
-統計を出すツール（`dataset_analysis_run`・`dataset_novel_candidates`・`dataset_mass_accuracy`）は呼ぶたびに
-`reports/stats/` へ記録を 1 件書き、その隣に全行の表（と結果の全量の JSON `result`）を書く。戻り値の行が上限を
-超えるときは断らず、先頭の行と `truncated`・全件数を返す（全行は `read_report(analysis_id=<record_id>, table=...)`）。
+統計を出すツール（`dataset_analysis_run`・`dataset_novel_candidates`・`dataset_mass_accuracy`）と、報告の数字の出どころになる
+`dataset_claim_evidence`・`dataset_sample_peaks` は呼ぶたびに `reports/stats/` へ記録を 1 件書き、その隣に全行の表（と結果の
+全量の JSON `result`）を書く。戻り値の行が上限を超えるときは断らず、先頭の行と `truncated`・全件数を返す（全行は
+`read_report(analysis_id=<record_id>, table=...)`）。
 ほかのツールの大きな結果は `output_path` に JSON（キーの順を固定。長い辞書とリストは要素ごとに改行して、
 行の範囲で読める）で書き、要約だけを返す。同じ spec・同じ入力なら同じファイルになる。
 """
@@ -556,7 +557,8 @@ def _write_run_record(holder, spec, result: dict, returned: dict, tables=()) -> 
 
 
 def _write_tool_record(holder, ds, step: str, settings: dict, summary: dict, tables) -> dict:
-    """`dataset_mass_accuracy`・`dataset_novel_candidates` の記録（ハンドルの身元とデータの指紋・設定・戻り値と表）。"""
+    """`dataset_mass_accuracy`・`dataset_novel_candidates`・`dataset_claim_evidence`・`dataset_sample_peaks` の記録
+    （ハンドルの身元とデータの指紋・設定・戻り値と表）。書けないときは `{"written": False, "reason"}`。"""
     from metabolomix.analysis import stats_records
     from metabolomix.analysis.result_state import dataset_fingerprint
     from metabolomix.core import mcp_core
@@ -955,25 +957,29 @@ def _peak_cell(value) -> str | None:
     return str(round(value, 6)) if math.isfinite(value) else None
 
 
-# output_path を渡せばそのパスへ TSV を書く（既存のファイルは置き換える）ので読み取り専用ではない。
-# 同じ引数なら同じ内容 → 冪等（ほかの output_path を持つ再解析のツールと同じ）。
+# 呼ぶたびに reports/stats/ へ記録と全行の表を 1 件足す（非冪等。dataset_mass_accuracy と同じ）。output_path を渡せば
+# そのパスへも TSV を書く（既存のファイルは置き換える）。
 @mcp.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False,
-                                      idempotentHint=True),
+                                      idempotentHint=False),
           structured_output=False)
 def dataset_sample_peaks(feature_ids: list[str | int], dataset_handle: str | None = None,
                          output_path: str | None = None) -> str:
     """特徴 × 試料ごとのピークの `rt`・`mz`・`height`・`detected` を返す。割れた 2 スポットが 1 つの物質か、RT のドリフトを
-    試料ごとに見るための読み取り。統計の記録は書かない。この値で群を比べるなら、`dataset_analysis_run`（記録が残る）で回す。
+    試料ごとに見るための読み取り。全行の表は呼ぶたびに統計の記録に残る（戻り値の `record`）。検定はしないので、この値で
+    群を比べるなら `dataset_analysis_run`（検定の記録が残る）で回す。
 
     feature_ids: 特徴 ID（int でも str でもよい。`str()` に直す。重複は 1 つ）。知らない ID は `DATASET_BAD_REQUEST`
         （details の `unknown`）。
     dataset_handle: ハンドルのデータセット。省略時は対話のセッション。
-    output_path: 全量の TSV をここへ書き（既存のファイルは置き換える）、要約（`n_rows`・`n_features`・`n_samples`・
-        `output_path`・`sha256`）だけを返す。省けばファイルを書かない。
+    output_path: 全量の TSV の写しをここへも書き（既存のファイルは置き換える）、要約（`n_rows`・`n_features`・`n_samples`・
+        `output_path`・`sha256`・`record`）だけを返す。省けばこのファイルは書かない（記録と表 `rows` はどちらでも書く）。
 
+    記録: 呼ぶたびに `reports/stats/` へ記録（step `sample_peaks`）を 1 件書き、その隣に全行の表 `rows`（戻り値と同じ列・同じ値。
+    `truncated` で切る前の全行）を書く（`read_report(analysis_id=record.record_id, table="rows")`）。この値から自分で計算した
+    数字を報告に書くときは、その `record_id` を添える（書けなければ `record.written=false` で、値は返る）。
     行（列 `feature_id, sample, rt, mz, height, detected`）は依頼の特徴の順 × データセットの試料の順の TSV（`rows` の文字列）。
     戻り値に載せるのは 1,000 行まで。超えれば断らず、先頭の特徴から特徴ごとにそろえて載せ、`truncated: true`・`n_rows`（全件）・
-    `n_rows_shown`・`n_features_shown` を返す。試料ごとの RT の無いデータセット（隣の `.arf` と照合できなかった mzTab-M〔照合は
+    `n_rows_shown`・`n_features_shown` を返す（全行は記録の表 `rows`）。試料ごとの RT の無いデータセット（隣の `.arf` と照合できなかった mzTab-M〔照合は
     `summary` の検出状態の行〕・統合などで作り直したもの）は `DATASET_BAD_REQUEST`（`directory` / `job_path` / `pipeline_path` で解析フォルダを読む）。
     列の意味は `docs_read(topic="reanalysis", section="特徴どうしの関係")` の 6.1。
     """
@@ -1004,12 +1010,9 @@ def dataset_sample_peaks(feature_ids: list[str | int], dataset_handle: str | Non
     mz_cells = getattr(ds, "per_sample_mz", None) or {}
     n_samples = len(ds.sample_names)
     n_rows = len(wanted) * n_samples
-    shown = wanted
-    if output_path is None and n_rows > MAX_SAMPLE_PEAK_INLINE_ROWS:
-        # 特徴ごとにそろえて載せる（1 つの特徴の試料を途中で切らない。試料が上限を超えるときだけ切る）
-        shown = wanted[:max(1, MAX_SAMPLE_PEAK_INLINE_ROWS // max(1, n_samples))]
+    # 全行を作る（記録の表と output_path に書く）。戻り値に載せるのは上限まで
     rows = []
-    for fid in shown:
+    for fid in wanted:
         i = row_of[fid]
         cells = mz_cells.get(fid, {})
         for j, sample in enumerate(ds.sample_names):
@@ -1019,29 +1022,42 @@ def dataset_sample_peaks(feature_ids: list[str | int], dataset_handle: str | Non
                          "rt": _peak_cell(rt_matrix[i, j]), "mz": _peak_cell(mz),
                          "height": _peak_cell(matrix[i, j]),
                          "detected": "true" if detected else "false"})
-    if output_path is None:
-        rows = rows[:MAX_SAMPLE_PEAK_INLINE_ROWS]
+    from metabolomix.analysis.stats_records import tsv_table
     from metabolomix.arf2.reader import format_spots_as_table
 
-    table = format_spots_as_table(rows, columns=list(SAMPLE_PEAK_COLUMNS))
     summary = {"status": "success", "n_features": len(wanted), "n_samples": n_samples,
                "n_rows": n_rows}
     if output_path is None:
-        payload = {**summary, "truncated": len(rows) < n_rows, "rows": table}
+        n_features_shown = len(wanted)
+        if n_rows > MAX_SAMPLE_PEAK_INLINE_ROWS:
+            # 特徴ごとにそろえて載せる（1 つの特徴の試料を途中で切らない。試料が上限を超えるときだけ切る）
+            n_features_shown = max(1, MAX_SAMPLE_PEAK_INLINE_ROWS // max(1, n_samples))
+        shown = rows[:min(n_features_shown * n_samples, MAX_SAMPLE_PEAK_INLINE_ROWS)]
+        payload = {**summary, "truncated": len(shown) < n_rows,
+                   "rows": format_spots_as_table(shown, columns=list(SAMPLE_PEAK_COLUMNS))}
         if payload["truncated"]:
             payload.update(
-                n_rows_shown=len(rows), n_features_shown=len(shown),
+                n_rows_shown=len(shown), n_features_shown=n_features_shown,
                 notes=[f"行（特徴 × 試料）が {MAX_SAMPLE_PEAK_INLINE_ROWS} を超える（{len(wanted)} 特徴 × "
-                       f"{n_samples} 試料 = {n_rows} 行）ので、先頭の {len(shown)} 特徴の {len(rows)} 行だけを"
-                       "載せた。全量は output_path を指定してファイルに書く（残りの特徴を分けて呼んでもよい）。"])
-        return json_payload(payload)
-    try:
-        data = table.encode("utf-8")
-        atomic_write_bytes(Path(output_path), data)
-    except DomainError as exc:
-        return mztab_error(exc.code, exc.message, exc.details or None)
-    return json_payload({**summary, "output_path": str(Path(output_path).resolve()),
-                         "sha256": hashlib.sha256(data).hexdigest()})
+                       f"{n_samples} 試料 = {n_rows} 行）ので、先頭の {n_features_shown} 特徴の {len(shown)} 行だけを"
+                       "載せた。全行は記録の表（read_report(analysis_id=record.record_id, table=\"rows\")）にある"
+                       "（output_path を渡せばファイルにも書く）。"])
+    else:
+        try:
+            data = format_spots_as_table(rows, columns=list(SAMPLE_PEAK_COLUMNS)).encode("utf-8")
+            atomic_write_bytes(Path(output_path), data)
+        except DomainError as exc:
+            return mztab_error(exc.code, exc.message, exc.details or None)
+        payload = {**summary, "output_path": str(Path(output_path).resolve()),
+                   "sha256": hashlib.sha256(data).hexdigest()}
+    # 統計の記録（全行は表 rows。値は戻り値と同じ文字列なので、報告の数字とそのまま照らせる）
+    record = _write_tool_record(
+        holder, ds, "sample_peaks", {"feature_ids": wanted},
+        {k: v for k, v in payload.items() if k != "rows"},
+        [tsv_table("rows", SAMPLE_PEAK_COLUMNS, rows,
+                   meta={"n_features": len(wanted), "n_samples": n_samples,
+                         "detection_available": mask is not None})])
+    return json_payload({**payload, "record": record})
 
 
 # ---------- 証拠の束 ----------

@@ -46,7 +46,7 @@ def write_report(
         （`dataset_preprocess`・`dataset_compare`・`dataset_pca`・`dataset_analysis_run` の戻り値の `record`。
         `reports/stats/` に残る）か出力のファイルの名前を添える。読み手はそれで数字を辿り、計算し直す。群の分け直し・
         試料の除外・層別・順位検定・個体ごとの比は `dataset_analysis_run` の spec で回せば記録が残る。試料ごとの値
-        （`dataset_sample_peaks` など）から自分で計算した数字は、そう書く。
+        （`dataset_sample_peaks`。値の表は記録に残る）から自分で計算した数字は、そう書いて、その記録の ID を添える。
         「検出されない」は「無い」ではない: 参照のスペクトルが無い、異性体が決まらない、質量や RT の窓の外、処理の
         絞り込み（メソッドの `N percent detected in one group`・`Peak count filter`、`dataset_preprocess` の検出率）で
         落ちた、がありうる。不在を結論にするなら、絞り込みを緩めて確かめる（`pipeline_run` の
@@ -107,7 +107,7 @@ def read_report(analysis_id: str | None = None, dataset_handle: str | None = Non
     analysis_id: レポートの ID か、統計の記録の ID（`s_…`。統計のツールの戻り値の `record.record_id`）。記録の ID なら、
         table を省くと記録（設定・要約・表の一覧 `tables`）を、table を渡すとその表の行（TSV。先頭の前提の行は `meta`）を返す。
     table: 記録の表の名前（`tables` のキー。比較は `rows` / `ftests`、前処理は `features`、PCA は `scores` / `loadings`、
-        `dataset_analysis_run` は解析 ID ごとの表と全量の JSON `result`、質量精度と候補は `rows`）。列の意味は
+        `dataset_analysis_run` は解析 ID ごとの表と全量の JSON `result`、質量精度・候補・試料ごとのピークは `rows`）。列の意味は
         `docs_read(topic="dataset", section="統計の記録")`。
     offset / limit: 表の行の範囲（既定 0 から 50 行。上限 500 で、超える値は 500 に下げて notes に書く）。続きは
         `next_offset` から。JSON の表は行（改行）の範囲。行の文字数が上限（既定 20,000 字。設定ファイルの

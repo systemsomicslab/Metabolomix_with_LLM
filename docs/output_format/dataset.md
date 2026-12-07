@@ -290,7 +290,7 @@ subject_source, groups: {群: 個体数}, quant, steps, warnings, record, next}`
 - `record` は `reports/stats/` への記録 1 件（`{written: true, record_id, path, tables}`。`tables` は記録の隣に書いた全行の表の
   名前と行数で、前処理は全特徴の表 `features`）。書けなければ `{written: false, reason}` で、前処理は成功している。記録は追記専用
   （`lipidmix.stats-record.v1`: `step` は `preprocess` / `compare` / `pca` / `overview` / `analysis_run`〔`dataset_analysis_run`。
-  `reanalysis.md` §2〕/ `mass_accuracy` / `novel_candidates` / `claim_evidence`、`inputs`・`parent_ids`・`settings`・`summary`・`tables`）で、比較・PCA の
+  `reanalysis.md` §2〕/ `mass_accuracy` / `novel_candidates` / `claim_evidence` / `sample_peaks`、`inputs`・`parent_ids`・`settings`・`summary`・`tables`）で、比較・PCA の
   記録は前処理の記録を `parent_ids` に持つ。表の列と読み戻し方は「統計の記録と全行の表」の節。`server` は計算したサーバの版（起動の時に 1 度だけ測った `label`〔`0.1.0+<短縮 SHA>`、
   未コミットの変更があれば `.dirty`〕・`commit`・`dirty`・`checkout`〔作業ツリーのフォルダ名〕）で、`dataset_status` の
   `server_version` と同じ値。
@@ -990,10 +990,12 @@ ci_high verdict_total clr_log2fc verdict_clr` の TSV（`changed` と `unchanged
 ## 統計の記録と全行の表（`reports/stats/`。`read_report` で読み戻す）
 
 統計を出すツール（`dataset_preprocess`・`dataset_compare`・`dataset_pca`・`dataset_overview`〔`load_dataset(overview=True)` も〕・
-`dataset_analysis_run`・`dataset_mass_accuracy`・`dataset_novel_candidates`）は、呼ぶたびに `reports/stats/<record_id>.json` へ記録を
+`dataset_analysis_run`・`dataset_mass_accuracy`・`dataset_novel_candidates`）と、報告の数字の出どころになる
+`dataset_claim_evidence`・`dataset_sample_peaks`（統計の計算ではない）は、呼ぶたびに `reports/stats/<record_id>.json` へ記録を
 1 件書き、その隣に**全行の表**を書く（`<record_id>.<表の名前>.tsv`、結果の全量の JSON は `.json`）。戻り値の上位の表・先頭の行は
-要約で、確かめに使う数はいつも記録の表から読む（mzTab-M や `.arf` から計算し直さない）。`output_path` の引数は無い（統計のツールは
-任意の場所に書かない。チャットはそのファイルを読めない）。
+要約で、確かめに使う数はいつも記録の表から読む（mzTab-M や `.arf` から計算し直さない）。統計のツールに `output_path` の引数は
+無い（任意の場所に書かない。チャットはそのファイルを読めない。`dataset_claim_evidence`・`dataset_sample_peaks` の `output_path` は
+写しの書き先で、記録はどちらでも書く）。
 
 - **記録**（`lipidmix.stats-record.v1`）: `record_id`（`s_<UTC 時刻>_<乱数 8 桁>`。記録のタグ付きのハンドルなら末尾に `_<タグ>`）・
   `tag`（記録のタグ。タグの無い記録には欄が無い）・`step`・`created_at`・`server`（計算した
@@ -1033,6 +1035,7 @@ ci_high verdict_total clr_log2fc verdict_clr` の TSV（`changed` と `unchanged
 | `analysis_run` | `result`（JSON）と解析 ID ごとの表 | 結果の全量 / 解析の全行 | v2 の compare は上の `rows` と同じ列、composition は `<解析 ID>.clr` / `<解析 ID>.absolute`（`contrast_id feature_id` ＋比較の行の欄＋`n_members n_judgeable_members member_detection_by_cell`。`feature_id` はクラス。後ろの 3 列の意味は `reanalysis.md` §2 の stats-composition.v1）。v1 は `feature_id name id_evidence` ＋ v1 の行の欄（`reanalysis.md` §2。外部の行列は同定の列が空欄）。pca・plsda・correlate・集約の全量は `result` |
 | `mass_accuracy` | `rows` | SME の同定 | `feature_id name id_evidence inchikey adduct theoretical_mz mz ppm`（`name` は SME の候補の名前） |
 | `novel_candidates` | `rows` / `result`（JSON） | 候補 | 戻り値の行の列に `id_evidence` を足したもの / 結果の全量（規則・`rule_hash` つき） |
+| `sample_peaks` | `rows` | 依頼の特徴 × 全試料（戻り値を `truncated` で切る前の全行） | `feature_id sample rt mz height detected`。値は `dataset_sample_peaks` の戻り値と同じ文字列（数は小数 6 桁まで、gap-fill の `mz` は空欄。`reanalysis.md` §6.1）。前提に `n_features`・`n_samples`・`detection_available` |
 | `claim_evidence` | `bundle`（JSON） | 主張 1 つ | 証拠の束（claim-evidence.v1）の全量（`reanalysis.md` §7。`output_path` を渡せば同じ JSON の写しもそこへ書く） |
 
 `dataset_export_differential` の契約の列（§11.4。別リポジトリとの契約）とは別物で、あちらの列・版は変えない。

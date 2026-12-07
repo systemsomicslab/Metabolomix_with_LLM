@@ -76,8 +76,8 @@ EXPECTED_ANNOTATIONS = {
     "dataset_claim_evidence": LOCAL_WRITE_APPEND,      # 呼ぶたびに統計の記録を 1 件書く（PM レビューの 19）
     "dataset_novel_candidates": LOCAL_WRITE_APPEND,
     "dataset_alignment_qc": LOCAL_WRITE,
-    # output_path を渡したときだけ TSV を書く（既存のファイルを置き換える。同じ引数なら同じ内容）。
-    "dataset_sample_peaks": LOCAL_WRITE,
+    # 呼ぶたびに統計の記録（step sample_peaks）と全行の表を 1 件書く → 非冪等。output_path を渡せば TSV の写しも書く。
+    "dataset_sample_peaks": LOCAL_WRITE_APPEND,
     # 定量: preview は読むだけ。apply / merge / select は呼ぶたびに新しい記録とハンドルを足す（追記）。
     "dataset_quant_preview": READ_ONLY,
     "dataset_quant_apply": LOCAL_WRITE_APPEND,
