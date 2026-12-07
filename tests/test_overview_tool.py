@@ -741,7 +741,7 @@ def test_overview_cap_note_points_to_a_recovery_path_that_exists(tmp_path):
     single = _ov(top_n=30)
     assert "compare" not in single["result_ids"]
     assert single["notes"] == ["top_n=30 は上限の 20 に下げた（戻り値を肥大させない）。"]
-    assert "tables" not in single["record"]               # 比較を回していないので表も無い
+    assert set(single["record"]["tables"]) == {"scores", "loadings"}   # 比較を回していないので PCA の表だけ
 
     _install(_ds(groups=("C", "T", "U"), per_group=5), tmp_path)
     multi = _ov(top_n=30)
@@ -749,7 +749,7 @@ def test_overview_cap_note_points_to_a_recovery_path_that_exists(tmp_path):
     (note,) = multi["notes"]
     assert 'table="ftests"' in note and "f_q" in note and "read_report" in note
     assert "dataset_export_differential" not in note
-    assert set(multi["record"]["tables"]) == {"rows", "ftests", "sensitivity"}
+    assert set(multi["record"]["tables"]) == {"rows", "ftests", "sensitivity", "scores", "loadings"}
 
 
 def test_overview_record_ftests_are_the_overview_f_ranking(tmp_path):
@@ -774,6 +774,44 @@ def test_overview_record_ftests_are_the_overview_f_ranking(tmp_path):
     for fid, q in want.items():
         assert table[fid] == pytest.approx(q, rel=1e-8, abs=1e-300)
     assert got["meta"]["matrix_id"] != pre["matrix_id"]
+
+
+def test_overview_record_has_the_pca_tables_in_the_shape_of_dataset_pca(tmp_path):
+    """概観の記録は中の PCA のスコア・ローディングの表を持つ（単独の dataset_pca の記録と同じ表。reanalysis-study の
+    issues.md の 2026-11-30: 報告の PC の座標を記録と照らせなかった）。"""
+    from metabolomix.tools.reports import read_report
+    from metabolomix.tools.stats_tools import dataset_pca
+    from tests.stats_record_helpers import table_rows
+
+    ds = _install(_ds(), tmp_path)
+    out = _ov()
+    assert set(out["record"]["tables"]) == {"rows", "sensitivity", "scores", "loadings"}
+    engine = ds.results[out["result_ids"]["pca"]]["engine"]
+    meta, scores = table_rows(out, "scores")
+    pcs = [f"PC{k + 1}" for k in range(len(engine["explained_variance_ratio"]))]
+    assert list(scores[0]) == ["unit_id", "set", "group", *pcs]
+    fit = [r for r in scores if r["set"] == "fit"]
+    qc = [r for r in scores if r["set"] == "qc_projected"]
+    assert [r["unit_id"] for r in fit] == list(engine["unit_ids"]) and {r["group"] for r in fit} == {"C", "T"}
+    assert [r["unit_id"] for r in qc] == list(engine["qc_ids"]) and {r["group"] for r in qc} == {"QC"}
+    for row, want in zip(fit + qc, [*engine["scores"]["units"], *engine["scores"]["qc"]]):
+        assert [float(row[pc]) for pc in pcs] == pytest.approx(list(want), rel=1e-9, abs=1e-12)
+    assert meta["step"] == "overview" and meta["record_id"] == out["record"]["record_id"]
+    assert meta["matrix_id"] == engine["matrix_id"]
+    assert json.loads("[" + meta["explained_variance_ratio"] + "]") == pytest.approx(engine["explained_variance_ratio"])
+    # read_report で読める
+    back = json.loads(read_report(analysis_id=out["record"]["record_id"], table="scores", limit=500))
+    assert back["step"] == "overview" and back["n_rows"] == len(scores)
+    # 単独の dataset_pca（同じ行列・既定の設定）の記録の表と、列も値も同じ
+    alone = json.loads(dataset_pca(matrix_id=engine["matrix_id"]))
+    assert alone["status"] == "success", alone
+    for name in ("scores", "loadings"):
+        alone_meta, alone_rows = table_rows(alone, name)
+        got_meta, got_rows = table_rows(out, name)
+        assert got_rows == alone_rows and got_rows
+        drop = ("record_id", "step")
+        assert ({k: v for k, v in got_meta.items() if k not in drop}
+                == {k: v for k, v in alone_meta.items() if k not in drop})
 
 
 def _block_ds(*, replicate=True, subject=False, seed=0):

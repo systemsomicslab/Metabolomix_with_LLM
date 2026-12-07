@@ -986,6 +986,8 @@ ci_high verdict_total clr_log2fc verdict_clr` の TSV（`changed` と `unchanged
 （`result_ids=["<result_id>#<contrast_id>"]` と名指しすれば引ける）。同じ比較を先に `dataset_compare` で回していれば、その記録に印は
 付けない。概観そのものは `ds.results[overview_id]`（`kind: "overview"`）。記録は解析フォルダの `reports/stats/` に、既定の前処理と
 概観の 2 件（概観の記録は前処理の記録を親に持つ。どちらも全行の表を隣に持つ）。書き先が無ければ書かずに成功する。
+概観の記録の表は、中の比較の `rows`（多群は `ftests` も）・`sensitivity` と、中の PCA の `scores`・`loadings`（`dataset_pca` の
+記録と同じ形。全体の段の PC の座標・寄与率の出どころ。PCA が計算できなかった概観には無い）。
 
 ## 統計の記録と全行の表（`reports/stats/`。`read_report` で読み戻す）
 
@@ -1031,7 +1033,7 @@ ci_high verdict_total clr_log2fc verdict_clr` の TSV（`changed` と `unchanged
 | `compare`・`overview` | `sensitivity` | 全特徴 × 全対比 | `contrast_id feature_id name id_evidence kind call_<方法>… log2fc_<方法>… q_<方法>…`（方法は前提の `methods`。先頭が使った正規化）。`kind` は判定の入れ替わり（`reversed` / `lost` / `gained`、無ければ空欄）。前提に `used`・`methods`・`not_computed` |
 | `compare` | `signal_groups` / `signal_group_sums`（同じ信号の組があるときだけ） | 全組の中のスポット / 全組 × 全対比 | `signal_group rank feature_id same_signal mz rt name id_evidence signal_share n_detected kinds` / `signal_group contrast_id n_members dominant_feature_id log2fc_sum q_sum verdict_sum log2fc_dominant q_dominant verdict_dominant`（`mztab` トピック 13.8）。前提に `schema`・`rt_overlap_min` |
 | 同上（F があるとき） | `ftests`（`analysis_run` は `<解析 ID>.ftests`） | omnibus と要因の効果 × 特徴 | `kind effect feature_id name id_evidence f df1 df2 f_p f_q`。`kind` は `omnibus` / `factorial`。`df2` が `inf` なのは事前分布の自由度が ∞ のとき（χ²(df1)/df1 の極限）、空欄は F を計算していない行 |
-| `pca` | `scores` / `loadings` | 個体（`set` = `fit`）と投影した QC（`qc_projected`）/ 軸に使った特徴 | `unit_id set group PC1 …` / `feature_id name id_evidence PC1 …`。前提に `scaling`・`imputation`・`explained_variance_ratio` |
+| `pca`・`overview`（中の PCA） | `scores` / `loadings` | 個体（`set` = `fit`）と投影した QC（`qc_projected`）/ 軸に使った特徴 | `unit_id set group PC1 …` / `feature_id name id_evidence PC1 …`。前提に `matrix_id`・`scaling`・`imputation`・`explained_variance_ratio`。概観の記録の表は中の PCA（`settings.result_ids.pca`。既定の前処理の行列）のもので、単独の `dataset_pca` の記録とは別の計算 |
 | `analysis_run` | `result`（JSON）と解析 ID ごとの表 | 結果の全量 / 解析の全行 | v2 の compare は上の `rows` と同じ列、composition は `<解析 ID>.clr` / `<解析 ID>.absolute`（`contrast_id feature_id` ＋比較の行の欄＋`n_members n_judgeable_members member_detection_by_cell`。`feature_id` はクラス。後ろの 3 列の意味は `reanalysis.md` §2 の stats-composition.v1）。v1 は `feature_id name id_evidence` ＋ v1 の行の欄（`reanalysis.md` §2。外部の行列は同定の列が空欄）。pca・plsda・correlate・集約の全量は `result` |
 | `mass_accuracy` | `rows` | SME の同定 | `feature_id name id_evidence inchikey adduct theoretical_mz mz ppm`（`name` は SME の候補の名前） |
 | `novel_candidates` | `rows` / `result`（JSON） | 候補 | 戻り値の行の列に `id_evidence` を足したもの / 結果の全量（規則・`rule_hash` つき） |

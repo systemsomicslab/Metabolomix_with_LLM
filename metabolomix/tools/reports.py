@@ -106,7 +106,7 @@ def read_report(analysis_id: str | None = None, dataset_handle: str | None = Non
 
     analysis_id: レポートの ID か、統計の記録の ID（`s_…`。統計のツールの戻り値の `record.record_id`）。記録の ID なら、
         table を省くと記録（設定・要約・表の一覧 `tables`）を、table を渡すとその表の行（TSV。先頭の前提の行は `meta`）を返す。
-    table: 記録の表の名前（`tables` のキー。比較は `rows` / `ftests`、前処理は `features`、PCA は `scores` / `loadings`、
+    table: 記録の表の名前（`tables` のキー。比較は `rows` / `ftests`、前処理は `features`、PCA は `scores` / `loadings`、概観は中の比較と PCA のその表、
         `dataset_analysis_run` は解析 ID ごとの表と全量の JSON `result`、質量精度・候補・試料ごとのピークは `rows`）。列の意味は
         `docs_read(topic="dataset", section="統計の記録")`。
     offset / limit: 表の行の範囲（既定 0 から 50 行。上限 500 で、超える値は 500 に下げて notes に書く）。続きは

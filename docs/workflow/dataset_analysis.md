@@ -170,7 +170,7 @@ QC/blank/unknown/standard・`include=false` を比較群に混ぜない。
 比較と PCA は `make_current=False` で `ds.results` に置き、直近（`last_differential` / `last_pca`）は動かさない。事実の組み立ては
 `analysis/overview.py`（手順 6・11・19・21〜24）。概観は `ds.results[ovw_…]`（`kind="overview"`、手順 25）と `reports/stats/`
 （step=overview、親は前処理の記録、手順 26。比較を回したら中の比較の全行の表 `rows` / `ftests` を `compare_table.record_tables()`
-で隣に書く）に残す。`top_n` を上限に下げたときの注記は `tools/overview_tools.py` の `_cap_note()`（全行は記録の表で、多群なら
+で、PCA が計算できたら中の PCA のスコア・ローディングの表 `scores` / `loadings` を手順 27 で隣に書く）に残す。`top_n` を上限に下げたときの注記は `tools/overview_tools.py` の `_cap_note()`（全行は記録の表で、多群なら
 概観と同じ F の母集団の `ftests`）。
 
 1. metabolomix/tools/overview_tools.py  dataset_overview()
@@ -199,6 +199,7 @@ QC/blank/unknown/standard・`include=false` を比較群に混ぜない。
 24.   └─ metabolomix/analysis/overview.py  species_facts()
 25.   └─ metabolomix/analysis/overview.py  register_overview()
 26.   └─ metabolomix/tools/overview_tools.py  _write_record()
+27.      └─ metabolomix/analysis/record_tables.py  pca_tables()
 
 ## dataset_export_differential
 
