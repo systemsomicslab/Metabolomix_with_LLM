@@ -268,3 +268,106 @@ def test_merged_view_drops_rt(tmp_path):
     assert ds.per_sample_rt is not None   # 元は動かさない
     assert view.per_sample_rt is None
     _assert_rt_unavailable(view, "0")
+
+
+# --- 統計の記録（reports/stats/。step sample_peaks、表 rows） ---
+
+def _record_table(out: dict) -> tuple[dict, list[str]]:
+    """記録の表 `rows` の前提の行（`# キー: 値`）と、列名の行から後ろの行。"""
+    from tests.stats_record_helpers import table_path
+
+    meta, body = {}, []
+    for line in table_path(out, "rows").read_text(encoding="utf-8").splitlines():
+        if not body and line.startswith("# "):
+            key, _sep, value = line[2:].partition(": ")
+            meta[key] = value
+        else:
+            body.append(line)
+    return meta, body
+
+
+def test_each_call_writes_a_record_with_the_returned_rows(tmp_path):
+    _open_folder(tmp_path)
+    out = json.loads(R.dataset_sample_peaks([1, "0"]))
+    record = out["record"]
+    assert record["written"] is True and record["tables"] == {"rows": 6}
+    stored = json.loads((tmp_path / "reports" / "stats" / f"{record['record_id']}.json")
+                        .read_text(encoding="utf-8"))
+    assert stored["step"] == "sample_peaks"
+    assert stored["settings"] == {"feature_ids": ["1", "0"]}
+    assert stored["summary"] == {"status": "success", "n_features": 2, "n_samples": 3, "n_rows": 6,
+                                 "truncated": False}
+    assert stored["inputs"]["dataset_hash"]
+    meta, body = _record_table(out)
+    assert (meta["step"], meta["n_features"], meta["n_samples"]) == ("sample_peaks", "2", "3")
+    # 表の行は戻り値の rows と同じ文字列（列名 1 回、同じ丸め）
+    assert "\n".join(body) == out["rows"]
+    # 呼ぶたびに別の記録
+    again = json.loads(R.dataset_sample_peaks([1, "0"]))
+    assert again["record"]["record_id"] != record["record_id"] and again["rows"] == out["rows"]
+
+
+def test_record_table_is_read_back_with_read_report(tmp_path):
+    from metabolomix.tools.reports import read_report
+
+    _open_folder(tmp_path)
+    out = json.loads(R.dataset_sample_peaks(["0", "1"]))
+    back = json.loads(read_report(analysis_id=out["record"]["record_id"], table="rows", feature_ids=["1"]))
+    assert back["step"] == "sample_peaks" and back["n_rows"] == 3
+    rows = _parse_tsv(back["rows"])   # 列は戻り値と同じ
+    assert [(r["feature_id"], r["sample"]) for r in rows] == [("1", "s0"), ("1", "s1"), ("1", "s2")]
+    assert [r["rt"] for r in rows] == pytest.approx([3.30, 3.31, 3.35])
+
+
+def test_truncated_return_still_records_every_row(tmp_path):
+    ds = _open_folder(tmp_path)
+    _widen(ds, 200, 6)   # 200 x 6 = 1200 行。戻り値は 996 行
+    out = json.loads(R.dataset_sample_peaks([str(i) for i in range(200)]))
+    assert out["truncated"] is True and out["n_rows_shown"] == 996
+    assert out["record"]["tables"] == {"rows": 1200}
+    _meta, body = _record_table(out)
+    rows = _parse_tsv("\n".join(body))
+    assert len(rows) == 1200 and rows[-1]["feature_id"] == "199"
+    # 戻り値の行は記録の表の先頭
+    assert "\n".join(body[:997]) == out["rows"]
+    assert "record" in out["notes"][0] and "read_report" in out["notes"][0]
+
+
+def test_output_path_still_writes_the_file_and_also_the_record(tmp_path):
+    _open_folder(tmp_path)
+    target = tmp_path / "peaks.tsv"
+    out = json.loads(R.dataset_sample_peaks(["0", "1"], output_path=str(target)))
+    assert "rows" not in out and out["output_path"] == str(target.resolve())
+    assert out["sha256"] == hashlib.sha256(target.read_bytes()).hexdigest()
+    assert out["record"]["written"] is True and out["record"]["tables"] == {"rows": 6}
+    _meta, body = _record_table(out)
+    assert "\n".join(body) == target.read_text(encoding="utf-8")
+
+
+def test_errors_write_no_record(tmp_path):
+    _open_folder(tmp_path)
+    assert "error" in json.loads(R.dataset_sample_peaks(["0", "999"]))
+    assert "error" in json.loads(R.dataset_sample_peaks([]))
+    assert not (tmp_path / "reports").exists()
+
+
+def test_no_report_dir_returns_rows_with_record_not_written(tmp_path):
+    ds = _open_folder(tmp_path)
+    ds.analysis_dir = None   # 記録の置き場所が無い（設定の reports_dir も無い）
+    out = json.loads(R.dataset_sample_peaks(["0"]))
+    assert out["status"] == "success" and len(_parse_tsv(out["rows"])) == 3
+    assert out["record"]["written"] is False and "reason" in out["record"]
+    assert not (tmp_path / "reports").exists()
+
+
+def test_tagged_handle_writes_a_tagged_record(tmp_path):
+    from metabolomix.tools import handle_tools
+
+    write_msdial_folder(tmp_path, **_spec())
+    loaded = json.loads(handle_tools.load_dataset(directory=str(tmp_path), library="none", record_tag="xs-gut"))
+    assert loaded["status"] == "success", loaded
+    out = json.loads(R.dataset_sample_peaks(["0"], dataset_handle=loaded["dataset_handle"]))
+    rid = out["record"]["record_id"]
+    assert rid.endswith("_xs-gut")
+    names = sorted(p.name for p in (tmp_path / "reports" / "stats").iterdir())
+    assert names == [f"{rid}.json", f"{rid}.rows.tsv"]

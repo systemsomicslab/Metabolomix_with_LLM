@@ -766,8 +766,14 @@ MS/MS が無い・候補が無いときは検査をせずに `not_evaluable`（�
 
 `dataset_sample_peaks(feature_ids, dataset_handle=None, output_path=None)`: 割れた 2 スポットが 1 つの物質か、RT が注入ごとに
 ずれていくかを試料ごとの値で見る読み取り。行は列 `feature_id, sample, rt, mz, height, detected` の **TSV**（列名 1 回、`rows` の
-文字列。依頼の特徴の順 × データセットの試料の順）。戻り値は `{status, n_features, n_samples, n_rows, rows}`。数値は小数 6 桁
-まで、空欄が null（gap-fill の `mz`）、`detected` は `true` / `false`。
+文字列。依頼の特徴の順 × データセットの試料の順）。戻り値は `{status, n_features, n_samples, n_rows, truncated, rows, record}`。
+数値は小数 6 桁まで、空欄が null（gap-fill の `mz`）、`detected` は `true` / `false`。
+
+- **記録**: 呼ぶたびに `reports/stats/` へ記録（step `sample_peaks`。`settings.feature_ids`・`summary` は戻り値の要約）を 1 件
+  書き、その隣に全行の表 `rows`（戻り値と同じ列・同じ値の文字列。`truncated` で切る前の全行）を書く。戻り値の `record` が
+  その ID で、`read_report(analysis_id=record.record_id, table="rows")` で読み戻す。この値から自分で計算した数字を報告に
+  書くときは `record_id` を添える（読み手が同じ行から計算し直す）。検定の記録ではない。書き先が無ければ
+  `record.written=false` で、値は返る。記録のタグ付きのハンドルでは、ほかの統計の記録と同じく ID の末尾に `_<タグ>`。
 
 - `rt`: その試料のピークの RT（分）。gap-fill のセルも `.arf` が持つ値（補間の位置）を返すので、**`detected: false` の `rt` は
   検出された位置ではない**。ドリフトは `detected: true` の行だけで見る。
@@ -779,9 +785,10 @@ MS/MS が無い・候補が無いときは検査をせずに `not_evaluable`（�
 - 戻り値に載せる行は **1,000 行まで**。超えて `output_path` が無ければ断らず、依頼の順の先頭から特徴ごとにそろえて（1 つの
   特徴の試料を途中で切らない）floor(1000 / 試料の数) 特徴分だけ載せる（試料が 1,000 を超えれば最初の特徴の先頭 1,000 行）。
   戻り値は `truncated`（いつも付く。超えなければ false）・`n_rows`（全件）・`n_rows_shown`・`n_features_shown`・`notes`。
-- `output_path` があれば全量の TSV（同じ列・列名 1 回）をそのファイルへ原子的に書き（既にあるファイルは置き換える）、戻り値は
-  要約 `{status, n_features, n_samples, n_rows, output_path, sha256}`（`rows` は付かない。1,000 行以下でも同じ）。ツールの注釈は
-  `readOnlyHint=false`・冪等。
+  全行は記録の表 `rows` にある。
+- `output_path` があれば全量の TSV（同じ列・列名 1 回）の写しをそのファイルへも原子的に書き（既にあるファイルは置き換える）、
+  戻り値は要約 `{status, n_features, n_samples, n_rows, output_path, sha256, record}`（`rows` は付かない。1,000 行以下でも同じ。
+  記録と表 `rows` は `output_path` の有無によらず書く）。ツールの注釈は `readOnlyHint=false`・非冪等（呼ぶたびに記録が 1 件増える）。
 - 使えるのは試料ごとの RT（`per_sample_rt`）のあるデータセットだけ: 解析フォルダ（`.arf`）から読んだもの、または mzTab-M で
   読み、隣の `.arf` と同じアラインメントだと照合できたもの（検出状態を取り込めたとき。`.arf` の列を mzTab-M の試料の順に並べ
   替えて持つ）。照合できなかった mzTab-M と、統合などで作り直したデータセットは `DATASET_BAD_REQUEST`（`field: per_sample_rt`）。

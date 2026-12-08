@@ -228,11 +228,14 @@
 ## dataset_sample_peaks
 
 前提: データセット（無ければ `missing_state`）。解析フォルダ（`.arf`）から読んだデータセットだけ（`per_sample_rt` が無ければ
-`DATASET_BAD_REQUEST`）。状態変更: なし（`output_path` を渡せばそのファイルを書き、既存は置き換える。ツールの注釈は読み取り
-専用ではない）。`output_path` が無く行（特徴 × 試料）が 1,000 を超えれば、先頭の特徴の行を特徴ごとにそろえて載せ `truncated` を
-立てる（断らない）。
+`DATASET_BAD_REQUEST`）。状態変更: なし（呼ぶたびに `reports/stats/` へ記録〔step `sample_peaks`〕と全行の表 `rows` を書く。
+手順 2・3。`output_path` を渡せばそのファイルにも写しを書き、既存は置き換える。ツールの注釈は読み取り専用ではなく、非冪等）。
+`output_path` が無く行（特徴 × 試料）が 1,000 を超えれば、先頭の特徴の行を特徴ごとにそろえて載せ `truncated` を立てる
+（断らない。記録の表は全行）。
 
 1. metabolomix/tools/reanalysis_tools.py  dataset_sample_peaks()
+2. ├─ metabolomix/analysis/stats_records.py  tsv_table()
+3. └─ metabolomix/tools/reanalysis_tools.py  _write_tool_record()
 
 ## dataset_novel_candidates
 

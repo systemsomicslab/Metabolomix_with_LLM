@@ -5,7 +5,8 @@
 呼んで同じものを載せる）。鎖を進めた後は `dataset_overview` で同じ形を出し直す。統計はすべて C のエンジン（既定の前処理・PCA・spec v2 の比較・組成）を通す。
 
 概観の比較と PCA は `ds.results` に登録する（`result_id` で掘れる）が、直近（`last_differential` / `last_pca`）は
-動かさない（判断 #3）。概観そのものは `ds.results[ovw_…]` と `reports/stats/`（step=overview）に残す。
+動かさない（判断 #3）。概観そのものは `ds.results[ovw_…]` と `reports/stats/`（step=overview）に残す。記録の隣には
+中の比較の全行の表と、中の PCA のスコア・ローディングの表（`record_tables.pca_tables`。`dataset_pca` の記録と同じ形）を書く。
 """
 from __future__ import annotations
 
@@ -13,7 +14,8 @@ import json
 
 from mcp.types import ToolAnnotations
 
-from metabolomix.analysis import compare_table, identity_evidence, overview, stats_records, stats_results
+from metabolomix.analysis import (compare_table, identity_evidence, overview, record_tables, stats_records,
+                                  stats_results)
 from metabolomix.analysis.dataset_export import exploratory_reason
 from metabolomix.analysis.result_state import dataset_fingerprint
 from metabolomix.analysis.stats import pca as stats_pca
@@ -170,7 +172,8 @@ def _compare(ds, study, prepared, config, inputs, comps):
 
 
 def _write_record(holder, entry, oid, matrix_id, settings, summary, tables=()) -> dict:
-    """概観の記録を書く。`tables` は中の比較の全行の表（`rows` / `ftests`。比較を回したときだけ）。"""
+    """概観の記録を書く。`tables` は中の比較の全行の表（`rows` / `ftests` / `sensitivity`。比較を回したときだけ）と、
+    中の PCA のスコア・ローディングの表（`scores` / `loadings`。PCA が計算できたときだけ）。"""
     try:
         reports_dir = mcp_core._resolve_report_dir(holder, tagged_ok=True)
         written = stats_records.write_stats_record(
@@ -373,6 +376,9 @@ def build_overview_payload(holder, *, top_n: int = 5, embedded: bool = False, to
                                      settings=json_safe(settings))
     tables = ([*compare_table.record_tables(ds, record["engine"], steps=prepared.steps), checked["table"]]
               if record else [])
+    if pca_result is not None:
+        # 中の PCA のスコアとローディング（単独の dataset_pca の記録と同じ表。全体の段の座標の出どころ）
+        tables += record_tables.pca_tables(ds, pca_result, labels)
     written = _write_record(holder, entry, oid, prepared.matrix_id, json_safe(settings),
                             json_safe(round_floats(reg["facts"])), tables)
     payload = {
@@ -416,6 +422,8 @@ def dataset_overview(top_n: int = 5, dataset_handle: str | None = None) -> str:
     - 事実には段ごとの ID（`Q1` `G1` `C1` `S1`）が付き、外からは `<overview_id>#Q1` で引く。サーバは考察を書かない。
     - 比較と PCA は `result_ids` で掘れる（volcano・特徴検索・書き出し）が、直近の結果にはしない。`reports/stats/` に概観の記録を
       1 件追記する（既定の前処理の行列を新しく作ったときはその記録も。書けなくても概観は成功し `record.written=false`）。
+      記録の隣に、中の比較の全行の表 `rows`（多群は `ftests` も）と、中の PCA のスコア `scores`・ローディング `loadings`
+      （`dataset_pca` の記録と同じ形。全体の段の座標の出どころ）を書く（`read_report(analysis_id=record.record_id, table=...)`）。
     欄・但し書き・`notes` の全行の引き方は `docs_read(topic="dataset")` の 11.9。
 
     top_n: 分子種の段の上位の件数（既定 5、上限 20）。20 を超える値は断らず 20 に下げて `notes` に書く（上位の表を 20 行で切ったら

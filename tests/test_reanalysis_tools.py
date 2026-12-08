@@ -1246,6 +1246,7 @@ def test_analysis_run_v2_record_tables_are_strict_and_complete(tmp_path):
     assert len(saved["analyses"][0]["result"]["rows"]) == 10
     meta, rows = table_rows(out, "cmp")
     assert list(rows[0]) == list(compare_table.COLUMNS) and len(rows) == 10
+    assert list(rows[0])[:4] == ["contrast_id", "feature_id", "mz", "rt"]
     assert json.loads(meta["normalization"])["method"] == "none" and meta["step"] == "analysis_run"
     again = json.loads(R.dataset_analysis_run(_v2_spec()))
     assert table_path(again, "result", "json").read_bytes() == table_path(out, "result", "json").read_bytes()
