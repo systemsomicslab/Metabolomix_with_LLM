@@ -14,7 +14,9 @@ GUI の外では読めない圧縮 MessagePack と独自バイナリを解し、
 前処理 / 比較）と、生データから MS-DIAL Console を回してそのフォルダを作る入口（`pipeline_*`。メソッドファイルの
 用意は `console_method_*`）を**対等に扱う**（2026-10 の「主経路と補助」は改めた）。どちらから来ても、その先は同じ 1 本の鎖を通る。
 `MCP_INSTRUCTIONS` の ENTRY POINT の判定は変えない: まずフォルダに MS-DIAL を動かした形跡（`.arf` 等の出力）が
-あるかを確かめ、あれば下流へ進み、無ければユーザーの許可を取ってから Console を回す（ユーザー判断 2026-10-07）。
+あるかを確かめ、あれば下流へ進み、無ければ `pipeline_run` で Console を回す（判定はユーザー判断 2026-10-07）。
+Console の前の許可は指示にも道具の説明にも書かない（利用者の存在や同意を前提にした文言は 2026-11-16 に除いた。
+利用者の決定。`tests/test_instructions_text.py` が "PERMISSION"・"consent"・"the user" の不在を縛る）。
 Console の入口が作るのは極性ごとの解析フォルダと受領で、`pipeline_status` が `completed` / `partial` になったら
 `load_dataset(pipeline_path=…, polarity=…)` で GUI の入口と同じ鎖へ合流する（D 段 2026-11-09）。
 ASSAY KIND（脂質か一般代謝物か）は `load_dataset` の後に `record_objective(assay_kind=...)` で確定する
